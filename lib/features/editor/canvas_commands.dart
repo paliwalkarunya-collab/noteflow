@@ -1,0 +1,199 @@
+import '../../models/models.dart';
+
+abstract interface class CanvasCommand {
+  String get label;
+
+  NotePage execute(NotePage page);
+
+  NotePage undo(NotePage page);
+}
+
+class AddStrokeCommand implements CanvasCommand {
+  const AddStrokeCommand({
+    required this.layerId,
+    required this.stroke,
+  });
+
+  final String layerId;
+  final Stroke stroke;
+
+  @override
+  String get label => 'Add stroke';
+
+  @override
+  NotePage execute(NotePage page) {
+    var changed = false;
+    final updatedLayers = page.layers.map((NoteLayer layer) {
+      if (layer.id != layerId || layer.locked) {
+        return layer;
+      }
+      if (layer.strokes.any((Stroke s) => s.id == stroke.id)) {
+        return layer;
+      }
+      changed = true;
+      return layer.copyWith(
+        strokes: <Stroke>[...layer.strokes, stroke],
+      );
+    }).toList();
+
+    if (!changed) {
+      return page;
+    }
+    return page.copyWith(layers: updatedLayers);
+  }
+
+  @override
+  NotePage undo(NotePage page) {
+    var changed = false;
+    final updatedLayers = page.layers.map((NoteLayer layer) {
+      if (layer.id != layerId) {
+        return layer;
+      }
+      final filtered =
+          layer.strokes.where((Stroke s) => s.id != stroke.id).toList();
+      if (filtered.length == layer.strokes.length) {
+        return layer;
+      }
+      changed = true;
+      return layer.copyWith(strokes: filtered);
+    }).toList();
+
+    if (!changed) {
+      return page;
+    }
+    return page.copyWith(layers: updatedLayers);
+  }
+}
+
+class EraseStrokeCommand implements CanvasCommand {
+  const EraseStrokeCommand({
+    required this.layerId,
+    required this.erasedStroke,
+    required this.originalIndex,
+  });
+
+  final String layerId;
+  final Stroke erasedStroke;
+  final int originalIndex;
+
+  @override
+  String get label => 'Erase stroke';
+
+  @override
+  NotePage execute(NotePage page) {
+    var changed = false;
+    final updatedLayers = page.layers.map((NoteLayer layer) {
+      if (layer.id != layerId || layer.locked) {
+        return layer;
+      }
+      final filtered = layer.strokes
+          .where((Stroke s) => s.id != erasedStroke.id)
+          .toList();
+      if (filtered.length == layer.strokes.length) {
+        return layer;
+      }
+      changed = true;
+      return layer.copyWith(strokes: filtered);
+    }).toList();
+
+    if (!changed) {
+      return page;
+    }
+    return page.copyWith(layers: updatedLayers);
+  }
+
+  @override
+  NotePage undo(NotePage page) {
+    var changed = false;
+    final updatedLayers = page.layers.map((NoteLayer layer) {
+      if (layer.id != layerId) {
+        return layer;
+      }
+      if (layer.strokes.any((Stroke s) => s.id == erasedStroke.id)) {
+        return layer;
+      }
+      changed = true;
+      final restored = List<Stroke>.from(layer.strokes);
+      final clampedIndex = originalIndex.clamp(0, restored.length);
+      restored.insert(clampedIndex, erasedStroke);
+      return layer.copyWith(strokes: restored);
+    }).toList();
+
+    if (!changed) {
+      return page;
+    }
+    return page.copyWith(layers: updatedLayers);
+  }
+}
+
+class LayerChangeCommand implements CanvasCommand {
+  LayerChangeCommand({
+    required List<NoteLayer> previousLayers,
+    required List<NoteLayer> nextLayers,
+    this.label = 'Layer change',
+  })  : previousLayers = List<NoteLayer>.unmodifiable(previousLayers),
+        nextLayers = List<NoteLayer>.unmodifiable(nextLayers);
+
+  final List<NoteLayer> previousLayers;
+  final List<NoteLayer> nextLayers;
+
+  @override
+  final String label;
+
+  @override
+  NotePage execute(NotePage page) {
+    if (nextLayers.isEmpty) {
+      return page;
+    }
+    return page.copyWith(layers: nextLayers);
+  }
+
+  @override
+  NotePage undo(NotePage page) {
+    if (previousLayers.isEmpty) {
+      return page;
+    }
+    return page.copyWith(layers: previousLayers);
+  }
+}
+
+class EditorCommandHistory {
+  final List<CanvasCommand> _undoStack = <CanvasCommand>[];
+  final List<CanvasCommand> _redoStack = <CanvasCommand>[];
+
+  bool get canUndo => _undoStack.isNotEmpty;
+  bool get canRedo => _redoStack.isNotEmpty;
+
+  NotePage apply(NotePage page, CanvasCommand command) {
+    final nextPage = command.execute(page);
+    if (identical(nextPage, page)) {
+      return page;
+    }
+    _undoStack.add(command);
+    _redoStack.clear();
+    return nextPage;
+  }
+
+  NotePage undo(NotePage page) {
+    if (_undoStack.isEmpty) {
+      return page;
+    }
+    final command = _undoStack.removeLast();
+    _redoStack.add(command);
+    return command.undo(page);
+  }
+
+  NotePage redo(NotePage page) {
+    if (_redoStack.isEmpty) {
+      return page;
+    }
+    final command = _redoStack.removeLast();
+    _undoStack.add(command);
+    return command.execute(page);
+  }
+
+  void clear() {
+    _undoStack.clear();
+    _redoStack.clear();
+  }
+}

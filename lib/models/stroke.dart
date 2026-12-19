@@ -1,0 +1,277 @@
+import 'package:flutter/foundation.dart';
+
+enum StrokeToolType { pen, highlighter, eraser }
+
+enum BrushProfile { ballpoint, fountain, highlighter, custom }
+
+enum StrokePattern { solid, dashed, dotted }
+
+enum SnappedShapeKind { line, arrow, rectangle, ellipse, triangle }
+
+StrokeToolType _parseStrokeToolType(String? raw) {
+  if (raw == null || raw.isEmpty) {
+    return StrokeToolType.pen;
+  }
+  try {
+    return StrokeToolType.values.byName(raw);
+  } on ArgumentError {
+    return StrokeToolType.pen;
+  }
+}
+
+BrushProfile _parseBrushProfile(String? raw, StrokeToolType toolType) {
+  final fallback = toolType == StrokeToolType.highlighter
+      ? BrushProfile.highlighter
+      : BrushProfile.ballpoint;
+  if (raw == null || raw.isEmpty) {
+    return fallback;
+  }
+  try {
+    return BrushProfile.values.byName(raw);
+  } on ArgumentError {
+    return fallback;
+  }
+}
+
+StrokePattern _parseStrokePattern(String? raw) {
+  if (raw == null || raw.isEmpty) {
+    return StrokePattern.solid;
+  }
+  try {
+    return StrokePattern.values.byName(raw);
+  } on ArgumentError {
+    return StrokePattern.solid;
+  }
+}
+
+SnappedShapeKind? _parseSnappedShapeKind(String? raw) {
+  if (raw == null || raw.isEmpty) {
+    return null;
+  }
+  try {
+    return SnappedShapeKind.values.byName(raw);
+  } on ArgumentError {
+    return null;
+  }
+}
+
+BrushProfile _defaultProfileForTool(StrokeToolType toolType) {
+  return toolType == StrokeToolType.highlighter
+      ? BrushProfile.highlighter
+      : BrushProfile.ballpoint;
+}
+
+@immutable
+class StrokePoint {
+  const StrokePoint({
+    required this.x,
+    required this.y,
+    this.pressure = 0.5,
+    this.tilt = 0.0,
+    required this.timestampMs,
+  });
+
+  factory StrokePoint.fromJson(Map<String, dynamic> json) {
+    return StrokePoint(
+      x: (json['x'] as num).toDouble(),
+      y: (json['y'] as num).toDouble(),
+      pressure: (json['pressure'] as num?)?.toDouble() ?? 0.5,
+      tilt: (json['tilt'] as num?)?.toDouble() ?? 0.0,
+      timestampMs: (json['timestampMs'] as num).toInt(),
+    );
+  }
+
+  final double x;
+  final double y;
+  final double pressure;
+  final double tilt;
+  final int timestampMs;
+
+  StrokePoint copyWith({
+    double? x,
+    double? y,
+    double? pressure,
+    double? tilt,
+    int? timestampMs,
+  }) {
+    return StrokePoint(
+      x: x ?? this.x,
+      y: y ?? this.y,
+      pressure: pressure ?? this.pressure,
+      tilt: tilt ?? this.tilt,
+      timestampMs: timestampMs ?? this.timestampMs,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'x': x,
+      'y': y,
+      'pressure': pressure,
+      'tilt': tilt,
+      'timestampMs': timestampMs,
+    };
+  }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) {
+      return true;
+    }
+    return other is StrokePoint &&
+        other.x == x &&
+        other.y == y &&
+        other.pressure == pressure &&
+        other.tilt == tilt &&
+        other.timestampMs == timestampMs;
+  }
+
+  @override
+  int get hashCode => Object.hash(x, y, pressure, tilt, timestampMs);
+}
+
+@immutable
+class Stroke {
+  Stroke({
+    required this.id,
+    required this.toolType,
+    required this.colorValue,
+    required this.baseWidth,
+    this.opacity = 1.0,
+    List<StrokePoint> points = const <StrokePoint>[],
+    BrushProfile? brushProfile,
+    this.smoothing = 0.0,
+    this.pressureCurve = 1.0,
+    this.velocityTaper = 0.0,
+    this.tiltShading = 0.0,
+    this.strokePattern = StrokePattern.solid,
+    this.shapeKind,
+  })  : brushProfile = brushProfile ?? _defaultProfileForTool(toolType),
+        points = List<StrokePoint>.unmodifiable(points);
+
+  factory Stroke.fromJson(Map<String, dynamic> json) {
+    final toolType = _parseStrokeToolType(json['toolType'] as String?);
+    final rawPoints = json['points'] as List<dynamic>? ?? const <dynamic>[];
+    return Stroke(
+      id: json['id'] as String,
+      toolType: toolType,
+      colorValue: (json['colorValue'] as num).toInt(),
+      baseWidth: (json['baseWidth'] as num).toDouble(),
+      opacity: (json['opacity'] as num?)?.toDouble() ?? 1.0,
+      points: rawPoints
+          .map((dynamic e) => StrokePoint.fromJson(e as Map<String, dynamic>))
+          .toList(),
+      brushProfile:
+          _parseBrushProfile(json['brushProfile'] as String?, toolType),
+      smoothing: (json['smoothing'] as num?)?.toDouble() ?? 0.0,
+      pressureCurve: (json['pressureCurve'] as num?)?.toDouble() ?? 1.0,
+      velocityTaper: (json['velocityTaper'] as num?)?.toDouble() ?? 0.0,
+      tiltShading: (json['tiltShading'] as num?)?.toDouble() ?? 0.0,
+      strokePattern: _parseStrokePattern(json['strokePattern'] as String?),
+      shapeKind: _parseSnappedShapeKind(json['shapeKind'] as String?),
+    );
+  }
+
+  final String id;
+  final StrokeToolType toolType;
+  final int colorValue;
+  final double baseWidth;
+  final double opacity;
+  final List<StrokePoint> points;
+  final BrushProfile brushProfile;
+  final double smoothing;
+  final double pressureCurve;
+  final double velocityTaper;
+  final double tiltShading;
+  final StrokePattern strokePattern;
+  final SnappedShapeKind? shapeKind;
+
+  Stroke copyWith({
+    String? id,
+    StrokeToolType? toolType,
+    int? colorValue,
+    double? baseWidth,
+    double? opacity,
+    List<StrokePoint>? points,
+    BrushProfile? brushProfile,
+    double? smoothing,
+    double? pressureCurve,
+    double? velocityTaper,
+    double? tiltShading,
+    StrokePattern? strokePattern,
+    SnappedShapeKind? shapeKind,
+    bool clearShapeKind = false,
+  }) {
+    return Stroke(
+      id: id ?? this.id,
+      toolType: toolType ?? this.toolType,
+      colorValue: colorValue ?? this.colorValue,
+      baseWidth: baseWidth ?? this.baseWidth,
+      opacity: opacity ?? this.opacity,
+      points: points ?? this.points,
+      brushProfile: brushProfile ?? this.brushProfile,
+      smoothing: smoothing ?? this.smoothing,
+      pressureCurve: pressureCurve ?? this.pressureCurve,
+      velocityTaper: velocityTaper ?? this.velocityTaper,
+      tiltShading: tiltShading ?? this.tiltShading,
+      strokePattern: strokePattern ?? this.strokePattern,
+      shapeKind: clearShapeKind ? null : (shapeKind ?? this.shapeKind),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'id': id,
+      'toolType': toolType.name,
+      'colorValue': colorValue,
+      'baseWidth': baseWidth,
+      'opacity': opacity,
+      'points': points.map((StrokePoint p) => p.toJson()).toList(),
+      'brushProfile': brushProfile.name,
+      'smoothing': smoothing,
+      'pressureCurve': pressureCurve,
+      'velocityTaper': velocityTaper,
+      'tiltShading': tiltShading,
+      'strokePattern': strokePattern.name,
+      if (shapeKind != null) 'shapeKind': shapeKind!.name,
+    };
+  }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) {
+      return true;
+    }
+    return other is Stroke &&
+        other.id == id &&
+        other.toolType == toolType &&
+        other.colorValue == colorValue &&
+        other.baseWidth == baseWidth &&
+        other.opacity == opacity &&
+        other.brushProfile == brushProfile &&
+        other.smoothing == smoothing &&
+        other.pressureCurve == pressureCurve &&
+        other.velocityTaper == velocityTaper &&
+        other.tiltShading == tiltShading &&
+        other.strokePattern == strokePattern &&
+        other.shapeKind == shapeKind &&
+        listEquals(other.points, points);
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        id,
+        toolType,
+        colorValue,
+        baseWidth,
+        opacity,
+        brushProfile,
+        smoothing,
+        pressureCurve,
+        velocityTaper,
+        tiltShading,
+        strokePattern,
+        shapeKind,
+        Object.hashAll(points),
+      );
+}

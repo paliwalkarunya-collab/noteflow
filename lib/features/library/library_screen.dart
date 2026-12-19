@@ -1,0 +1,469 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../../core/theme/app_theme_tokens.dart';
+import '../../models/models.dart';
+import '../../state/noteflow_controller.dart';
+import 'library_sidebar.dart';
+import 'new_notebook_dialog.dart';
+import 'notebook_card.dart';
+
+class LibraryScreen extends StatefulWidget {
+  const LibraryScreen({
+    super.key,
+    required this.controller,
+    required this.onOpenNotebook,
+  });
+
+  final NoteflowController controller;
+  final void Function(BuildContext context, String notebookId) onOpenNotebook;
+
+  @override
+  State<LibraryScreen> createState() => _LibraryScreenState();
+}
+
+class _LibraryScreenState extends State<LibraryScreen> {
+  static const double _wideBreakpoint = 760.0;
+  static const double _sidebarWidth = 260.0;
+
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+  late final TextEditingController _searchController;
+  bool _isSidebarOpen = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _searchController = TextEditingController(
+      text: widget.controller.searchQuery,
+    );
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  String _activeSectionTitle(NoteflowController controller) {
+    switch (controller.filterType) {
+      case LibraryFilterType.all:
+        return 'All Notes';
+      case LibraryFilterType.pinned:
+        return 'Pinned';
+      case LibraryFilterType.folder:
+        final folderId = controller.selectedFolderId;
+        for (final folder in controller.folders) {
+          if (folder.id == folderId) {
+            return folder.name;
+          }
+        }
+        return 'Folder';
+      case LibraryFilterType.tag:
+        return controller.selectedTag ?? '#Tags';
+    }
+  }
+
+  IconData _themeIcon(AppThemeMode mode) {
+    switch (mode) {
+      case AppThemeMode.lightPaper:
+        return Icons.light_mode_outlined;
+      case AppThemeMode.warmSepia:
+        return Icons.auto_stories_outlined;
+      case AppThemeMode.oledDark:
+        return Icons.dark_mode_outlined;
+    }
+  }
+
+  void _openNewNotebookModal(BuildContext context) {
+    final initialFolderId =
+        widget.controller.filterType == LibraryFilterType.folder
+            ? widget.controller.selectedFolderId
+            : null;
+    showNewNotebookDialog(
+      context,
+      controller: widget.controller,
+      initialFolderId: initialFolderId,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: widget.controller,
+      builder: (BuildContext context, Widget? child) {
+        final tokens = context.tokens;
+        final width = MediaQuery.sizeOf(context).width;
+        final isWide = width >= _wideBreakpoint;
+        final notebooks = widget.controller.filteredNotebooks;
+
+        return Scaffold(
+          key: _scaffoldKey,
+          backgroundColor: tokens.canvasBackground,
+          drawer: isWide
+              ? null
+              : Drawer(
+                  width: 280,
+                  backgroundColor: tokens.sidebarSurface,
+                  child: LibrarySidebar(
+                    controller: widget.controller,
+                    onFilterSelected: () {
+                      Navigator.of(context).pop();
+                    },
+                  ),
+                ),
+          body: Row(
+            children: <Widget>[
+              if (isWide && _isSidebarOpen) ...<Widget>[
+                SizedBox(
+                  width: _sidebarWidth,
+                  child: LibrarySidebar(controller: widget.controller),
+                ),
+                VerticalDivider(
+                  width: tokens.hairlineWidth,
+                  thickness: tokens.hairlineWidth,
+                  color: tokens.hairlineDivider,
+                ),
+              ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    _buildTopBar(context, isWide: isWide),
+                    Divider(
+                      height: tokens.hairlineWidth,
+                      thickness: tokens.hairlineWidth,
+                      color: tokens.hairlineDivider,
+                    ),
+                    Expanded(
+                      child: _buildLibraryBody(context, notebooks),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildTopBar(BuildContext context, {required bool isWide}) {
+    final tokens = context.tokens;
+    final settings = widget.controller.settings;
+
+    return ColoredBox(
+      color: tokens.sidebarSurface,
+      child: SafeArea(
+        bottom: false,
+        left: !isWide || !_isSidebarOpen,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 60),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Row(
+            children: <Widget>[
+              IconButton(
+                tooltip: isWide
+                    ? (_isSidebarOpen ? 'Hide sidebar' : 'Show sidebar')
+                    : 'Open sidebar',
+                onPressed: () {
+                  if (isWide) {
+                    setState(() => _isSidebarOpen = !_isSidebarOpen);
+                  } else {
+                    _scaffoldKey.currentState?.openDrawer();
+                  }
+                },
+                constraints: BoxConstraints(
+                  minWidth: tokens.minHitTarget,
+                  minHeight: tokens.minHitTarget,
+                ),
+                icon: Icon(
+                  isWide ? Icons.view_sidebar_outlined : Icons.menu,
+                  color: tokens.primaryText,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 44),
+                  child: TextField(
+                    controller: _searchController,
+                    onChanged: widget.controller.setSearchQuery,
+                    textInputAction: TextInputAction.search,
+                    decoration: InputDecoration(
+                      hintText: 'Search notes or #tags...',
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 11,
+                      ),
+                      prefixIcon: Icon(
+                        Icons.search,
+                        size: 19,
+                        color: tokens.mutedText,
+                      ),
+                      suffixIcon: _searchController.text.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: 'Clear search',
+                              onPressed: () {
+                                _searchController.clear();
+                                widget.controller.setSearchQuery('');
+                                setState(() {});
+                              },
+                              constraints: BoxConstraints(
+                                minWidth: tokens.minHitTarget,
+                                minHeight: tokens.minHitTarget,
+                              ),
+                              icon: Icon(
+                                Icons.close,
+                                size: 18,
+                                color: tokens.mutedText,
+                              ),
+                            ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: tokens.minHitTarget,
+                height: tokens.minHitTarget,
+                child: PopupMenuButton<String>(
+                  tooltip: 'Theme',
+                  icon: Icon(
+                    _themeIcon(settings.themeMode),
+                    color: tokens.primaryText,
+                  ),
+                  onSelected: (String value) {
+                    switch (value) {
+                      case 'lightPaper':
+                        widget.controller.setThemeMode(AppThemeMode.lightPaper);
+                      case 'warmSepia':
+                        widget.controller.setThemeMode(AppThemeMode.warmSepia);
+                      case 'oledDark':
+                        widget.controller.setThemeMode(AppThemeMode.oledDark);
+                      case 'toggleTrueBlack':
+                        widget.controller
+                            .setOledTrueBlack(!settings.oledTrueBlack);
+                    }
+                  },
+                  itemBuilder: (BuildContext context) {
+                    return <PopupMenuEntry<String>>[
+                      CheckedPopupMenuItem<String>(
+                        value: 'lightPaper',
+                        checked: settings.themeMode == AppThemeMode.lightPaper,
+                        child: const Text('Light Paper'),
+                      ),
+                      CheckedPopupMenuItem<String>(
+                        value: 'warmSepia',
+                        checked: settings.themeMode == AppThemeMode.warmSepia,
+                        child: const Text('Warm Sepia'),
+                      ),
+                      CheckedPopupMenuItem<String>(
+                        value: 'oledDark',
+                        checked: settings.themeMode == AppThemeMode.oledDark,
+                        child: const Text('OLED Dark'),
+                      ),
+                      if (settings.themeMode == AppThemeMode.oledDark) ...<PopupMenuEntry<String>>[
+                        const PopupMenuDivider(),
+                        CheckedPopupMenuItem<String>(
+                          value: 'toggleTrueBlack',
+                          checked: settings.oledTrueBlack,
+                          child: const Text('True Black'),
+                        ),
+                      ],
+                    ];
+                  },
+                ),
+              ),
+              const SizedBox(width: 6),
+              FilledButton.icon(
+                onPressed: () => _openNewNotebookModal(context),
+                style: FilledButton.styleFrom(
+                  minimumSize: Size(tokens.minHitTarget, tokens.minHitTarget),
+                  padding: EdgeInsets.symmetric(
+                    horizontal: isWide ? 16 : 12,
+                    vertical: 10,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+                icon: const Icon(Icons.add, size: 19),
+                label: Text(isWide ? 'New Notebook' : 'New'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLibraryBody(
+    BuildContext context,
+    List<Notebook> notebooks,
+  ) {
+    final tokens = context.tokens;
+    final textTheme = Theme.of(context).textTheme;
+    final hasActiveFilter =
+        widget.controller.filterType != LibraryFilterType.all ||
+            widget.controller.searchQuery.trim().isNotEmpty;
+
+    if (widget.controller.isLoading && widget.controller.notebooks.isEmpty) {
+      return Center(
+        child: CircularProgressIndicator(color: tokens.accent),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 18, 20, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      _activeSectionTitle(widget.controller),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.headlineSmall?.copyWith(
+                        color: tokens.primaryText,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      notebooks.length == 1
+                          ? '1 notebook'
+                          : '${notebooks.length} notebooks',
+                      style: textTheme.bodySmall?.copyWith(
+                        color: tokens.secondaryText,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (hasActiveFilter)
+                TextButton(
+                  onPressed: () {
+                    _searchController.clear();
+                    widget.controller.setSearchQuery('');
+                    widget.controller.setFilterAll();
+                  },
+                  style: TextButton.styleFrom(
+                    minimumSize: Size(tokens.minHitTarget, tokens.minHitTarget),
+                  ),
+                  child: const Text('Clear filter'),
+                ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          Expanded(
+            child: notebooks.isEmpty
+                ? _buildEmptyState(context, hasActiveFilter: hasActiveFilter)
+                : GridView.builder(
+                    padding: const EdgeInsets.only(bottom: 24),
+                    gridDelegate:
+                        const SliverGridDelegateWithMaxCrossAxisExtent(
+                      maxCrossAxisExtent: 340,
+                      mainAxisSpacing: 16,
+                      crossAxisSpacing: 16,
+                      mainAxisExtent: 224,
+                    ),
+                    itemCount: notebooks.length,
+                    itemBuilder: (BuildContext context, int index) {
+                      final notebook = notebooks[index];
+                      return NotebookCard(
+                        notebook: notebook,
+                        onTap: () =>
+                            widget.onOpenNotebook(context, notebook.id),
+                        onTogglePin: () =>
+                            widget.controller.togglePinNotebook(notebook.id),
+                        onDelete: () =>
+                            widget.controller.deleteNotebook(notebook.id),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEmptyState(
+    BuildContext context, {
+    required bool hasActiveFilter,
+  }) {
+    final tokens = context.tokens;
+    final textTheme = Theme.of(context).textTheme;
+
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 360),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Container(
+              width: 56,
+              height: 56,
+              decoration: BoxDecoration(
+                color: tokens.sidebarSurface,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: tokens.hairlineDivider,
+                  width: tokens.hairlineWidth,
+                ),
+              ),
+              child: Icon(
+                hasActiveFilter ? Icons.search_off : Icons.menu_book_outlined,
+                size: 26,
+                color: tokens.mutedText,
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              hasActiveFilter ? 'No matching notebooks' : 'No notebooks yet',
+              textAlign: TextAlign.center,
+              style: textTheme.titleMedium?.copyWith(color: tokens.primaryText),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              hasActiveFilter
+                  ? 'Try clearing your search or choosing another filter.'
+                  : 'Create a notebook to begin handwriting with pen or Apple Pencil.',
+              textAlign: TextAlign.center,
+              style: textTheme.bodySmall?.copyWith(
+                color: tokens.secondaryText,
+                height: 1.45,
+              ),
+            ),
+            const SizedBox(height: 18),
+            if (hasActiveFilter)
+              OutlinedButton(
+                onPressed: () {
+                  _searchController.clear();
+                  widget.controller.setSearchQuery('');
+                  widget.controller.setFilterAll();
+                },
+                style: OutlinedButton.styleFrom(
+                  minimumSize: Size(tokens.minHitTarget, tokens.minHitTarget),
+                ),
+                child: const Text('Show All Notes'),
+              )
+            else
+              FilledButton.icon(
+                onPressed: () => _openNewNotebookModal(context),
+                style: FilledButton.styleFrom(
+                  minimumSize: Size(tokens.minHitTarget, tokens.minHitTarget),
+                ),
+                icon: const Icon(Icons.add, size: 18),
+                label: const Text('New Notebook'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}

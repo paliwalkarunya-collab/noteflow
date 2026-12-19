@@ -1,0 +1,27 @@
+workflows:
+  noteflow-ios-release:
+    name: NoteFlow iOS & Checks
+    max_build_duration: 60
+    environment:
+      flutter: stable
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - name: Get Flutter dependencies
+        script: flutter pub get
+      - name: Run static analysis
+        script: flutter analyze
+      - name: Run unit and widget tests
+        script: flutter test
+      - name: Build unsigned iOS app
+        script: flutter build ios --release --no-codesign
+      - name: Package unsigned IPA
+        script: |
+          rm -rf Payload build/ios/ipa
+          mkdir -p Payload build/ios/ipa
+          cp -r build/ios/iphoneos/Runner.app Payload/
+          zip -r build/ios/ipa/NoteFlow-unsigned.ipa Payload
+          rm -rf Payload
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - build/ios/iphoneos/*.app

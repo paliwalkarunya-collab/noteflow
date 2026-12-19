@@ -1,0 +1,406 @@
+import 'package:flutter/foundation.dart';
+import 'package:uuid/uuid.dart';
+
+import '../core/theme/app_theme_tokens.dart';
+import '../models/models.dart';
+import '../storage/notebook_repository.dart';
+
+enum LibraryFilterType { all, pinned, folder, tag }
+
+class NoteflowController extends ChangeNotifier {
+  NoteflowController({
+    required this.repository,
+    Uuid? uuid,
+  }) : _uuid = uuid ?? const Uuid();
+
+  final NotebookRepository repository;
+  final Uuid _uuid;
+
+  List<Notebook> _notebooks = <Notebook>[];
+  List<NoteFolder> _folders = <NoteFolder>[];
+  AppSettings _settings = AppSettings();
+  bool _isLoading = false;
+  LibraryFilterType _filterType = LibraryFilterType.all;
+  String? _selectedFolderId;
+  String? _selectedTag;
+  String _searchQuery = '';
+
+  List<Notebook> get notebooks => List<Notebook>.unmodifiable(_notebooks);
+  List<NoteFolder> get folders => List<NoteFolder>.unmodifiable(_folders);
+  AppSettings get settings => _settings;
+  bool get isLoading => _isLoading;
+  LibraryFilterType get filterType => _filterType;
+  String? get selectedFolderId => _selectedFolderId;
+  String? get selectedTag => _selectedTag;
+  String get searchQuery => _searchQuery;
+
+  Future<void> initialize() async {
+    _isLoading = true;
+    try {
+      final snapshot = await repository.loadWorkspace();
+      _notebooks = List<Notebook>.from(snapshot.notebooks);
+      _folders = List<NoteFolder>.from(snapshot.folders);
+      _settings = snapshot.settings;
+    } finally {
+      _isLoading = false;
+      notifyListeners();
+    }
+  }
+
+  WorkspaceSnapshot _currentSnapshot() {
+    return WorkspaceSnapshot(
+      schemaVersion: 1,
+      notebooks: _notebooks,
+      folders: _folders,
+      settings: _settings,
+    );
+  }
+
+  void _persistAndNotify() {
+    repository.scheduleSave(_currentSnapshot());
+    notifyListeners();
+  }
+
+  Notebook createNotebook({
+    required String title,
+    String? folderId,
+    List<String> tags = const <String>[],
+    int coverColorValue = 0xFF2F5D8C,
+    CanvasMode canvasMode = CanvasMode.fixedPage,
+    PageSize pageSize = PageSize.a4,
+    PaperTemplate template = PaperTemplate.dotted,
+  }) {
+    final trimmedTitle = title.trim();
+    final safeTitle = trimmedTitle.isEmpty ? 'Untitled Notebook' : trimmedTitle;
+    final now = DateTime.now();
+    final notebook = Notebook(
+      id: _uuid.v4(),
+      title: safeTitle,
+      folderId: folderId,
+      tags: tags,
+      pinned: false,
+      coverColorValue: coverColorValue,
+      createdAt: now,
+      updatedAt: now,
+      pages: <NotePage>[
+        NotePage(
+          id: _uuid.v4(),
+          index: 0,
+          canvasMode: canvasMode,
+          pageSize: pageSize,
+          template: template,
+          layers: <NoteLayer>[
+            NoteLayer(
+              id: _uuid.v4(),
+              name: 'Layer 1',
+            ),
+          ],
+        ),
+      ],
+    );
+    _notebooks.add(notebook);
+    _persistAndNotify();
+    return notebook;
+  }
+
+  void updateNotebook(Notebook updated) {
+    final index = _notebooks.indexWhere((Notebook n) => n.id == updated.id);
+    if (index == -1) {
+      return;
+    }
+    _notebooks[index] = updated.copyWith(updatedAt: DateTime.now());
+    _persistAndNotify();
+  }
+
+  void deleteNotebook(String notebookId) {
+    final before = _notebooks.length;
+    _notebooks.removeWhere((Notebook n) => n.id == notebookId);
+    if (_notebooks.length != before) {
+      _persistAndNotify();
+    }
+  }
+
+  void togglePinNotebook(String notebookId) {
+    final index = _notebooks.indexWhere((Notebook n) => n.id == notebookId);
+    if (index == -1) {
+      return;
+    }
+    final existing = _notebooks[index];
+    _notebooks[index] = existing.copyWith(
+      pinned: !existing.pinned,
+      updatedAt: DateTime.now(),
+    );
+    _persistAndNotify();
+  }
+
+  NoteFolder createFolder({
+    required String name,
+    String? parentId,
+    int? colorValue,
+  }) {
+    final trimmedName = name.trim();
+    final safeName = trimmedName.isEmpty ? 'Untitled Folder' : trimmedName;
+    final folder = NoteFolder(
+      id: _uuid.v4(),
+      name: safeName,
+      parentId: parentId,
+      colorValue: colorValue ?? 0xFF2F5D8C,
+    );
+    _folders.add(folder);
+    _persistAndNotify();
+    return folder;
+  }
+
+  void renameFolder(String folderId, String newName) {
+    final trimmed = newName.trim();
+    if (trimmed.isEmpty) {
+      return;
+    }
+    final index = _folders.indexWhere((NoteFolder f) => f.id == folderId);
+    if (index == -1) {
+      return;
+    }
+    _folders[index] = _folders[index].copyWith(name: trimmed);
+    _persistAndNotify();
+  }
+
+  String? _resolveSafeParentId({
+    required String deletedFolderId,
+    required String childFolderId,
+    required String? candidateParentId,
+    required Map<String, NoteFolder> folderById,
+  }) {
+    if (candidateParentId == null ||
+        candidateParentId == deletedFolderId ||
+        candidateParentId == childFolderId ||
+        !folderById.containsKey(candidateParentId)) {
+      return null;
+    }
+    final visited = <String>{deletedFolderId, childFolderId};
+    String? cursor = candidateParentId;
+    while (cursor != null) {
+      if (!visited.add(cursor)) {
+        return null;
+      }
+      cursor = folderById[cursor]?.parentId;
+    }
+    return candidateParentId;
+  }
+
+  void deleteFolder(String folderId) {
+    final targetIndex = _folders.indexWhere((NoteFolder f) => f.id == folderId);
+    if (targetIndex == -1) {
+      return;
+    }
+    final deletedFolder = _folders[targetIndex];
+    final folderById = <String, NoteFolder>{
+      for (final folder in _folders) folder.id: folder,
+    };
+
+    _folders = _folders
+        .where((NoteFolder f) => f.id != folderId)
+        .map((NoteFolder folder) {
+      if (folder.parentId != folderId) {
+        return folder;
+      }
+      final safeParent = _resolveSafeParentId(
+        deletedFolderId: folderId,
+        childFolderId: folder.id,
+        candidateParentId: deletedFolder.parentId,
+        folderById: folderById,
+      );
+      return safeParent == null
+          ? folder.copyWith(clearParentId: true)
+          : folder.copyWith(parentId: safeParent);
+    }).toList();
+
+    final now = DateTime.now();
+    _notebooks = _notebooks.map((Notebook notebook) {
+      if (notebook.folderId == folderId) {
+        return notebook.copyWith(clearFolderId: true, updatedAt: now);
+      }
+      return notebook;
+    }).toList();
+
+    if (_filterType == LibraryFilterType.folder &&
+        _selectedFolderId == folderId) {
+      _filterType = LibraryFilterType.all;
+      _selectedFolderId = null;
+    }
+
+    _persistAndNotify();
+  }
+
+  void setThemeMode(AppThemeMode mode) {
+    if (_settings.themeMode == mode) {
+      return;
+    }
+    _settings = _settings.copyWith(themeMode: mode);
+    _persistAndNotify();
+  }
+
+  void setOledTrueBlack(bool enabled) {
+    if (_settings.oledTrueBlack == enabled) {
+      return;
+    }
+    _settings = _settings.copyWith(oledTrueBlack: enabled);
+    _persistAndNotify();
+  }
+
+  void setToolbarDockEdge(ToolbarDockEdge edge) {
+    if (_settings.toolbarDockEdge == edge) {
+      return;
+    }
+    _settings = _settings.copyWith(toolbarDockEdge: edge);
+    _persistAndNotify();
+  }
+
+  void setApplePencilOnly(bool enabled) {
+    if (_settings.applePencilOnly == enabled) {
+      return;
+    }
+    _settings = _settings.copyWith(applePencilOnly: enabled);
+    _persistAndNotify();
+  }
+
+  void setCustomPaletteColors(List<int> colors) {
+    if (colors.isEmpty) {
+      return;
+    }
+    _settings = _settings.copyWith(customPaletteColors: colors);
+    _persistAndNotify();
+  }
+
+  void setFilterAll() {
+    _filterType = LibraryFilterType.all;
+    _selectedFolderId = null;
+    _selectedTag = null;
+    notifyListeners();
+  }
+
+  void setFilterPinned() {
+    _filterType = LibraryFilterType.pinned;
+    _selectedFolderId = null;
+    _selectedTag = null;
+    notifyListeners();
+  }
+
+  void setFilterFolder(String folderId) {
+    _filterType = LibraryFilterType.folder;
+    _selectedFolderId = folderId;
+    _selectedTag = null;
+    notifyListeners();
+  }
+
+  void setFilterTag(String tag) {
+    final normalized = Notebook.normalizeTag(tag);
+    if (normalized.isEmpty) {
+      setFilterAll();
+      return;
+    }
+    _filterType = LibraryFilterType.tag;
+    _selectedTag = normalized;
+    _selectedFolderId = null;
+    notifyListeners();
+  }
+
+  void setSearchQuery(String query) {
+    if (_searchQuery == query) {
+      return;
+    }
+    _searchQuery = query;
+    notifyListeners();
+  }
+
+  Set<String> _collectDescendantFolderIds(String rootFolderId) {
+    final visited = <String>{rootFolderId};
+    final stack = <String>[rootFolderId];
+    while (stack.isNotEmpty) {
+      final currentId = stack.removeLast();
+      for (final folder in _folders) {
+        if (folder.parentId == currentId && visited.add(folder.id)) {
+          stack.add(folder.id);
+        }
+      }
+    }
+    return visited;
+  }
+
+  List<Notebook> get filteredNotebooks {
+    final Iterable<Notebook> base;
+    switch (_filterType) {
+      case LibraryFilterType.all:
+        base = _notebooks;
+      case LibraryFilterType.pinned:
+        base = _notebooks.where((Notebook n) => n.pinned);
+      case LibraryFilterType.folder:
+        final folderId = _selectedFolderId;
+        if (folderId == null) {
+          base = _notebooks;
+        } else {
+          final allowedFolders = _collectDescendantFolderIds(folderId);
+          base = _notebooks.where(
+            (Notebook n) =>
+                n.folderId != null && allowedFolders.contains(n.folderId),
+          );
+        }
+      case LibraryFilterType.tag:
+        final selected = _selectedTag?.toLowerCase();
+        if (selected == null || selected.isEmpty) {
+          base = _notebooks;
+        } else {
+          base = _notebooks.where(
+            (Notebook n) => n.tags.any((String tag) {
+              final lower = tag.toLowerCase();
+              return lower == selected || lower.startsWith('$selected/');
+            }),
+          );
+        }
+    }
+
+    final query = _searchQuery.trim().toLowerCase();
+    final filtered = query.isEmpty
+        ? base.toList()
+        : base.where((Notebook n) {
+            if (n.title.toLowerCase().contains(query)) {
+              return true;
+            }
+            return n.tags.any((String t) => t.toLowerCase().contains(query));
+          }).toList();
+
+    filtered.sort((Notebook a, Notebook b) {
+      if (a.pinned != b.pinned) {
+        return a.pinned ? -1 : 1;
+      }
+      return b.updatedAt.compareTo(a.updatedAt);
+    });
+
+    return List<Notebook>.unmodifiable(filtered);
+  }
+
+  List<String> get allTags {
+    final tags = <String>{};
+    for (final notebook in _notebooks) {
+      tags.addAll(notebook.tags);
+    }
+    final sorted = tags.toList()..sort();
+    return List<String>.unmodifiable(sorted);
+  }
+
+  Notebook? findNotebook(String id) {
+    for (final notebook in _notebooks) {
+      if (notebook.id == id) {
+        return notebook;
+      }
+    }
+    return null;
+  }
+
+  Future<void> flush() => repository.flush();
+
+  @override
+  void dispose() {
+    repository.dispose();
+    super.dispose();
+  }
+}
