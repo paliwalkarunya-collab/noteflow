@@ -8,6 +8,7 @@ import '../../models/models.dart';
 import '../../state/noteflow_controller.dart';
 import '../../storage/notebook_backup.dart';
 import 'editor_controller.dart';
+import 'export/pdf_export_service.dart';
 import 'ink_canvas_painter.dart';
 import 'paper_template_painter.dart';
 import 'study/tape_painter.dart';
@@ -147,9 +148,10 @@ class _PageGridOverlayState extends State<PageGridOverlay> {
       pages: pagesToShare,
     );
     try {
-      final result = await exportNotebookBackup(
+      final result = await exportNotebookAsPdf(
         transient,
-        pdfStorage: widget.noteflowController.pdfStorage,
+        imageStorage: widget.noteflowController.imageStorage,
+        themeTokens: context.tokens,
       );
       if (!mounted) {
         return;

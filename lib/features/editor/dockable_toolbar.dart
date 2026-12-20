@@ -10,7 +10,7 @@ import 'hardware/apple_pencil_settings_dialog.dart';
 import 'workspace/brush_presets_sheet.dart';
 import 'workspace/hsv_color_picker.dart';
 
-enum _ToolPopoverKind { pen, highlighter, eraser, lasso, tape, color }
+enum _ToolPopoverKind { pen, highlighter, eraser, lasso, tape, text, color }
 
 class DockableToolbar extends StatefulWidget {
   const DockableToolbar({
@@ -20,6 +20,7 @@ class DockableToolbar extends StatefulWidget {
     required this.onBack,
     required this.onResetZoom,
     this.onOpenPageGrid,
+    this.onInsertImage,
     this.dismissPopoverListenable,
     this.toggleColorPaletteListenable,
     this.onFloatDragStart,
@@ -33,6 +34,7 @@ class DockableToolbar extends StatefulWidget {
   final VoidCallback onBack;
   final VoidCallback onResetZoom;
   final VoidCallback? onOpenPageGrid;
+  final VoidCallback? onInsertImage;
   final Listenable? dismissPopoverListenable;
   final Listenable? toggleColorPaletteListenable;
   final GestureDragStartCallback? onFloatDragStart;
@@ -50,6 +52,7 @@ class _DockableToolbarState extends State<DockableToolbar> {
   final GlobalKey _eraserKey = GlobalKey();
   final GlobalKey _lassoKey = GlobalKey();
   final GlobalKey _tapeKey = GlobalKey();
+  final GlobalKey _textKey = GlobalKey();
   final GlobalKey _addColorKey = GlobalKey();
 
   OverlayEntry? _popoverEntry;
@@ -130,6 +133,8 @@ class _DockableToolbarState extends State<DockableToolbar> {
         return _lassoKey;
       case _ToolPopoverKind.tape:
         return _tapeKey;
+      case _ToolPopoverKind.text:
+        return _textKey;
       case _ToolPopoverKind.color:
         return _addColorKey;
     }
@@ -166,6 +171,12 @@ class _DockableToolbarState extends State<DockableToolbar> {
           noteflowController: widget.noteflowController,
           editorController: widget.editorController,
           onDismiss: _closePopover,
+          onInsertImage: widget.onInsertImage == null
+              ? null
+              : () {
+                  _closePopover();
+                  widget.onInsertImage?.call();
+                },
           onOpenBrushManager: () {
             _closePopover();
             if (!mounted) {
@@ -191,6 +202,7 @@ class _DockableToolbarState extends State<DockableToolbar> {
     final alreadyActive = !editor.isPanMode &&
         !editor.isLassoMode &&
         !editor.isTapeMode &&
+        !editor.isTextMode &&
         editor.activeTool == tool;
     if (alreadyActive) {
       _togglePopover(popoverKind);
@@ -202,8 +214,10 @@ class _DockableToolbarState extends State<DockableToolbar> {
 
   void _handleLassoTap() {
     final editor = widget.editorController;
-    final alreadyActive =
-        !editor.isPanMode && editor.isLassoMode && !editor.isTapeMode;
+    final alreadyActive = !editor.isPanMode &&
+        editor.isLassoMode &&
+        !editor.isTapeMode &&
+        !editor.isTextMode;
     if (alreadyActive) {
       _togglePopover(_ToolPopoverKind.lasso);
     } else {
@@ -214,12 +228,24 @@ class _DockableToolbarState extends State<DockableToolbar> {
 
   void _handleTapeTap() {
     final editor = widget.editorController;
-    final alreadyActive = !editor.isPanMode && editor.isTapeMode;
+    final alreadyActive =
+        !editor.isPanMode && editor.isTapeMode && !editor.isTextMode;
     if (alreadyActive) {
       _togglePopover(_ToolPopoverKind.tape);
     } else {
       _closePopover(notify: false);
       editor.selectTapeTool();
+    }
+  }
+
+  void _handleTextTap() {
+    final editor = widget.editorController;
+    final alreadyActive = !editor.isPanMode && editor.isTextMode;
+    if (alreadyActive) {
+      _togglePopover(_ToolPopoverKind.text);
+    } else {
+      _closePopover(notify: false);
+      editor.selectTextTool();
     }
   }
 
@@ -306,10 +332,12 @@ class _DockableToolbarState extends State<DockableToolbar> {
         isSelected: !editorController.isPanMode &&
             !editorController.isLassoMode &&
             !editorController.isTapeMode &&
+            !editorController.isTextMode &&
             editorController.activeTool == StrokeToolType.eraser,
         showChevronDot: !editorController.isPanMode &&
             !editorController.isLassoMode &&
             !editorController.isTapeMode &&
+            !editorController.isTextMode &&
             editorController.activeTool == StrokeToolType.eraser,
         onPressed: () =>
             _handleToolTap(StrokeToolType.eraser, _ToolPopoverKind.eraser),
@@ -320,21 +348,45 @@ class _DockableToolbarState extends State<DockableToolbar> {
         tooltip: 'Lasso',
         isSelected: !editorController.isPanMode &&
             editorController.isLassoMode &&
-            !editorController.isTapeMode,
+            !editorController.isTapeMode &&
+            !editorController.isTextMode,
         showChevronDot: !editorController.isPanMode &&
             editorController.isLassoMode &&
-            !editorController.isTapeMode,
+            !editorController.isTapeMode &&
+            !editorController.isTextMode,
         onPressed: _handleLassoTap,
       ),
       _ToolbarIconButton(
         key: _tapeKey,
         icon: Icons.crop_16_9_outlined,
         tooltip: editorController.isStudyMode ? 'Tape (Study Mode)' : 'Tape',
-        isSelected: !editorController.isPanMode && editorController.isTapeMode,
-        showChevronDot:
-            !editorController.isPanMode && editorController.isTapeMode,
+        isSelected: !editorController.isPanMode &&
+            editorController.isTapeMode &&
+            !editorController.isTextMode,
+        showChevronDot: !editorController.isPanMode &&
+            editorController.isTapeMode &&
+            !editorController.isTextMode,
         onPressed: _handleTapeTap,
       ),
+      _ToolbarIconButton(
+        key: _textKey,
+        icon: Icons.text_fields_rounded,
+        tooltip: 'Text & Paste',
+        isSelected: !editorController.isPanMode && editorController.isTextMode,
+        showChevronDot:
+            !editorController.isPanMode && editorController.isTextMode,
+        onPressed: _handleTextTap,
+      ),
+      if (widget.onInsertImage != null)
+        _ToolbarIconButton(
+          key: const ValueKey<String>('toolbar-insert-image'),
+          icon: Icons.add_photo_alternate_outlined,
+          tooltip: 'Insert Image',
+          onPressed: () {
+            _closePopover(notify: false);
+            widget.onInsertImage?.call();
+          },
+        ),
       _ToolbarDivider(isHorizontal: isHorizontal),
       _ToolbarIconButton(
         icon: Icons.style_outlined,
@@ -719,6 +771,7 @@ class _AnchoredToolPopover extends StatelessWidget {
     required this.editorController,
     required this.onDismiss,
     required this.onOpenBrushManager,
+    this.onInsertImage,
   });
 
   final Rect anchorRect;
@@ -728,6 +781,7 @@ class _AnchoredToolPopover extends StatelessWidget {
   final EditorController editorController;
   final VoidCallback onDismiss;
   final VoidCallback onOpenBrushManager;
+  final VoidCallback? onInsertImage;
 
   @override
   Widget build(BuildContext context) {
@@ -894,6 +948,12 @@ class _AnchoredToolPopover extends StatelessWidget {
         return _LassoPopoverBody(editorController: editorController);
       case _ToolPopoverKind.tape:
         return _TapePopoverBody(editorController: editorController);
+      case _ToolPopoverKind.text:
+        return _TextPopoverBody(
+          editorController: editorController,
+          onDismiss: onDismiss,
+          onInsertImage: onInsertImage,
+        );
       case _ToolPopoverKind.color:
         return _ColorPopoverBody(
           noteflowController: noteflowController,
@@ -901,6 +961,101 @@ class _AnchoredToolPopover extends StatelessWidget {
           onDismiss: onDismiss,
         );
     }
+  }
+}
+
+class _TextPopoverBody extends StatelessWidget {
+  const _TextPopoverBody({
+    required this.editorController,
+    required this.onDismiss,
+    this.onInsertImage,
+  });
+
+  final EditorController editorController;
+  final VoidCallback onDismiss;
+  final VoidCallback? onInsertImage;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tokens;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Text(
+          'Text & Media',
+          style: Theme.of(context).textTheme.titleSmall,
+        ),
+        const SizedBox(height: 10),
+        SizedBox(
+          height: 44,
+          child: FilledButton.icon(
+            key: const ValueKey<String>('popover-paste-text-button'),
+            onPressed: () async {
+              final created = await editorController.pasteClipboardTextAsBox();
+              onDismiss();
+              if (created == null && context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Clipboard is empty (copy text first).'),
+                  ),
+                );
+              }
+            },
+            icon: const Icon(Icons.content_paste_rounded, size: 18),
+            label: const Text('Paste Text'),
+          ),
+        ),
+        if (onInsertImage != null) ...<Widget>[
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 44,
+            child: OutlinedButton.icon(
+              onPressed: onInsertImage,
+              icon: const Icon(Icons.add_photo_alternate_outlined, size: 18),
+              label: const Text('Insert & Crop Image'),
+            ),
+          ),
+        ],
+        Divider(height: 18, color: tokens.hairlineDivider),
+        _PopoverSliderRow(
+          label: 'Size',
+          valueLabel: '${editorController.activeTextFontSize.round()} pt',
+          value: editorController.activeTextFontSize,
+          min: PageTextBox.minFontSize,
+          max: PageTextBox.maxFontSize,
+          onChanged: editorController.setActiveTextFontSize,
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: <Widget>[
+            _PopoverChoiceChip(
+              label: 'Bold',
+              selected: editorController.activeTextBold,
+              onTap: () => editorController.setActiveTextBold(
+                !editorController.activeTextBold,
+              ),
+            ),
+            _PopoverChoiceChip(
+              label: 'Italic',
+              selected: editorController.activeTextItalic,
+              onTap: () => editorController.setActiveTextItalic(
+                !editorController.activeTextItalic,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Text(
+          'Tap any page while [A] is active to type a text box.',
+          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: tokens.mutedText,
+              ),
+        ),
+      ],
+    );
   }
 }
 

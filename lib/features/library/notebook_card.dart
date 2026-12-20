@@ -45,6 +45,7 @@ class NotebookCard extends StatelessWidget {
     required this.onDelete,
     this.onEdit,
     this.onExport,
+    this.onExportPdf,
     this.onLongPress,
     this.isSelectionMode = false,
     this.isSelected = false,
@@ -56,6 +57,7 @@ class NotebookCard extends StatelessWidget {
   final VoidCallback onDelete;
   final VoidCallback? onEdit;
   final VoidCallback? onExport;
+  final VoidCallback? onExportPdf;
   final VoidCallback? onLongPress;
   final bool isSelectionMode;
   final bool isSelected;
@@ -317,6 +319,8 @@ class NotebookCard extends StatelessWidget {
                       switch (value) {
                         case 'edit':
                           onEdit?.call();
+                        case 'export_pdf':
+                          onExportPdf?.call();
                         case 'export':
                           onExport?.call();
                         case 'delete':
@@ -342,6 +346,23 @@ class NotebookCard extends StatelessWidget {
                               ],
                             ),
                           ),
+                        if (onExportPdf != null)
+                          const PopupMenuItem<String>(
+                            value: 'export_pdf',
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                Icon(Icons.picture_as_pdf_outlined, size: 18),
+                                SizedBox(width: 10),
+                                Flexible(
+                                  child: Text(
+                                    'Export as PDF',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
                         if (onExport != null)
                           const PopupMenuItem<String>(
                             value: 'export',
@@ -359,7 +380,7 @@ class NotebookCard extends StatelessWidget {
                               ],
                             ),
                           ),
-                        if (onEdit != null || onExport != null)
+                        if (onEdit != null || onExport != null || onExportPdf != null)
                           const PopupMenuDivider(),
                         PopupMenuItem<String>(
                           value: 'delete',

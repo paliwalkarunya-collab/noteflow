@@ -4,8 +4,10 @@ import '../../core/theme/app_theme_tokens.dart';
 import '../../models/models.dart';
 import '../../state/noteflow_controller.dart';
 import '../../storage/notebook_backup.dart';
+import '../editor/export/pdf_export_service.dart';
 import '../editor/pdf/pdf_import_service.dart';
 import 'bulk_action_bar.dart';
+import 'library_settings_dialog.dart';
 import 'library_sidebar.dart';
 import 'new_notebook_dialog.dart';
 import 'notebook_card.dart';
@@ -247,6 +249,32 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
+  Future<void> _exportPdf(BuildContext context, Notebook notebook) async {
+    try {
+      final result = await exportNotebookAsPdf(
+        notebook,
+        imageStorage: widget.controller.imageStorage,
+        themeTokens: context.tokens,
+      );
+      if (!context.mounted) {
+        return;
+      }
+      final message = result.savedPath != null
+          ? 'Exported ${result.fileName} (${result.savedPath})'
+          : 'Downloaded ${result.fileName}';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message)),
+      );
+    } catch (error) {
+      if (!context.mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not export PDF: $error')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -443,7 +471,30 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
+              if (settings.driveSyncEnabled) ...<Widget>[
+                const SizedBox(width: 6),
+                DriveSyncStatusBadge(
+                  status: widget.controller.driveSyncService.status,
+                ),
+              ],
+              const SizedBox(width: 6),
+              SizedBox(
+                width: tokens.minHitTarget,
+                height: tokens.minHitTarget,
+                child: IconButton(
+                  key: const ValueKey<String>('library-settings-button'),
+                  tooltip: 'Settings & Drive Sync',
+                  onPressed: () => showLibrarySettingsDialog(
+                    context,
+                    controller: widget.controller,
+                  ),
+                  icon: Icon(
+                    Icons.settings_outlined,
+                    color: tokens.primaryText,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
               SizedBox(
                 width: tokens.minHitTarget,
                 height: tokens.minHitTarget,
@@ -755,6 +806,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                           notebook: notebook,
                         ),
                         onExport: () => _exportBackup(context, notebook),
+                        onExportPdf: () => _exportPdf(context, notebook),
                         onDelete: () =>
                             widget.controller.deleteNotebook(notebook.id),
                       );

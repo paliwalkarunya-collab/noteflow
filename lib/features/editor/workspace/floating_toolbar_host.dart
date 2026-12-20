@@ -54,6 +54,7 @@ class FloatingToolbarHost extends StatefulWidget {
     required this.onBack,
     required this.onResetZoom,
     this.onOpenPageGrid,
+    this.onInsertImage,
     this.toggleColorPaletteListenable,
   });
 
@@ -63,6 +64,7 @@ class FloatingToolbarHost extends StatefulWidget {
   final VoidCallback onBack;
   final VoidCallback onResetZoom;
   final VoidCallback? onOpenPageGrid;
+  final VoidCallback? onInsertImage;
   final Listenable? toggleColorPaletteListenable;
 
   @override
@@ -236,6 +238,7 @@ class _FloatingToolbarHostState extends State<FloatingToolbarHost> {
             onBack: widget.onBack,
             onResetZoom: widget.onResetZoom,
             onOpenPageGrid: widget.onOpenPageGrid,
+            onInsertImage: widget.onInsertImage,
             dismissPopoverListenable: _dismissPopoverSignal,
             toggleColorPaletteListenable: widget.toggleColorPaletteListenable,
             onFloatDragStart: _handleDragStart,

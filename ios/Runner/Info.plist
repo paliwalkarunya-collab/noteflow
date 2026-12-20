@@ -30,6 +30,8 @@
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>NoteFlow uses the microphone to record synced audio notes inside your notebooks.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>NoteFlow uses photo library access so you can insert, crop, and annotate images inside your notebooks.</string>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart' show Clipboard;
 import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
 
@@ -17,7 +18,7 @@ enum EraserMode { stroke, precision }
 
 enum _LassoDragKind { none, drawingLoop, movingSelection, resizingSelection }
 
-enum _ToolSelectionSnapshot { pen, highlighter, eraser, lasso, tape }
+enum _ToolSelectionSnapshot { pen, highlighter, eraser, lasso, tape, text }
 
 class EditorController extends ChangeNotifier {
   EditorController({
@@ -117,6 +118,15 @@ class EditorController extends ChangeNotifier {
   Offset? _tapeDragStart;
   Offset? _tapeDragCurrent;
   String? _tapeDragPageId;
+
+  // Media (images & text boxes) tool + selection state.
+  bool _isTextMode = false;
+  String? _selectedImageId;
+  String? _selectedTextBoxId;
+  int _activeTextColorValue = 0xFF1C1C1E;
+  double _activeTextFontSize = 16.0;
+  bool _activeTextBold = false;
+  bool _activeTextItalic = false;
 
   String? _activeStrokeId;
   StrokeToolType? _activeStrokeToolType;
@@ -233,6 +243,9 @@ class EditorController extends ChangeNotifier {
   List<AudioNote> get audioNotes => notebook?.audioNotes ?? const <AudioNote>[];
 
   _ToolSelectionSnapshot _currentToolSnapshot() {
+    if (_isTextMode) {
+      return _ToolSelectionSnapshot.text;
+    }
     if (_isTapeMode) {
       return _ToolSelectionSnapshot.tape;
     }
@@ -268,6 +281,8 @@ class EditorController extends ChangeNotifier {
         selectLassoTool();
       case _ToolSelectionSnapshot.tape:
         selectTapeTool();
+      case _ToolSelectionSnapshot.text:
+        selectTextTool();
     }
   }
 
@@ -355,6 +370,15 @@ class EditorController extends ChangeNotifier {
       _tapeDragStart != null &&
       _tapeDragCurrent != null &&
       _tapeDragPageId != null;
+
+  // Text & Image media getters.
+  bool get isTextMode => _isTextMode;
+  String? get selectedImageId => _selectedImageId;
+  String? get selectedTextBoxId => _selectedTextBoxId;
+  int get activeTextColorValue => _activeTextColorValue;
+  double get activeTextFontSize => _activeTextFontSize;
+  bool get activeTextBold => _activeTextBold;
+  bool get activeTextItalic => _activeTextItalic;
 
   StudyTape? get activePreviewTape {
     final start = _tapeDragStart;
@@ -631,7 +655,13 @@ class EditorController extends ChangeNotifier {
   }
 
   void setActiveTool(StrokeToolType tool) {
-    if (_activeTool == tool && !_isLassoMode && !_isTapeMode && !_isPanMode) {
+    if (_activeTool == tool &&
+        !_isLassoMode &&
+        !_isTapeMode &&
+        !_isTextMode &&
+        !_isPanMode &&
+        _selectedImageId == null &&
+        _selectedTextBoxId == null) {
       return;
     }
     final nextSnapshot = switch (tool) {
@@ -652,6 +682,9 @@ class EditorController extends ChangeNotifier {
     _lassoSelection = null;
     _isLassoMode = false;
     _isTapeMode = false;
+    _isTextMode = false;
+    _selectedImageId = null;
+    _selectedTextBoxId = null;
     _activeTool = tool;
     if (_isPanMode) {
       _isPanMode = false;
@@ -663,7 +696,7 @@ class EditorController extends ChangeNotifier {
   }
 
   void selectLassoTool() {
-    if (_isLassoMode && !_isTapeMode && !_isPanMode) {
+    if (_isLassoMode && !_isTapeMode && !_isTextMode && !_isPanMode) {
       return;
     }
     _recordPreviousToolIfDifferent(_ToolSelectionSnapshot.lasso);
@@ -676,6 +709,9 @@ class EditorController extends ChangeNotifier {
     _clearTapeDragState();
     _isLassoMode = true;
     _isTapeMode = false;
+    _isTextMode = false;
+    _selectedImageId = null;
+    _selectedTextBoxId = null;
     if (_isPanMode) {
       _isPanMode = false;
     }
@@ -686,7 +722,7 @@ class EditorController extends ChangeNotifier {
   }
 
   void selectTapeTool() {
-    if (_isTapeMode && !_isLassoMode && !_isPanMode) {
+    if (_isTapeMode && !_isLassoMode && !_isTextMode && !_isPanMode) {
       return;
     }
     _recordPreviousToolIfDifferent(_ToolSelectionSnapshot.tape);
@@ -702,12 +738,109 @@ class EditorController extends ChangeNotifier {
     _lassoSelection = null;
     _isLassoMode = false;
     _isTapeMode = true;
+    _isTextMode = false;
+    _selectedImageId = null;
+    _selectedTextBoxId = null;
     if (_isPanMode) {
       _isPanMode = false;
     }
     if (hadActive || hadSelection) {
       _bumpActiveStroke();
     }
+    notifyListeners();
+  }
+
+  void selectTextTool() {
+    if (_isTextMode && !_isLassoMode && !_isTapeMode && !_isPanMode) {
+      return;
+    }
+    _recordPreviousToolIfDifferent(_ToolSelectionSnapshot.text);
+    final hadActive = _activeStrokeId != null ||
+        _activeLassoLoop.isNotEmpty ||
+        _activeEraserCursor != null ||
+        isDrawingTape;
+    _clearActiveStrokeState();
+    _clearEraseDragState(rollback: true);
+    _clearLassoDragState();
+    _clearTapeDragState();
+    final hadSelection = _lassoSelection != null;
+    _lassoSelection = null;
+    _isLassoMode = false;
+    _isTapeMode = false;
+    _isTextMode = true;
+    _selectedImageId = null;
+    if (_isPanMode) {
+      _isPanMode = false;
+    }
+    if (hadActive || hadSelection) {
+      _bumpActiveStroke();
+    }
+    notifyListeners();
+  }
+
+  void selectImage(String? imageId) {
+    if (_selectedImageId == imageId && _selectedTextBoxId == null) {
+      return;
+    }
+    _selectedImageId = imageId;
+    if (imageId != null) {
+      _selectedTextBoxId = null;
+    }
+    notifyListeners();
+  }
+
+  void selectTextBox(String? textBoxId) {
+    if (_selectedTextBoxId == textBoxId && _selectedImageId == null) {
+      return;
+    }
+    _selectedTextBoxId = textBoxId;
+    if (textBoxId != null) {
+      _selectedImageId = null;
+    }
+    notifyListeners();
+  }
+
+  void clearMediaSelections() {
+    if (_selectedImageId == null && _selectedTextBoxId == null) {
+      return;
+    }
+    _selectedImageId = null;
+    _selectedTextBoxId = null;
+    notifyListeners();
+  }
+
+  void setActiveTextColorValue(int colorValue) {
+    if (_activeTextColorValue == colorValue) {
+      return;
+    }
+    _activeTextColorValue = colorValue;
+    notifyListeners();
+  }
+
+  void setActiveTextFontSize(double size) {
+    final clamped = size
+        .clamp(PageTextBox.minFontSize, PageTextBox.maxFontSize)
+        .toDouble();
+    if (_activeTextFontSize == clamped) {
+      return;
+    }
+    _activeTextFontSize = clamped;
+    notifyListeners();
+  }
+
+  void setActiveTextBold(bool bold) {
+    if (_activeTextBold == bold) {
+      return;
+    }
+    _activeTextBold = bold;
+    notifyListeners();
+  }
+
+  void setActiveTextItalic(bool italic) {
+    if (_activeTextItalic == italic) {
+      return;
+    }
+    _activeTextItalic = italic;
     notifyListeners();
   }
 
@@ -756,6 +889,9 @@ class EditorController extends ChangeNotifier {
     _lassoSelection = null;
     _isLassoMode = false;
     _isTapeMode = false;
+    _isTextMode = false;
+    _selectedImageId = null;
+    _selectedTextBoxId = null;
     _isPanMode = false;
 
     final nextTool = preset.toolType == StrokeToolType.highlighter
@@ -819,6 +955,10 @@ class EditorController extends ChangeNotifier {
   }
 
   void setActiveColorValue(int colorValue) {
+    if (_isTextMode) {
+      setActiveTextColorValue(colorValue);
+      return;
+    }
     if (_activeColorValue == colorValue) {
       return;
     }
@@ -997,6 +1137,8 @@ class EditorController extends ChangeNotifier {
       _clearEraseDragState(rollback: true);
       _clearLassoDragState();
       _clearTapeDragState();
+      _selectedImageId = null;
+      _selectedTextBoxId = null;
     }
     _isPanMode = enabled;
     if (hadActive) {
@@ -2431,11 +2573,19 @@ class EditorController extends ChangeNotifier {
     final clonedTapes = <StudyTape>[
       for (final tape in source.tapes) tape.copyWith(id: _uuid.v4()),
     ];
+    final clonedImages = <PageImage>[
+      for (final image in source.images) image.copyWith(id: _uuid.v4()),
+    ];
+    final clonedTextBoxes = <PageTextBox>[
+      for (final box in source.textBoxes) box.copyWith(id: _uuid.v4()),
+    ];
     return source.copyWith(
       id: _uuid.v4(),
       index: index,
       layers: clonedLayers,
       tapes: clonedTapes,
+      images: clonedImages,
+      textBoxes: clonedTextBoxes,
     );
   }
 
@@ -2991,6 +3141,286 @@ class EditorController extends ChangeNotifier {
     }
     notifyListeners();
     return true;
+  }
+
+  // --- Image & TextBox operations ---
+
+  NotePage? _resolveTargetPage(int? pageIndex) {
+    final list = pages;
+    if (list.isEmpty) {
+      return null;
+    }
+    final idx = (pageIndex ?? currentPageIndex).clamp(0, list.length - 1);
+    return list[idx];
+  }
+
+  PageImage? addPageImage({
+    required String imageRefId,
+    required double x,
+    required double y,
+    required double width,
+    required double height,
+    double cropLeft = 0.0,
+    double cropTop = 0.0,
+    double cropRight = 1.0,
+    double cropBottom = 1.0,
+    int? pageIndex,
+  }) {
+    final page = _resolveTargetPage(pageIndex);
+    if (page == null) {
+      return null;
+    }
+    final created = PageImage(
+      id: _uuid.v4(),
+      imageRefId: imageRefId,
+      x: x,
+      y: y,
+      width: width,
+      height: height,
+      cropLeft: cropLeft,
+      cropTop: cropTop,
+      cropRight: cropRight,
+      cropBottom: cropBottom,
+    );
+    final nextPage = _historyForPage(page).apply(
+      page,
+      ImageChangeCommand(
+        previousImages: page.images,
+        nextImages: <PageImage>[...page.images, created],
+        label: 'Add image',
+      ),
+    );
+    if (!identical(nextPage, page)) {
+      _persistPageUpdate(nextPage);
+    }
+    _selectedImageId = created.id;
+    _selectedTextBoxId = null;
+    notifyListeners();
+    return created;
+  }
+
+  bool updatePageImage(
+    PageImage updated, {
+    int? pageIndex,
+    String label = 'Update image',
+  }) {
+    final page = _resolveTargetPage(pageIndex);
+    if (page == null) {
+      return false;
+    }
+    var changed = false;
+    final nextImages = <PageImage>[
+      for (final img in page.images)
+        if (img.id == updated.id)
+          () {
+            changed = true;
+            return updated;
+          }()
+        else
+          img,
+    ];
+    if (!changed) {
+      return false;
+    }
+    final nextPage = _historyForPage(page).apply(
+      page,
+      ImageChangeCommand(
+        previousImages: page.images,
+        nextImages: nextImages,
+        label: label,
+      ),
+    );
+    if (!identical(nextPage, page)) {
+      _persistPageUpdate(nextPage);
+      notifyListeners();
+      return true;
+    }
+    return false;
+  }
+
+  bool deletePageImage(String imageId, {int? pageIndex}) {
+    final page = _resolveTargetPage(pageIndex);
+    if (page == null) {
+      return false;
+    }
+    final nextImages = page.images
+        .where((PageImage img) => img.id != imageId)
+        .toList();
+    if (nextImages.length == page.images.length) {
+      return false;
+    }
+    final nextPage = _historyForPage(page).apply(
+      page,
+      ImageChangeCommand(
+        previousImages: page.images,
+        nextImages: nextImages,
+        label: 'Delete image',
+      ),
+    );
+    if (!identical(nextPage, page)) {
+      _persistPageUpdate(nextPage);
+    }
+    if (_selectedImageId == imageId) {
+      _selectedImageId = null;
+    }
+    notifyListeners();
+    return true;
+  }
+
+  PageTextBox? addPageTextBox({
+    required String text,
+    required double x,
+    required double y,
+    double width = 220.0,
+    double? fontSize,
+    int? colorValue,
+    bool? bold,
+    bool? italic,
+    int? pageIndex,
+  }) {
+    final page = _resolveTargetPage(pageIndex);
+    if (page == null) {
+      return null;
+    }
+    final created = PageTextBox(
+      id: _uuid.v4(),
+      text: text,
+      x: x,
+      y: y,
+      width: width,
+      fontSize: fontSize ?? _activeTextFontSize,
+      colorValue: colorValue ?? _activeTextColorValue,
+      bold: bold ?? _activeTextBold,
+      italic: italic ?? _activeTextItalic,
+    );
+    final nextPage = _historyForPage(page).apply(
+      page,
+      TextBoxChangeCommand(
+        previousTextBoxes: page.textBoxes,
+        nextTextBoxes: <PageTextBox>[...page.textBoxes, created],
+        label: 'Add text box',
+      ),
+    );
+    if (!identical(nextPage, page)) {
+      _persistPageUpdate(nextPage);
+    }
+    _selectedTextBoxId = created.id;
+    _selectedImageId = null;
+    notifyListeners();
+    return created;
+  }
+
+  bool updatePageTextBox(
+    PageTextBox updated, {
+    int? pageIndex,
+    String label = 'Update text box',
+  }) {
+    final page = _resolveTargetPage(pageIndex);
+    if (page == null) {
+      return false;
+    }
+    var changed = false;
+    final nextBoxes = <PageTextBox>[
+      for (final box in page.textBoxes)
+        if (box.id == updated.id)
+          () {
+            changed = true;
+            return updated;
+          }()
+        else
+          box,
+    ];
+    if (!changed) {
+      return false;
+    }
+    final nextPage = _historyForPage(page).apply(
+      page,
+      TextBoxChangeCommand(
+        previousTextBoxes: page.textBoxes,
+        nextTextBoxes: nextBoxes,
+        label: label,
+      ),
+    );
+    if (!identical(nextPage, page)) {
+      _persistPageUpdate(nextPage);
+      notifyListeners();
+      return true;
+    }
+    return false;
+  }
+
+  bool deletePageTextBox(String textBoxId, {int? pageIndex}) {
+    final page = _resolveTargetPage(pageIndex);
+    if (page == null) {
+      return false;
+    }
+    final nextBoxes = page.textBoxes
+        .where((PageTextBox b) => b.id != textBoxId)
+        .toList();
+    if (nextBoxes.length == page.textBoxes.length) {
+      return false;
+    }
+    final nextPage = _historyForPage(page).apply(
+      page,
+      TextBoxChangeCommand(
+        previousTextBoxes: page.textBoxes,
+        nextTextBoxes: nextBoxes,
+        label: 'Delete text box',
+      ),
+    );
+    if (!identical(nextPage, page)) {
+      _persistPageUpdate(nextPage);
+    }
+    if (_selectedTextBoxId == textBoxId) {
+      _selectedTextBoxId = null;
+    }
+    notifyListeners();
+    return true;
+  }
+
+  Future<PageTextBox?> pasteClipboardTextAsBox({
+    Future<String?> Function()? clipboardReader,
+    double? x,
+    double? y,
+    int? pageIndex,
+  }) async {
+    final page = _resolveTargetPage(pageIndex);
+    if (page == null) {
+      return null;
+    }
+    String? text;
+    if (clipboardReader != null) {
+      text = await clipboardReader();
+    } else {
+      final data = await Clipboard.getData(Clipboard.kTextPlain);
+      text = data?.text;
+    }
+    if (text == null || text.trim().isEmpty) {
+      return null;
+    }
+    final logical = page.effectiveLogicalSize;
+    final boxWidth = math.min(280.0, logical.width * 0.6);
+    final stagger = (page.textBoxes.length % 5) * 18.0;
+    final defaultX = ((logical.width - boxWidth) / 2 + stagger)
+        .clamp(20.0, math.max(20.0, logical.width - boxWidth - 20.0))
+        .toDouble();
+    final defaultY = (90.0 + stagger)
+        .clamp(20.0, math.max(20.0, logical.height - 80.0))
+        .toDouble();
+    final isDarkPaper = page.paperColorValue != kThemePaperColorSentinel &&
+        Color(page.paperColorValue).computeLuminance() < 0.35;
+    final resolvedColor =
+        isDarkPaper && _activeTextColorValue == 0xFF1C1C1E
+            ? 0xFFF5F5F7
+            : _activeTextColorValue;
+    return addPageTextBox(
+      text: text.trimRight(),
+      x: x ?? defaultX,
+      y: y ?? defaultY,
+      width: boxWidth,
+      colorValue: resolvedColor,
+      pageIndex: pageIndex,
+    );
   }
 
   // --- Bookmark / Outline operations ---

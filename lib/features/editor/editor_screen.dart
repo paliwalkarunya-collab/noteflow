@@ -1,8 +1,12 @@
 import 'dart:async' show unawaited;
 import 'dart:math' as math;
+import 'dart:typed_data' show Uint8List;
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../core/theme/app_theme_tokens.dart';
 import '../../models/models.dart';
@@ -11,12 +15,16 @@ import '../../storage/notebook_backup.dart';
 import 'audio/audio_bar.dart';
 import 'dockable_toolbar.dart';
 import 'editor_controller.dart';
+import 'export/pdf_export_service.dart';
 import 'hardware/apple_pencil_service.dart';
 import 'hardware/apple_pencil_settings_dialog.dart';
 import 'ink/lasso_engine.dart';
 import 'ink/layer_picture_cache.dart';
 import 'ink_canvas_painter.dart';
 import 'layers_drawer.dart';
+import 'media/image_crop_dialog.dart';
+import 'media/image_ocr_service.dart';
+import 'media/page_media_layers.dart';
 import 'page_controls_bar.dart';
 import 'page_grid_overlay.dart';
 import 'paper_template_painter.dart';
@@ -102,10 +110,12 @@ class EditorScreen extends StatefulWidget {
     super.key,
     required this.controller,
     required this.notebookId,
+    this.imageOcrService,
   });
 
   final NoteflowController controller;
   final String notebookId;
+  final ImageOcrService? imageOcrService;
 
   @override
   State<EditorScreen> createState() => _EditorScreenState();
@@ -122,6 +132,8 @@ class _EditorScreenState extends State<EditorScreen> {
   late final _StylusLockableTransformationController _transformationController;
   late final StudyTimerController _studyTimerController;
   late final ApplePencilService _applePencilService;
+  late final ImageOcrService _ocrService;
+  final Uuid _uuid = const Uuid();
   final ValueNotifier<int> _toggleColorPaletteSignal = ValueNotifier<int>(0);
   final LayerPictureCache _pictureCache = LayerPictureCache();
 
@@ -143,6 +155,10 @@ class _EditorScreenState extends State<EditorScreen> {
   bool _isSyncingScrollPage = false;
   bool _isImportingPdf = false;
   bool _isPageGridOpen = false;
+  final Set<int> _suppressedMediaPointers = <int>{};
+  int? _pendingTextTapPointer;
+  int? _pendingTextTapPageIndex;
+  Offset? _pendingTextTapPosition;
   Color _accentColor = const Color(0xFF2F5D8C);
   Color _neutralColor = const Color(0xFF48484A);
   Color _handleFillColor = const Color(0xFFFFFFFF);
@@ -156,6 +172,7 @@ class _EditorScreenState extends State<EditorScreen> {
     _transformationController = _StylusLockableTransformationController()
       ..addListener(_onTransformChanged);
     _studyTimerController = StudyTimerController();
+    _ocrService = widget.imageOcrService ?? const MethodChannelImageOcrService();
     _applePencilService = ApplePencilService(
       onGesture: _handleApplePencilGesture,
     )..attach();
@@ -264,6 +281,299 @@ class _EditorScreenState extends State<EditorScreen> {
       }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Could not import notebook: $error')),
+      );
+    }
+  }
+
+  Future<void> _handleInsertImage({Uint8List? preloadedBytes}) async {
+    final page = _editorController.currentPage;
+    if (page == null) {
+      return;
+    }
+    try {
+      Uint8List? bytes = preloadedBytes;
+      if (bytes == null) {
+        final picked = await FilePicker.pickFile(
+          type: FileType.image,
+        );
+        if (picked == null) {
+          return;
+        }
+        bytes = await picked.readAsBytes();
+      }
+      if (bytes.isEmpty || !mounted) {
+        return;
+      }
+      final pixelSize =
+          await decodeImagePixelSize(bytes) ?? const Size(400, 300);
+      if (!mounted) {
+        return;
+      }
+      final crop = await showImageCropDialog(
+        context,
+        imageBytes: bytes,
+        knownPixelSize: pixelSize,
+      );
+      if (crop == null || !mounted) {
+        return;
+      }
+
+      final imageRefId = _uuid.v4();
+      await widget.controller.imageStorage.saveImageBytes(imageRefId, bytes);
+
+      final croppedPixelW =
+          math.max(1.0, (crop.right - crop.left) * pixelSize.width);
+      final croppedPixelH =
+          math.max(1.0, (crop.bottom - crop.top) * pixelSize.height);
+      final aspect = croppedPixelW / croppedPixelH;
+
+      final pageSize = page.effectiveLogicalSize;
+      final placeW = math.min(280.0, pageSize.width * 0.65);
+      final placeH = (placeW / aspect)
+          .clamp(
+            PageImage.minSize,
+            math.max(PageImage.minSize, pageSize.height * 0.7),
+          )
+          .toDouble();
+      final stagger = (page.images.length % 4) * 16.0;
+      final x = ((pageSize.width - placeW) / 2 + stagger)
+          .clamp(16.0, math.max(16.0, pageSize.width - placeW - 16.0))
+          .toDouble();
+      final y = ((pageSize.height - placeH) / 3 + stagger)
+          .clamp(16.0, math.max(16.0, pageSize.height - placeH - 16.0))
+          .toDouble();
+
+      _editorController.addPageImage(
+        imageRefId: imageRefId,
+        x: x,
+        y: y,
+        width: placeW,
+        height: placeH,
+        cropLeft: crop.left,
+        cropTop: crop.top,
+        cropRight: crop.right,
+        cropBottom: crop.bottom,
+      );
+    } catch (error) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not insert image: $error')),
+      );
+    }
+  }
+
+  Future<void> _handleCropExistingImage(
+    int pageIndex,
+    PageImage image,
+    Uint8List? cachedBytes,
+  ) async {
+    final bytes = cachedBytes ??
+        await widget.controller.imageStorage.loadImageBytes(image.imageRefId);
+    if (bytes == null || bytes.isEmpty || !mounted) {
+      return;
+    }
+    final pixelSize =
+        await decodeImagePixelSize(bytes) ?? const Size(400, 300);
+    if (!mounted) {
+      return;
+    }
+    final crop = await showImageCropDialog(
+      context,
+      imageBytes: bytes,
+      initialCrop: image.normalizedCropRect,
+      knownPixelSize: pixelSize,
+    );
+    if (crop == null || !mounted) {
+      return;
+    }
+    final croppedPixelW =
+        math.max(1.0, (crop.right - crop.left) * pixelSize.width);
+    final croppedPixelH =
+        math.max(1.0, (crop.bottom - crop.top) * pixelSize.height);
+    final aspect = croppedPixelW / croppedPixelH;
+    final nextH = (image.width / aspect).clamp(PageImage.minSize, 900.0);
+    _editorController.updatePageImage(
+      image.copyWith(
+        height: nextH,
+        cropLeft: crop.left,
+        cropTop: crop.top,
+        cropRight: crop.right,
+        cropBottom: crop.bottom,
+      ),
+      pageIndex: pageIndex,
+      label: 'Crop image',
+    );
+  }
+
+  Future<String?> _extractTextForImage(
+    PageImage image,
+    Uint8List? cachedBytes,
+  ) async {
+    final raw = cachedBytes ??
+        await widget.controller.imageStorage.loadImageBytes(image.imageRefId);
+    if (raw == null || raw.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Image bytes could not be loaded.')),
+        );
+      }
+      return null;
+    }
+    try {
+      final prepared = await prepareCroppedImageBytesForOcr(raw, image);
+      final recognized = await _ocrService.recognizeText(prepared);
+      if (recognized.trim().isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('No text recognized in image.')),
+          );
+        }
+        return null;
+      }
+      return recognized.trim();
+    } on ImageOcrUnsupportedException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.message)),
+        );
+      }
+      return null;
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Text recognition failed: $e')),
+        );
+      }
+      return null;
+    }
+  }
+
+  Future<void> _handleOcrCopyText(
+    PageImage image,
+    Uint8List? cachedBytes,
+  ) async {
+    final text = await _extractTextForImage(image, cachedBytes);
+    if (text == null || !mounted) {
+      return;
+    }
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) {
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Copied recognized text to clipboard.')),
+    );
+  }
+
+  Future<void> _handleOcrInsertTextBox(
+    NotePage page,
+    int pageIndex,
+    PageImage image,
+    Uint8List? cachedBytes,
+  ) async {
+    final text = await _extractTextForImage(image, cachedBytes);
+    if (text == null || !mounted) {
+      return;
+    }
+    final pageSize = page.effectiveLogicalSize;
+    final x = image.x
+        .clamp(16.0, math.max(16.0, pageSize.width - 180.0))
+        .toDouble();
+    final y = (image.y + image.height + 12.0)
+        .clamp(16.0, math.max(16.0, pageSize.height - 64.0))
+        .toDouble();
+    _editorController.addPageTextBox(
+      text: text,
+      x: x,
+      y: y,
+      width: math.max(180.0, math.min(image.width, pageSize.width - x - 16.0)),
+      pageIndex: pageIndex,
+    );
+  }
+
+  Future<void> _handleEditTextBox(PageTextBox box, int pageIndex) async {
+    final nextText = await showTextBoxEditorDialog(
+      context,
+      initialText: box.text,
+    );
+    if (nextText == null || !mounted) {
+      return;
+    }
+    if (nextText.trim().isEmpty) {
+      _editorController.deletePageTextBox(box.id, pageIndex: pageIndex);
+    } else {
+      _editorController.updatePageTextBox(
+        box.copyWith(text: nextText),
+        pageIndex: pageIndex,
+      );
+    }
+  }
+
+  Future<void> _handleCreateTextBoxAt(int pageIndex, Offset position) async {
+    final pageList = _editorController.pages;
+    if (pageIndex < 0 || pageIndex >= pageList.length) {
+      return;
+    }
+    final page = pageList[pageIndex];
+    final entered = await showTextBoxEditorDialog(
+      context,
+      title: 'New Text Box',
+    );
+    if (entered == null || entered.trim().isEmpty || !mounted) {
+      return;
+    }
+    final pageSize = page.effectiveLogicalSize;
+    final boxW = math.min(240.0, pageSize.width * 0.55);
+    final x = position.dx
+        .clamp(16.0, math.max(16.0, pageSize.width - boxW - 16.0))
+        .toDouble();
+    final y = position.dy
+        .clamp(16.0, math.max(16.0, pageSize.height - 60.0))
+        .toDouble();
+    final isDarkPaper = page.paperColorValue != kThemePaperColorSentinel &&
+        Color(page.paperColorValue).computeLuminance() < 0.35;
+    final colorValue =
+        isDarkPaper && _editorController.activeTextColorValue == 0xFF1C1C1E
+            ? 0xFFF5F5F7
+            : _editorController.activeTextColorValue;
+    _editorController.addPageTextBox(
+      text: entered.trimRight(),
+      x: x,
+      y: y,
+      width: boxW,
+      colorValue: colorValue,
+      pageIndex: pageIndex,
+    );
+  }
+
+  Future<void> _handleExportPdf() async {
+    final nb = _editorController.notebook;
+    if (nb == null) {
+      return;
+    }
+    try {
+      final result = await exportNotebookAsPdf(
+        nb,
+        imageStorage: widget.controller.imageStorage,
+        themeTokens: context.tokens,
+      );
+      if (!mounted) {
+        return;
+      }
+      final msg = result.savedPath != null
+          ? 'Exported ${result.fileName} (${result.savedPath})'
+          : 'Downloaded ${result.fileName}';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(msg)),
+      );
+    } catch (error) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not export PDF: $error')),
       );
     }
   }
@@ -628,6 +938,52 @@ class _EditorScreenState extends State<EditorScreen> {
         (event.buttons & kPrimaryMouseButton) == 0) {
       return;
     }
+    if (_suppressedMediaPointers.contains(event.pointer)) {
+      return;
+    }
+
+    final pageList = _editorController.pages;
+    final targetPage = (pageIndex >= 0 && pageIndex < pageList.length)
+        ? pageList[pageIndex]
+        : null;
+    if (targetPage != null) {
+      final selImgId = _editorController.selectedImageId;
+      final selBoxId = _editorController.selectedTextBoxId;
+      final touchesSelectedMedia =
+          (selImgId != null &&
+              targetPage.images.any(
+                (PageImage img) =>
+                    img.id == selImgId &&
+                    img.contains(event.localPosition, slop: 20),
+              )) ||
+          (selBoxId != null &&
+              targetPage.textBoxes.any(
+                (PageTextBox box) =>
+                    box.id == selBoxId &&
+                    box.contains(event.localPosition, slop: 20),
+              ));
+      if (touchesSelectedMedia) {
+        return;
+      }
+      if (_editorController.isTextMode) {
+        final hitsMedia = targetPage.images.any(
+              (PageImage img) => img.contains(event.localPosition, slop: 8),
+            ) ||
+            targetPage.textBoxes.any(
+              (PageTextBox box) => box.contains(event.localPosition, slop: 8),
+            );
+        if (!hitsMedia && _viewportDownPointers.length <= 1) {
+          _pendingTextTapPointer = event.pointer;
+          _pendingTextTapPageIndex = pageIndex;
+          _pendingTextTapPosition = event.localPosition;
+        }
+        return;
+      }
+      if (selImgId != null || selBoxId != null) {
+        _editorController.clearMediaSelections();
+      }
+    }
+
     _editorController.selectPageForStroke(pageIndex);
     _activePointerId = event.pointer;
     _activePointerIsStylus = stylus;
@@ -640,6 +996,13 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   void _onPointerMove(PointerMoveEvent event) {
+    if (_pendingTextTapPointer == event.pointer &&
+        _pendingTextTapPosition != null &&
+        (event.localPosition - _pendingTextTapPosition!).distance > 10.0) {
+      _pendingTextTapPointer = null;
+      _pendingTextTapPageIndex = null;
+      _pendingTextTapPosition = null;
+    }
     if (_activePointerId != event.pointer ||
         _viewportDownPointers.length != 1 ||
         _downPointers.length != 1) {
@@ -655,6 +1018,22 @@ class _EditorScreenState extends State<EditorScreen> {
   void _onPointerUp(PointerUpEvent event) {
     _downPointers.remove(event.pointer);
     _viewportDownPointers.remove(event.pointer);
+    if (_suppressedMediaPointers.remove(event.pointer)) {
+      return;
+    }
+    if (_pendingTextTapPointer == event.pointer) {
+      final pageIdx = _pendingTextTapPageIndex;
+      final tapPos = _pendingTextTapPosition;
+      _pendingTextTapPointer = null;
+      _pendingTextTapPageIndex = null;
+      _pendingTextTapPosition = null;
+      if (pageIdx != null &&
+          tapPos != null &&
+          (event.localPosition - tapPos).distance <= 10.0) {
+        unawaited(_handleCreateTextBoxAt(pageIdx, tapPos));
+      }
+      return;
+    }
     if (_activePointerId == event.pointer) {
       _activePointerId = null;
       _activePointerIsStylus = false;
@@ -666,6 +1045,12 @@ class _EditorScreenState extends State<EditorScreen> {
   void _onPointerCancel(PointerCancelEvent event) {
     _downPointers.remove(event.pointer);
     _viewportDownPointers.remove(event.pointer);
+    _suppressedMediaPointers.remove(event.pointer);
+    if (_pendingTextTapPointer == event.pointer) {
+      _pendingTextTapPointer = null;
+      _pendingTextTapPageIndex = null;
+      _pendingTextTapPosition = null;
+    }
     if (_activePointerId == event.pointer) {
       _activePointerId = null;
       _activePointerIsStylus = false;
@@ -881,6 +1266,7 @@ class _EditorScreenState extends State<EditorScreen> {
             onBack: _handleBack,
             onResetZoom: _resetZoom,
             onOpenPageGrid: () => setState(() => _isPageGridOpen = true),
+            onInsertImage: () => unawaited(_handleInsertImage()),
             toggleColorPaletteListenable: _toggleColorPaletteSignal,
           ),
         );
@@ -991,6 +1377,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       onBack: _handleBack,
                       onResetZoom: _resetZoom,
                       onOpenPageGrid: () => setState(() => _isPageGridOpen = true),
+                      onInsertImage: () => unawaited(_handleInsertImage()),
                       toggleColorPaletteListenable: _toggleColorPaletteSignal,
                     ),
                   if (_editorController.isLayersDrawerOpen)
@@ -1094,6 +1481,8 @@ class _EditorScreenState extends State<EditorScreen> {
                       onOpenPageGrid: () =>
                           setState(() => _isPageGridOpen = true),
                       onInsertPdf: _handleInsertPdfPages,
+                      onInsertImage: () => unawaited(_handleInsertImage()),
+                      onExportPdf: () => unawaited(_handleExportPdf()),
                     ),
                     Expanded(child: dockBody),
                   ],
@@ -1237,6 +1626,58 @@ class _EditorScreenState extends State<EditorScreen> {
                   StudyTapesOverlay(
                     tapes: page.tapes,
                     canvasSize: logicalSize,
+                  ),
+                  PageImagesLayer(
+                    page: page,
+                    imageStorage: widget.controller.imageStorage,
+                    selectedImageId: _editorController.selectedImageId,
+                    interactive: !_editorController.isPanMode &&
+                        _editorController.isTextMode,
+                    onSelectImage: (String id) {
+                      _editorController.selectPage(pageIndex);
+                      _editorController.selectImage(id);
+                    },
+                    onUpdateImage: (PageImage updated) =>
+                        _editorController.updatePageImage(
+                      updated,
+                      pageIndex: pageIndex,
+                    ),
+                    onCopyTextFromImage: _handleOcrCopyText,
+                    onInsertTextFromImage: (PageImage img, Uint8List? bytes) =>
+                        _handleOcrInsertTextBox(page, pageIndex, img, bytes),
+                    onCropImage: (PageImage img, Uint8List? bytes) =>
+                        _handleCropExistingImage(pageIndex, img, bytes),
+                    onDeleteImage: (PageImage img) =>
+                        _editorController.deletePageImage(
+                      img.id,
+                      pageIndex: pageIndex,
+                    ),
+                    onPointerDownConsumed: (int pointer) =>
+                        _suppressedMediaPointers.add(pointer),
+                  ),
+                  PageTextBoxesLayer(
+                    page: page,
+                    selectedTextBoxId: _editorController.selectedTextBoxId,
+                    interactive: !_editorController.isPanMode &&
+                        _editorController.isTextMode,
+                    onSelectTextBox: (String id) {
+                      _editorController.selectPage(pageIndex);
+                      _editorController.selectTextBox(id);
+                    },
+                    onUpdateTextBox: (PageTextBox updated) =>
+                        _editorController.updatePageTextBox(
+                      updated,
+                      pageIndex: pageIndex,
+                    ),
+                    onEditTextBox: (PageTextBox box) =>
+                        _handleEditTextBox(box, pageIndex),
+                    onDeleteTextBox: (PageTextBox box) =>
+                        _editorController.deletePageTextBox(
+                      box.id,
+                      pageIndex: pageIndex,
+                    ),
+                    onPointerDownConsumed: (int pointer) =>
+                        _suppressedMediaPointers.add(pointer),
                   ),
                 ],
               );
@@ -1472,6 +1913,8 @@ class _OpenNotebookTabsStrip extends StatelessWidget {
     required this.onImportBackupAsNewTab,
     required this.onOpenPageGrid,
     required this.onInsertPdf,
+    required this.onInsertImage,
+    required this.onExportPdf,
   });
 
   final List<Notebook> openNotebooks;
@@ -1488,6 +1931,8 @@ class _OpenNotebookTabsStrip extends StatelessWidget {
   final VoidCallback onImportBackupAsNewTab;
   final VoidCallback onOpenPageGrid;
   final VoidCallback onInsertPdf;
+  final VoidCallback onInsertImage;
+  final VoidCallback onExportPdf;
 
   @override
   Widget build(BuildContext context) {
@@ -1615,6 +2060,8 @@ class _OpenNotebookTabsStrip extends StatelessWidget {
                   onUploadPdfAsNewTab();
                 case 'insert_pdf_current':
                   onInsertPdf();
+                case 'insert_image':
+                  onInsertImage();
                 case 'import_noteflow':
                   onImportBackupAsNewTab();
               }
@@ -1627,6 +2074,10 @@ class _OpenNotebookTabsStrip extends StatelessWidget {
               PopupMenuItem<String>(
                 value: 'insert_pdf_current',
                 child: Text('Insert PDF into Current Notebook'),
+              ),
+              PopupMenuItem<String>(
+                value: 'insert_image',
+                child: Text('Insert & Crop Image'),
               ),
               PopupMenuItem<String>(
                 value: 'import_noteflow',
@@ -1656,6 +2107,12 @@ class _OpenNotebookTabsStrip extends StatelessWidget {
                   editorController.addPage();
                 case 'insert_pdf':
                   onInsertPdf();
+                case 'insert_image':
+                  onInsertImage();
+                case 'paste_text':
+                  unawaited(editorController.pasteClipboardTextAsBox());
+                case 'export_pdf':
+                  onExportPdf();
                 case 'customize_paper':
                   unawaited(
                     showPaperCustomizerDialog(
@@ -1688,6 +2145,18 @@ class _OpenNotebookTabsStrip extends StatelessWidget {
               PopupMenuItem<String>(
                 value: 'insert_pdf',
                 child: Text('Insert PDF Pages'),
+              ),
+              PopupMenuItem<String>(
+                value: 'insert_image',
+                child: Text('Insert & Crop Image'),
+              ),
+              PopupMenuItem<String>(
+                value: 'paste_text',
+                child: Text('Paste Text from Clipboard'),
+              ),
+              PopupMenuItem<String>(
+                value: 'export_pdf',
+                child: Text('Export as PDF'),
               ),
               PopupMenuItem<String>(
                 value: 'customize_paper',

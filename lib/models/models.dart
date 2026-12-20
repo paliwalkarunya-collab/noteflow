@@ -5,5 +5,7 @@ export 'note_folder.dart';
 export 'note_layer.dart';
 export 'note_page.dart';
 export 'notebook.dart';
+export 'page_image.dart';
+export 'page_text_box.dart';
 export 'stroke.dart';
 export 'study_tape.dart';

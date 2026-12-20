@@ -3,6 +3,8 @@ import 'dart:ui' show Size;
 import 'package:flutter/foundation.dart';
 
 import 'note_layer.dart';
+import 'page_image.dart';
+import 'page_text_box.dart';
 import 'study_tape.dart';
 
 enum CanvasMode { fixedPage, infiniteCanvas }
@@ -84,11 +86,15 @@ class NotePage {
     int rotationQuarterTurns = 0,
     List<NoteLayer> layers = const <NoteLayer>[],
     List<StudyTape> tapes = const <StudyTape>[],
+    List<PageImage> images = const <PageImage>[],
+    List<PageTextBox> textBoxes = const <PageTextBox>[],
     this.bookmarked = false,
     this.bookmarkLabel,
   })  : rotationQuarterTurns = ((rotationQuarterTurns % 4) + 4) % 4,
         layers = List<NoteLayer>.unmodifiable(layers),
-        tapes = List<StudyTape>.unmodifiable(tapes);
+        tapes = List<StudyTape>.unmodifiable(tapes),
+        images = List<PageImage>.unmodifiable(images),
+        textBoxes = List<PageTextBox>.unmodifiable(textBoxes);
 
   factory NotePage.fromJson(Map<String, dynamic> json) {
     final id = json['id'] as String;
@@ -106,6 +112,18 @@ class NotePage {
         ? const <StudyTape>[]
         : rawTapes
             .map((dynamic e) => StudyTape.fromJson(e as Map<String, dynamic>))
+            .toList();
+    final rawImages = json['images'] as List<dynamic>?;
+    final parsedImages = rawImages == null
+        ? const <PageImage>[]
+        : rawImages
+            .map((dynamic e) => PageImage.fromJson(e as Map<String, dynamic>))
+            .toList();
+    final rawTextBoxes = json['textBoxes'] as List<dynamic>?;
+    final parsedTextBoxes = rawTextBoxes == null
+        ? const <PageTextBox>[]
+        : rawTextBoxes
+            .map((dynamic e) => PageTextBox.fromJson(e as Map<String, dynamic>))
             .toList();
 
     return NotePage(
@@ -131,6 +149,8 @@ class NotePage {
           (json['rotationQuarterTurns'] as num?)?.toInt() ?? 0,
       layers: safeLayers,
       tapes: parsedTapes,
+      images: parsedImages,
+      textBoxes: parsedTextBoxes,
       bookmarked: (json['bookmarked'] as bool?) ?? false,
       bookmarkLabel: json['bookmarkLabel'] as String?,
     );
@@ -156,6 +176,8 @@ class NotePage {
   final int rotationQuarterTurns;
   final List<NoteLayer> layers;
   final List<StudyTape> tapes;
+  final List<PageImage> images;
+  final List<PageTextBox> textBoxes;
   final bool bookmarked;
   final String? bookmarkLabel;
 
@@ -208,6 +230,8 @@ class NotePage {
     int? rotationQuarterTurns,
     List<NoteLayer>? layers,
     List<StudyTape>? tapes,
+    List<PageImage>? images,
+    List<PageTextBox>? textBoxes,
     bool? bookmarked,
     String? bookmarkLabel,
     bool clearBookmarkLabel = false,
@@ -234,6 +258,8 @@ class NotePage {
       rotationQuarterTurns: rotationQuarterTurns ?? this.rotationQuarterTurns,
       layers: layers ?? this.layers,
       tapes: tapes ?? this.tapes,
+      images: images ?? this.images,
+      textBoxes: textBoxes ?? this.textBoxes,
       bookmarked: bookmarked ?? this.bookmarked,
       bookmarkLabel:
           clearBookmarkLabel ? null : (bookmarkLabel ?? this.bookmarkLabel),
@@ -262,6 +288,10 @@ class NotePage {
         'rotationQuarterTurns': rotationQuarterTurns,
       'layers': layers.map((NoteLayer l) => l.toJson()).toList(),
       'tapes': tapes.map((StudyTape t) => t.toJson()).toList(),
+      if (images.isNotEmpty)
+        'images': images.map((PageImage i) => i.toJson()).toList(),
+      if (textBoxes.isNotEmpty)
+        'textBoxes': textBoxes.map((PageTextBox t) => t.toJson()).toList(),
       'bookmarked': bookmarked,
       'bookmarkLabel': bookmarkLabel,
     };
@@ -290,12 +320,14 @@ class NotePage {
         other.rotationQuarterTurns == rotationQuarterTurns &&
         listEquals(other.layers, layers) &&
         listEquals(other.tapes, tapes) &&
+        listEquals(other.images, images) &&
+        listEquals(other.textBoxes, textBoxes) &&
         other.bookmarked == bookmarked &&
         other.bookmarkLabel == bookmarkLabel;
   }
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll(<Object?>[
         id,
         index,
         canvasMode,
@@ -313,7 +345,9 @@ class NotePage {
         rotationQuarterTurns,
         Object.hashAll(layers),
         Object.hashAll(tapes),
+        Object.hashAll(images),
+        Object.hashAll(textBoxes),
         bookmarked,
         bookmarkLabel,
-      );
+      ]);
 }

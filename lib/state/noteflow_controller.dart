@@ -7,6 +7,9 @@ import '../core/theme/app_theme_tokens.dart';
 import '../models/models.dart';
 import '../storage/audio_storage.dart';
 import '../storage/audio_storage_factory.dart';
+import '../storage/drive_sync_service.dart';
+import '../storage/image_storage.dart';
+import '../storage/image_storage_factory.dart';
 import '../storage/notebook_repository.dart';
 import '../storage/pdf_storage.dart';
 import '../storage/pdf_storage_factory.dart';
@@ -18,18 +21,29 @@ class NoteflowController extends ChangeNotifier {
     required this.repository,
     PdfStorage? pdfStorage,
     AudioStorage? audioStorage,
+    ImageStorage? imageStorage,
+    DriveSyncService? driveSyncService,
     Uuid? uuid,
   })  : _pdfStorage = pdfStorage ?? createDefaultPdfStorage(),
         _audioStorage = audioStorage ?? createDefaultAudioStorage(),
-        _uuid = uuid ?? const Uuid();
+        _imageStorage = imageStorage ?? createDefaultImageStorage(),
+        _uuid = uuid ?? const Uuid() {
+    _driveSyncService = driveSyncService ??
+        DriveSyncService(imageStorage: _imageStorage, ownsClient: true);
+    _driveSyncService.addListener(_onDriveSyncChanged);
+  }
 
   final NotebookRepository repository;
   final PdfStorage _pdfStorage;
   final AudioStorage _audioStorage;
+  final ImageStorage _imageStorage;
+  late final DriveSyncService _driveSyncService;
   final Uuid _uuid;
 
   PdfStorage get pdfStorage => _pdfStorage;
   AudioStorage get audioStorage => _audioStorage;
+  ImageStorage get imageStorage => _imageStorage;
+  DriveSyncService get driveSyncService => _driveSyncService;
 
   List<Notebook> _notebooks = <Notebook>[];
   List<NoteFolder> _folders = <NoteFolder>[];
@@ -261,7 +275,23 @@ class NoteflowController extends ChangeNotifier {
       return;
     }
     _notebooks[index] = updated.copyWith(updatedAt: DateTime.now());
+    _driveSyncService.queueNotebookSync(
+      updated.id,
+      settingsProvider: () => _settings,
+      notebookLookup: findNotebook,
+    );
     _persistAndNotify();
+  }
+
+  void _onDriveSyncChanged() {
+    final syncedAt = _driveSyncService.status.lastSyncedAt;
+    if (syncedAt != null &&
+        _driveSyncService.status.state == DriveSyncState.synced &&
+        _settings.driveLastSyncAt != syncedAt) {
+      _settings = _settings.copyWith(driveLastSyncAt: syncedAt);
+      repository.scheduleSave(_currentSnapshot());
+    }
+    notifyListeners();
   }
 
   void _cleanupOrphanedPdfIds(Set<String> candidatePdfIds) {
@@ -295,6 +325,22 @@ class NoteflowController extends ChangeNotifier {
     }
   }
 
+  void cleanupOrphanedImages(Set<String> candidateImageRefIds) {
+    if (candidateImageRefIds.isEmpty) {
+      return;
+    }
+    final stillReferenced = <String>{
+      for (final nb in _notebooks)
+        for (final p in nb.pages)
+          for (final img in p.images) img.imageRefId,
+    };
+    for (final refId in candidateImageRefIds) {
+      if (!stillReferenced.contains(refId)) {
+        unawaited(_imageStorage.deleteImageBytes(refId));
+      }
+    }
+  }
+
   void deleteNotebook(String notebookId) {
     final targetIndex = _notebooks.indexWhere((Notebook n) => n.id == notebookId);
     if (targetIndex == -1) {
@@ -312,8 +358,13 @@ class NoteflowController extends ChangeNotifier {
         .toSet();
     final candidateAudioIds =
         removed.audioNotes.map((AudioNote a) => a.id).toSet();
+    final candidateImageIds = <String>{
+      for (final p in removed.pages)
+        for (final img in p.images) img.imageRefId,
+    };
     _cleanupOrphanedPdfIds(candidatePdfIds);
     _cleanupOrphanedAudioIds(candidateAudioIds);
+    cleanupOrphanedImages(candidateImageIds);
     _persistAndNotify();
   }
 
@@ -446,6 +497,7 @@ class NoteflowController extends ChangeNotifier {
     }
     final candidatePdfIds = <String>{};
     final candidateAudioIds = <String>{};
+    final candidateImageIds = <String>{};
     final remaining = <Notebook>[];
     var removedAny = false;
     for (final notebook in _notebooks) {
@@ -455,6 +507,9 @@ class NoteflowController extends ChangeNotifier {
           final pdfId = page.pdfDocumentId;
           if (pdfId != null) {
             candidatePdfIds.add(pdfId);
+          }
+          for (final img in page.images) {
+            candidateImageIds.add(img.imageRefId);
           }
         }
         for (final audioNote in notebook.audioNotes) {
@@ -477,6 +532,7 @@ class NoteflowController extends ChangeNotifier {
     }
     _cleanupOrphanedPdfIds(candidatePdfIds);
     _cleanupOrphanedAudioIds(candidateAudioIds);
+    cleanupOrphanedImages(candidateImageIds);
     _persistAndNotify();
   }
 
@@ -781,6 +837,40 @@ class NoteflowController extends ChangeNotifier {
     _persistAndNotify();
   }
 
+  void updateDriveSyncSettings({
+    bool? enabled,
+    DriveSyncMode? mode,
+    String? oauthToken,
+    bool clearOAuthToken = false,
+    String? folderId,
+    bool clearFolderId = false,
+    String? appsScriptUrl,
+    bool clearAppsScriptUrl = false,
+    String? appsScriptSecret,
+    bool clearAppsScriptSecret = false,
+  }) {
+    _settings = _settings.copyWith(
+      driveSyncEnabled: enabled,
+      driveSyncMode: mode,
+      driveOAuthToken: oauthToken,
+      clearDriveOAuthToken: clearOAuthToken,
+      driveFolderId: folderId,
+      clearDriveFolderId: clearFolderId,
+      driveAppsScriptUrl: appsScriptUrl,
+      clearDriveAppsScriptUrl: clearAppsScriptUrl,
+      driveAppsScriptSecret: appsScriptSecret,
+      clearDriveAppsScriptSecret: clearAppsScriptSecret,
+    );
+    _persistAndNotify();
+  }
+
+  Future<bool> syncAllToDriveNow() async {
+    return _driveSyncService.syncNow(
+      settings: _settings,
+      notebooks: _notebooks,
+    );
+  }
+
   void setFilterAll() {
     _filterType = LibraryFilterType.all;
     _selectedFolderId = null;
@@ -906,10 +996,23 @@ class NoteflowController extends ChangeNotifier {
     return null;
   }
 
-  Future<void> flush() => repository.flush();
+  Future<void> flush() async {
+    await repository.flush();
+    if (DriveSyncService.isConfigured(_settings) &&
+        _driveSyncService.pendingNotebookIds.isNotEmpty) {
+      unawaited(
+        _driveSyncService.flushQueue(
+          settings: _settings,
+          notebookLookup: findNotebook,
+        ),
+      );
+    }
+  }
 
   @override
   void dispose() {
+    _driveSyncService.removeListener(_onDriveSyncChanged);
+    _driveSyncService.dispose();
     repository.dispose();
     super.dispose();
   }

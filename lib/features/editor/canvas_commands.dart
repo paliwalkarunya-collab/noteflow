@@ -190,6 +190,68 @@ class TapeChangeCommand implements CanvasCommand {
   }
 }
 
+class ImageChangeCommand implements CanvasCommand {
+  ImageChangeCommand({
+    required List<PageImage> previousImages,
+    required List<PageImage> nextImages,
+    this.label = 'Image change',
+  })  : previousImages = List<PageImage>.unmodifiable(previousImages),
+        nextImages = List<PageImage>.unmodifiable(nextImages);
+
+  final List<PageImage> previousImages;
+  final List<PageImage> nextImages;
+
+  @override
+  final String label;
+
+  @override
+  NotePage execute(NotePage page) {
+    if (listEquals(page.images, nextImages)) {
+      return page;
+    }
+    return page.copyWith(images: nextImages);
+  }
+
+  @override
+  NotePage undo(NotePage page) {
+    if (listEquals(page.images, previousImages)) {
+      return page;
+    }
+    return page.copyWith(images: previousImages);
+  }
+}
+
+class TextBoxChangeCommand implements CanvasCommand {
+  TextBoxChangeCommand({
+    required List<PageTextBox> previousTextBoxes,
+    required List<PageTextBox> nextTextBoxes,
+    this.label = 'Text box change',
+  })  : previousTextBoxes = List<PageTextBox>.unmodifiable(previousTextBoxes),
+        nextTextBoxes = List<PageTextBox>.unmodifiable(nextTextBoxes);
+
+  final List<PageTextBox> previousTextBoxes;
+  final List<PageTextBox> nextTextBoxes;
+
+  @override
+  final String label;
+
+  @override
+  NotePage execute(NotePage page) {
+    if (listEquals(page.textBoxes, nextTextBoxes)) {
+      return page;
+    }
+    return page.copyWith(textBoxes: nextTextBoxes);
+  }
+
+  @override
+  NotePage undo(NotePage page) {
+    if (listEquals(page.textBoxes, previousTextBoxes)) {
+      return page;
+    }
+    return page.copyWith(textBoxes: previousTextBoxes);
+  }
+}
+
 class EditorCommandHistory {
   final List<CanvasCommand> _undoStack = <CanvasCommand>[];
   final List<CanvasCommand> _redoStack = <CanvasCommand>[];

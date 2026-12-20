@@ -5,6 +5,19 @@ import 'brush_preset.dart';
 
 enum ToolbarDockEdge { top, bottom, left, right, floating }
 
+enum DriveSyncMode { appsScriptBridge, oauthBearer }
+
+DriveSyncMode parseDriveSyncMode(String? raw) {
+  if (raw == null || raw.isEmpty) {
+    return DriveSyncMode.appsScriptBridge;
+  }
+  try {
+    return DriveSyncMode.values.byName(raw);
+  } on ArgumentError {
+    return DriveSyncMode.appsScriptBridge;
+  }
+}
+
 enum ApplePencilGestureAction {
   toggleEraser,
   switchLastTool,
@@ -53,6 +66,13 @@ class AppSettings {
     List<int> customPaletteColors = defaultPaletteColors,
     List<BrushPreset> brushPresets = BrushPreset.defaultPresets,
     List<String> openNotebookIds = const <String>[],
+    this.driveSyncEnabled = false,
+    this.driveSyncMode = DriveSyncMode.appsScriptBridge,
+    this.driveOAuthToken,
+    this.driveFolderId,
+    this.driveAppsScriptUrl,
+    this.driveAppsScriptSecret,
+    this.driveLastSyncAt,
   })  : customPaletteColors = List<int>.unmodifiable(
           customPaletteColors.isEmpty
               ? defaultPaletteColors
@@ -78,6 +98,7 @@ class AppSettings {
     final parsedOpenTabs = rawOpenTabs == null
         ? const <String>[]
         : rawOpenTabs.whereType<String>().toList();
+    final rawLastSync = json['driveLastSyncAt'] as String?;
     return AppSettings(
       themeMode: parseAppThemeMode(json['themeMode'] as String?),
       oledTrueBlack: json['oledTrueBlack'] as bool? ?? false,
@@ -97,6 +118,14 @@ class AppSettings {
       customPaletteColors: parsedColors,
       brushPresets: parsedPresets,
       openNotebookIds: parsedOpenTabs,
+      driveSyncEnabled: json['driveSyncEnabled'] as bool? ?? false,
+      driveSyncMode: parseDriveSyncMode(json['driveSyncMode'] as String?),
+      driveOAuthToken: json['driveOAuthToken'] as String?,
+      driveFolderId: json['driveFolderId'] as String?,
+      driveAppsScriptUrl: json['driveAppsScriptUrl'] as String?,
+      driveAppsScriptSecret: json['driveAppsScriptSecret'] as String?,
+      driveLastSyncAt:
+          rawLastSync == null ? null : DateTime.tryParse(rawLastSync),
     );
   }
 
@@ -121,6 +150,13 @@ class AppSettings {
   final List<int> customPaletteColors;
   final List<BrushPreset> brushPresets;
   final List<String> openNotebookIds;
+  final bool driveSyncEnabled;
+  final DriveSyncMode driveSyncMode;
+  final String? driveOAuthToken;
+  final String? driveFolderId;
+  final String? driveAppsScriptUrl;
+  final String? driveAppsScriptSecret;
+  final DateTime? driveLastSyncAt;
 
   AppSettings copyWith({
     AppThemeMode? themeMode,
@@ -136,6 +172,17 @@ class AppSettings {
     List<int>? customPaletteColors,
     List<BrushPreset>? brushPresets,
     List<String>? openNotebookIds,
+    bool? driveSyncEnabled,
+    DriveSyncMode? driveSyncMode,
+    String? driveOAuthToken,
+    bool clearDriveOAuthToken = false,
+    String? driveFolderId,
+    bool clearDriveFolderId = false,
+    String? driveAppsScriptUrl,
+    bool clearDriveAppsScriptUrl = false,
+    String? driveAppsScriptSecret,
+    bool clearDriveAppsScriptSecret = false,
+    DateTime? driveLastSyncAt,
   }) {
     return AppSettings(
       themeMode: themeMode ?? this.themeMode,
@@ -155,6 +202,20 @@ class AppSettings {
       customPaletteColors: customPaletteColors ?? this.customPaletteColors,
       brushPresets: brushPresets ?? this.brushPresets,
       openNotebookIds: openNotebookIds ?? this.openNotebookIds,
+      driveSyncEnabled: driveSyncEnabled ?? this.driveSyncEnabled,
+      driveSyncMode: driveSyncMode ?? this.driveSyncMode,
+      driveOAuthToken: clearDriveOAuthToken
+          ? null
+          : (driveOAuthToken ?? this.driveOAuthToken),
+      driveFolderId:
+          clearDriveFolderId ? null : (driveFolderId ?? this.driveFolderId),
+      driveAppsScriptUrl: clearDriveAppsScriptUrl
+          ? null
+          : (driveAppsScriptUrl ?? this.driveAppsScriptUrl),
+      driveAppsScriptSecret: clearDriveAppsScriptSecret
+          ? null
+          : (driveAppsScriptSecret ?? this.driveAppsScriptSecret),
+      driveLastSyncAt: driveLastSyncAt ?? this.driveLastSyncAt,
     );
   }
 
@@ -173,6 +234,16 @@ class AppSettings {
       'brushPresets':
           brushPresets.map((BrushPreset p) => p.toJson()).toList(),
       if (openNotebookIds.isNotEmpty) 'openNotebookIds': openNotebookIds,
+      if (driveSyncEnabled) 'driveSyncEnabled': driveSyncEnabled,
+      if (driveSyncMode != DriveSyncMode.appsScriptBridge)
+        'driveSyncMode': driveSyncMode.name,
+      if (driveOAuthToken != null) 'driveOAuthToken': driveOAuthToken,
+      if (driveFolderId != null) 'driveFolderId': driveFolderId,
+      if (driveAppsScriptUrl != null) 'driveAppsScriptUrl': driveAppsScriptUrl,
+      if (driveAppsScriptSecret != null)
+        'driveAppsScriptSecret': driveAppsScriptSecret,
+      if (driveLastSyncAt != null)
+        'driveLastSyncAt': driveLastSyncAt!.toIso8601String(),
     };
   }
 
@@ -193,7 +264,14 @@ class AppSettings {
         other.smartPdfDarkMode == smartPdfDarkMode &&
         listEquals(other.customPaletteColors, customPaletteColors) &&
         listEquals(other.brushPresets, brushPresets) &&
-        listEquals(other.openNotebookIds, openNotebookIds);
+        listEquals(other.openNotebookIds, openNotebookIds) &&
+        other.driveSyncEnabled == driveSyncEnabled &&
+        other.driveSyncMode == driveSyncMode &&
+        other.driveOAuthToken == driveOAuthToken &&
+        other.driveFolderId == driveFolderId &&
+        other.driveAppsScriptUrl == driveAppsScriptUrl &&
+        other.driveAppsScriptSecret == driveAppsScriptSecret &&
+        other.driveLastSyncAt == driveLastSyncAt;
   }
 
   @override
@@ -210,5 +288,12 @@ class AppSettings {
         Object.hashAll(customPaletteColors),
         Object.hashAll(brushPresets),
         Object.hashAll(openNotebookIds),
+        driveSyncEnabled,
+        driveSyncMode,
+        driveOAuthToken,
+        driveFolderId,
+        driveAppsScriptUrl,
+        driveAppsScriptSecret,
+        driveLastSyncAt,
       );
 }
