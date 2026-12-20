@@ -6,6 +6,7 @@ import '../../core/theme/app_theme_tokens.dart';
 import '../../models/models.dart';
 import '../../state/noteflow_controller.dart';
 import 'editor_controller.dart';
+import 'hardware/apple_pencil_settings_dialog.dart';
 import 'workspace/brush_presets_sheet.dart';
 
 enum _ToolPopoverKind { pen, highlighter, eraser, lasso, tape }
@@ -18,6 +19,7 @@ class DockableToolbar extends StatefulWidget {
     required this.onBack,
     required this.onResetZoom,
     this.dismissPopoverListenable,
+    this.toggleColorPaletteListenable,
     this.onFloatDragStart,
     this.onFloatDragUpdate,
     this.onFloatDragEnd,
@@ -29,6 +31,7 @@ class DockableToolbar extends StatefulWidget {
   final VoidCallback onBack;
   final VoidCallback onResetZoom;
   final Listenable? dismissPopoverListenable;
+  final Listenable? toggleColorPaletteListenable;
   final GestureDragStartCallback? onFloatDragStart;
   final GestureDragUpdateCallback? onFloatDragUpdate;
   final GestureDragEndCallback? onFloatDragEnd;
@@ -54,6 +57,7 @@ class _DockableToolbarState extends State<DockableToolbar> {
   void initState() {
     super.initState();
     widget.dismissPopoverListenable?.addListener(_onExternalDismiss);
+    widget.toggleColorPaletteListenable?.addListener(_onToggleColorPalette);
   }
 
   @override
@@ -63,6 +67,12 @@ class _DockableToolbarState extends State<DockableToolbar> {
       oldWidget.dismissPopoverListenable?.removeListener(_onExternalDismiss);
       widget.dismissPopoverListenable?.addListener(_onExternalDismiss);
     }
+    if (oldWidget.toggleColorPaletteListenable !=
+        widget.toggleColorPaletteListenable) {
+      oldWidget.toggleColorPaletteListenable
+          ?.removeListener(_onToggleColorPalette);
+      widget.toggleColorPaletteListenable?.addListener(_onToggleColorPalette);
+    }
   }
 
   void _onExternalDismiss() {
@@ -71,9 +81,25 @@ class _DockableToolbarState extends State<DockableToolbar> {
     }
   }
 
+  void _onToggleColorPalette() {
+    if (!mounted) {
+      return;
+    }
+    if (_popoverEntry != null) {
+      _closePopover();
+      return;
+    }
+    final targetKind = widget.editorController.activeTool ==
+            StrokeToolType.highlighter
+        ? _ToolPopoverKind.highlighter
+        : _ToolPopoverKind.pen;
+    _togglePopover(targetKind);
+  }
+
   @override
   void dispose() {
     widget.dismissPopoverListenable?.removeListener(_onExternalDismiss);
+    widget.toggleColorPaletteListenable?.removeListener(_onToggleColorPalette);
     _closePopover(notify: false);
     super.dispose();
   }
@@ -365,6 +391,17 @@ class _DockableToolbarState extends State<DockableToolbar> {
         tooltip: 'Apple Pencil only',
         isSelected: pencilOnly,
         onPressed: () => noteflowController.setApplePencilOnly(!pencilOnly),
+      ),
+      _ToolbarIconButton(
+        icon: Icons.edit_attributes_outlined,
+        tooltip: 'Apple Pencil gestures',
+        onPressed: () {
+          _closePopover(notify: false);
+          showApplePencilSettingsDialog(
+            context,
+            noteflowController: noteflowController,
+          );
+        },
       ),
       ValueListenableBuilder<double>(
         valueListenable: editorController.zoomScaleNotifier,

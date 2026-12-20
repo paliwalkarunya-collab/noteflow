@@ -5,6 +5,8 @@ import 'package:uuid/uuid.dart';
 
 import '../core/theme/app_theme_tokens.dart';
 import '../models/models.dart';
+import '../storage/audio_storage.dart';
+import '../storage/audio_storage_factory.dart';
 import '../storage/notebook_repository.dart';
 import '../storage/pdf_storage.dart';
 import '../storage/pdf_storage_factory.dart';
@@ -15,15 +17,19 @@ class NoteflowController extends ChangeNotifier {
   NoteflowController({
     required this.repository,
     PdfStorage? pdfStorage,
+    AudioStorage? audioStorage,
     Uuid? uuid,
   })  : _pdfStorage = pdfStorage ?? createDefaultPdfStorage(),
+        _audioStorage = audioStorage ?? createDefaultAudioStorage(),
         _uuid = uuid ?? const Uuid();
 
   final NotebookRepository repository;
   final PdfStorage _pdfStorage;
+  final AudioStorage _audioStorage;
   final Uuid _uuid;
 
   PdfStorage get pdfStorage => _pdfStorage;
+  AudioStorage get audioStorage => _audioStorage;
 
   List<Notebook> _notebooks = <Notebook>[];
   List<NoteFolder> _folders = <NoteFolder>[];
@@ -175,6 +181,21 @@ class NoteflowController extends ChangeNotifier {
     }
   }
 
+  void _cleanupOrphanedAudioIds(Set<String> candidateAudioIds) {
+    if (candidateAudioIds.isEmpty) {
+      return;
+    }
+    final stillReferenced = <String>{
+      for (final nb in _notebooks)
+        for (final note in nb.audioNotes) note.id,
+    };
+    for (final audioId in candidateAudioIds) {
+      if (!stillReferenced.contains(audioId)) {
+        unawaited(_audioStorage.deleteAudioBytes(audioId));
+      }
+    }
+  }
+
   void deleteNotebook(String notebookId) {
     final targetIndex = _notebooks.indexWhere((Notebook n) => n.id == notebookId);
     if (targetIndex == -1) {
@@ -185,7 +206,10 @@ class NoteflowController extends ChangeNotifier {
         .map((NotePage p) => p.pdfDocumentId)
         .whereType<String>()
         .toSet();
+    final candidateAudioIds =
+        removed.audioNotes.map((AudioNote a) => a.id).toSet();
     _cleanupOrphanedPdfIds(candidatePdfIds);
+    _cleanupOrphanedAudioIds(candidateAudioIds);
     _persistAndNotify();
   }
 
@@ -317,6 +341,7 @@ class NoteflowController extends ChangeNotifier {
       return;
     }
     final candidatePdfIds = <String>{};
+    final candidateAudioIds = <String>{};
     final remaining = <Notebook>[];
     var removedAny = false;
     for (final notebook in _notebooks) {
@@ -328,6 +353,9 @@ class NoteflowController extends ChangeNotifier {
             candidatePdfIds.add(pdfId);
           }
         }
+        for (final audioNote in notebook.audioNotes) {
+          candidateAudioIds.add(audioNote.id);
+        }
       } else {
         remaining.add(notebook);
       }
@@ -337,6 +365,7 @@ class NoteflowController extends ChangeNotifier {
     }
     _notebooks = remaining;
     _cleanupOrphanedPdfIds(candidatePdfIds);
+    _cleanupOrphanedAudioIds(candidateAudioIds);
     _persistAndNotify();
   }
 
@@ -606,6 +635,22 @@ class NoteflowController extends ChangeNotifier {
       return;
     }
     _settings = _settings.copyWith(applePencilOnly: enabled);
+    _persistAndNotify();
+  }
+
+  void setPencilDoubleTapAction(ApplePencilGestureAction action) {
+    if (_settings.pencilDoubleTapAction == action) {
+      return;
+    }
+    _settings = _settings.copyWith(pencilDoubleTapAction: action);
+    _persistAndNotify();
+  }
+
+  void setPencilSqueezeAction(ApplePencilGestureAction action) {
+    if (_settings.pencilSqueezeAction == action) {
+      return;
+    }
+    _settings = _settings.copyWith(pencilSqueezeAction: action);
     _persistAndNotify();
   }
 

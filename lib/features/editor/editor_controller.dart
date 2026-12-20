@@ -17,6 +17,8 @@ enum EraserMode { stroke, precision }
 
 enum _LassoDragKind { none, drawingLoop, movingSelection, resizingSelection }
 
+enum _ToolSelectionSnapshot { pen, highlighter, eraser, lasso, tape }
+
 class EditorController extends ChangeNotifier {
   EditorController({
     required NoteflowController noteflowController,
@@ -51,6 +53,7 @@ class EditorController extends ChangeNotifier {
   int _currentPageIndex = 0;
   String? _activeLayerId;
   StrokeToolType _activeTool = StrokeToolType.pen;
+  _ToolSelectionSnapshot _previousTool = _ToolSelectionSnapshot.eraser;
   bool _isLassoMode = false;
   int _activeColorValue;
   double _penWidth = 3.0;
@@ -98,6 +101,7 @@ class EditorController extends ChangeNotifier {
   bool _isLayersDrawerOpen = false;
   bool _isOutlineDrawerOpen = false;
   bool _isStudyTimerOpen = false;
+  bool _isAudioBarOpen = false;
 
   // Study tape tool state & live preview (notifies activeStrokeListenable only).
   bool _isTapeMode = false;
@@ -219,6 +223,122 @@ class EditorController extends ChangeNotifier {
   bool get isLayersDrawerOpen => _isLayersDrawerOpen;
   bool get isOutlineDrawerOpen => _isOutlineDrawerOpen;
   bool get isStudyTimerOpen => _isStudyTimerOpen;
+  bool get isAudioBarOpen => _isAudioBarOpen;
+  List<AudioNote> get audioNotes => notebook?.audioNotes ?? const <AudioNote>[];
+
+  _ToolSelectionSnapshot _currentToolSnapshot() {
+    if (_isTapeMode) {
+      return _ToolSelectionSnapshot.tape;
+    }
+    if (_isLassoMode) {
+      return _ToolSelectionSnapshot.lasso;
+    }
+    switch (_activeTool) {
+      case StrokeToolType.pen:
+        return _ToolSelectionSnapshot.pen;
+      case StrokeToolType.highlighter:
+        return _ToolSelectionSnapshot.highlighter;
+      case StrokeToolType.eraser:
+        return _ToolSelectionSnapshot.eraser;
+    }
+  }
+
+  void _recordPreviousToolIfDifferent(_ToolSelectionSnapshot next) {
+    final current = _currentToolSnapshot();
+    if (current != next) {
+      _previousTool = current;
+    }
+  }
+
+  void _applyToolSnapshot(_ToolSelectionSnapshot snapshot) {
+    switch (snapshot) {
+      case _ToolSelectionSnapshot.pen:
+        setActiveTool(StrokeToolType.pen);
+      case _ToolSelectionSnapshot.highlighter:
+        setActiveTool(StrokeToolType.highlighter);
+      case _ToolSelectionSnapshot.eraser:
+        setActiveTool(StrokeToolType.eraser);
+      case _ToolSelectionSnapshot.lasso:
+        selectLassoTool();
+      case _ToolSelectionSnapshot.tape:
+        selectTapeTool();
+    }
+  }
+
+  void toggleEraser() {
+    final current = _currentToolSnapshot();
+    if (current == _ToolSelectionSnapshot.eraser) {
+      final fallback = _previousTool == _ToolSelectionSnapshot.eraser
+          ? _ToolSelectionSnapshot.pen
+          : _previousTool;
+      _applyToolSnapshot(fallback);
+    } else {
+      setActiveTool(StrokeToolType.eraser);
+    }
+  }
+
+  void switchLastTool() {
+    final target = _previousTool;
+    if (target == _currentToolSnapshot()) {
+      setActiveTool(
+        _activeTool == StrokeToolType.pen
+            ? StrokeToolType.eraser
+            : StrokeToolType.pen,
+      );
+      return;
+    }
+    _applyToolSnapshot(target);
+  }
+
+  void toggleAudioBar() {
+    setAudioBarOpen(!_isAudioBarOpen);
+  }
+
+  void setAudioBarOpen(bool open) {
+    if (_isAudioBarOpen == open) {
+      return;
+    }
+    _isAudioBarOpen = open;
+    notifyListeners();
+  }
+
+  void addAudioNote(AudioNote note) {
+    final nb = notebook;
+    if (nb == null) {
+      return;
+    }
+    final nextNotes = <AudioNote>[...nb.audioNotes, note];
+    _noteflowController.updateNotebook(nb.copyWith(audioNotes: nextNotes));
+    notifyListeners();
+  }
+
+  void deleteAudioNote(String audioNoteId) {
+    final nb = notebook;
+    if (nb == null) {
+      return;
+    }
+    final nextNotes = nb.audioNotes
+        .where((AudioNote n) => n.id != audioNoteId)
+        .toList();
+    if (nextNotes.length == nb.audioNotes.length) {
+      return;
+    }
+    _noteflowController.updateNotebook(nb.copyWith(audioNotes: nextNotes));
+    unawaited(_noteflowController.audioStorage.deleteAudioBytes(audioNoteId));
+    notifyListeners();
+  }
+
+  void jumpToAudioBookmark(AudioBookmark bookmark) {
+    final pageList = pages;
+    if (pageList.isEmpty) {
+      return;
+    }
+    final byId = pageList.indexWhere((NotePage p) => p.id == bookmark.pageId);
+    final targetIndex = byId >= 0
+        ? byId
+        : bookmark.pageIndex.clamp(0, pageList.length - 1);
+    selectPage(targetIndex);
+  }
 
   // Study tape getters.
   bool get isTapeMode => _isTapeMode;
@@ -508,6 +628,12 @@ class EditorController extends ChangeNotifier {
     if (_activeTool == tool && !_isLassoMode && !_isTapeMode && !_isPanMode) {
       return;
     }
+    final nextSnapshot = switch (tool) {
+      StrokeToolType.pen => _ToolSelectionSnapshot.pen,
+      StrokeToolType.highlighter => _ToolSelectionSnapshot.highlighter,
+      StrokeToolType.eraser => _ToolSelectionSnapshot.eraser,
+    };
+    _recordPreviousToolIfDifferent(nextSnapshot);
     final hadActive = _activeStrokeId != null ||
         _activeLassoLoop.isNotEmpty ||
         _activeEraserCursor != null ||
@@ -534,6 +660,7 @@ class EditorController extends ChangeNotifier {
     if (_isLassoMode && !_isTapeMode && !_isPanMode) {
       return;
     }
+    _recordPreviousToolIfDifferent(_ToolSelectionSnapshot.lasso);
     final hadActive = _activeStrokeId != null ||
         _activeEraserCursor != null ||
         isDrawingTape;
@@ -556,6 +683,7 @@ class EditorController extends ChangeNotifier {
     if (_isTapeMode && !_isLassoMode && !_isPanMode) {
       return;
     }
+    _recordPreviousToolIfDifferent(_ToolSelectionSnapshot.tape);
     final hadActive = _activeStrokeId != null ||
         _activeLassoLoop.isNotEmpty ||
         _activeEraserCursor != null ||
@@ -627,6 +755,11 @@ class EditorController extends ChangeNotifier {
     final nextTool = preset.toolType == StrokeToolType.highlighter
         ? StrokeToolType.highlighter
         : StrokeToolType.pen;
+    _recordPreviousToolIfDifferent(
+      nextTool == StrokeToolType.highlighter
+          ? _ToolSelectionSnapshot.highlighter
+          : _ToolSelectionSnapshot.pen,
+    );
     _activeTool = nextTool;
     _activeColorValue = preset.colorValue;
     _activeBrushPresetId = preset.id;

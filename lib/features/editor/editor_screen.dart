@@ -7,8 +7,10 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_theme_tokens.dart';
 import '../../models/models.dart';
 import '../../state/noteflow_controller.dart';
+import 'audio/audio_bar.dart';
 import 'dockable_toolbar.dart';
 import 'editor_controller.dart';
+import 'hardware/apple_pencil_service.dart';
 import 'ink/lasso_engine.dart';
 import 'ink/layer_picture_cache.dart';
 import 'ink_canvas_painter.dart';
@@ -87,6 +89,8 @@ class _EditorScreenState extends State<EditorScreen> {
   late final EditorController _editorController;
   late final _StylusLockableTransformationController _transformationController;
   late final StudyTimerController _studyTimerController;
+  late final ApplePencilService _applePencilService;
+  final ValueNotifier<int> _toggleColorPaletteSignal = ValueNotifier<int>(0);
   final LayerPictureCache _pictureCache = LayerPictureCache();
 
   final Set<int> _viewportDownPointers = <int>{};
@@ -117,10 +121,32 @@ class _EditorScreenState extends State<EditorScreen> {
     _transformationController = _StylusLockableTransformationController()
       ..addListener(_onTransformChanged);
     _studyTimerController = StudyTimerController();
+    _applePencilService = ApplePencilService(
+      onGesture: _handleApplePencilGesture,
+    )..attach();
+  }
+
+  void _handleApplePencilGesture(ApplePencilGesture gesture) {
+    if (!mounted) {
+      return;
+    }
+    final settings = widget.controller.settings;
+    final action = gesture == ApplePencilGesture.doubleTap
+        ? settings.pencilDoubleTapAction
+        : settings.pencilSqueezeAction;
+    dispatchApplePencilAction(
+      action,
+      editorController: _editorController,
+      onToggleColorPalette: () {
+        _toggleColorPaletteSignal.value++;
+      },
+    );
   }
 
   @override
   void dispose() {
+    _applePencilService.detach();
+    _toggleColorPaletteSignal.dispose();
     _transformationController.removeListener(_onTransformChanged);
     _transformationController.dispose();
     _viewportLockedNotifier.dispose();
@@ -539,6 +565,7 @@ class _EditorScreenState extends State<EditorScreen> {
             editorController: _editorController,
             onBack: _handleBack,
             onResetZoom: _resetZoom,
+            toggleColorPaletteListenable: _toggleColorPaletteSignal,
           ),
         );
 
@@ -588,6 +615,19 @@ class _EditorScreenState extends State<EditorScreen> {
                       ),
                     ),
                   ),
+                  if (_editorController.isAudioBarOpen)
+                    Positioned(
+                      top: 10,
+                      left: 12,
+                      right: 12,
+                      child: Center(
+                        child: AudioBar(
+                          editorController: _editorController,
+                          audioStorage: widget.controller.audioStorage,
+                          onClose: () => _editorController.setAudioBarOpen(false),
+                        ),
+                      ),
+                    ),
                   if (dockEdge == ToolbarDockEdge.floating)
                     FloatingToolbarHost(
                       stageSize: stageSize,
@@ -595,6 +635,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       editorController: _editorController,
                       onBack: _handleBack,
                       onResetZoom: _resetZoom,
+                      toggleColorPaletteListenable: _toggleColorPaletteSignal,
                     ),
                   if (_editorController.isLayersDrawerOpen)
                     Positioned(
