@@ -172,6 +172,31 @@ class PageControlsBar extends StatelessWidget {
                 ),
               ),
             ),
+            Tooltip(
+              message: editorController.isAudioBarOpen
+                  ? 'Hide audio notes'
+                  : 'Audio notes',
+              child: IconButton(
+                onPressed: editorController.toggleAudioBar,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                style: IconButton.styleFrom(
+                  backgroundColor: editorController.isAudioBarOpen
+                      ? tokens.accentSoft
+                      : null,
+                ),
+                icon: Icon(
+                  editorController.isAudioBarOpen ||
+                          editorController.audioNotes.isNotEmpty
+                      ? Icons.mic
+                      : Icons.mic_none_outlined,
+                  size: 20,
+                  color: editorController.isAudioBarOpen
+                      ? tokens.accent
+                      : tokens.secondaryText,
+                ),
+              ),
+            ),
             Container(
               width: tokens.hairlineWidth,
               height: 22,

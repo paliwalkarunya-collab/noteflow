@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 
+import 'audio_note.dart';
 import 'note_layer.dart';
 import 'note_page.dart';
 
@@ -33,8 +34,10 @@ class Notebook {
     required this.createdAt,
     required this.updatedAt,
     List<NotePage> pages = const <NotePage>[],
+    List<AudioNote> audioNotes = const <AudioNote>[],
   })  : tags = List<String>.unmodifiable(_normalizeTagList(tags)),
-        pages = List<NotePage>.unmodifiable(pages);
+        pages = List<NotePage>.unmodifiable(pages),
+        audioNotes = List<AudioNote>.unmodifiable(audioNotes);
 
   factory Notebook.fromJson(Map<String, dynamic> json) {
     final id = json['id'] as String;
@@ -57,6 +60,12 @@ class Notebook {
             ),
           ];
 
+    final rawAudioNotes =
+        json['audioNotes'] as List<dynamic>? ?? const <dynamic>[];
+    final parsedAudioNotes = rawAudioNotes
+        .map((dynamic e) => AudioNote.fromJson(e as Map<String, dynamic>))
+        .toList();
+
     return Notebook(
       id: id,
       title: json['title'] as String,
@@ -68,6 +77,7 @@ class Notebook {
       createdAt: DateTime.parse(json['createdAt'] as String),
       updatedAt: DateTime.parse(json['updatedAt'] as String),
       pages: safePages,
+      audioNotes: parsedAudioNotes,
     );
   }
 
@@ -81,6 +91,7 @@ class Notebook {
   final DateTime createdAt;
   final DateTime updatedAt;
   final List<NotePage> pages;
+  final List<AudioNote> audioNotes;
 
   static String normalizeTag(String raw) {
     var cleaned = raw.trim();
@@ -125,6 +136,7 @@ class Notebook {
     DateTime? createdAt,
     DateTime? updatedAt,
     List<NotePage>? pages,
+    List<AudioNote>? audioNotes,
   }) {
     return Notebook(
       id: id ?? this.id,
@@ -137,6 +149,7 @@ class Notebook {
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       pages: pages ?? this.pages,
+      audioNotes: audioNotes ?? this.audioNotes,
     );
   }
 
@@ -152,6 +165,8 @@ class Notebook {
       'createdAt': createdAt.toIso8601String(),
       'updatedAt': updatedAt.toIso8601String(),
       'pages': pages.map((NotePage p) => p.toJson()).toList(),
+      if (audioNotes.isNotEmpty)
+        'audioNotes': audioNotes.map((AudioNote a) => a.toJson()).toList(),
     };
   }
 
@@ -170,7 +185,8 @@ class Notebook {
         other.coverStyle == coverStyle &&
         other.createdAt == createdAt &&
         other.updatedAt == updatedAt &&
-        listEquals(other.pages, pages);
+        listEquals(other.pages, pages) &&
+        listEquals(other.audioNotes, audioNotes);
   }
 
   @override
@@ -185,5 +201,6 @@ class Notebook {
         createdAt,
         updatedAt,
         Object.hashAll(pages),
+        Object.hashAll(audioNotes),
       );
 }

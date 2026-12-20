@@ -42,6 +42,8 @@ dependencies:
   # compiler requirement introduced in pdfium_dart 0.4.0 during Windows tests).
   pdfrx: 2.6.6
   file_picker: ^13.6.3
+  record: ^7.2.0
+  audioplayers: ^6.8.1
 dev_dependencies:
   flutter_test:
     sdk: flutter
