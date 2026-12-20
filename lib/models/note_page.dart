@@ -3,6 +3,7 @@ import 'dart:ui' show Size;
 import 'package:flutter/foundation.dart';
 
 import 'note_layer.dart';
+import 'study_tape.dart';
 
 enum CanvasMode { fixedPage, infiniteCanvas }
 
@@ -77,7 +78,11 @@ class NotePage {
     this.customWidth,
     this.customHeight,
     List<NoteLayer> layers = const <NoteLayer>[],
-  }) : layers = List<NoteLayer>.unmodifiable(layers);
+    List<StudyTape> tapes = const <StudyTape>[],
+    this.bookmarked = false,
+    this.bookmarkLabel,
+  })  : layers = List<NoteLayer>.unmodifiable(layers),
+        tapes = List<StudyTape>.unmodifiable(tapes);
 
   factory NotePage.fromJson(Map<String, dynamic> json) {
     final id = json['id'] as String;
@@ -90,6 +95,12 @@ class NotePage {
     final safeLayers = parsedLayers.isNotEmpty
         ? parsedLayers
         : <NoteLayer>[NoteLayer(id: '$id-layer-1', name: 'Layer 1')];
+    final rawTapes = json['tapes'] as List<dynamic>?;
+    final parsedTapes = rawTapes == null
+        ? const <StudyTape>[]
+        : rawTapes
+            .map((dynamic e) => StudyTape.fromJson(e as Map<String, dynamic>))
+            .toList();
 
     return NotePage(
       id: id,
@@ -104,6 +115,9 @@ class NotePage {
       customWidth: (json['customWidth'] as num?)?.toDouble(),
       customHeight: (json['customHeight'] as num?)?.toDouble(),
       layers: safeLayers,
+      tapes: parsedTapes,
+      bookmarked: (json['bookmarked'] as bool?) ?? false,
+      bookmarkLabel: json['bookmarkLabel'] as String?,
     );
   }
 
@@ -118,6 +132,9 @@ class NotePage {
   final double? customWidth;
   final double? customHeight;
   final List<NoteLayer> layers;
+  final List<StudyTape> tapes;
+  final bool bookmarked;
+  final String? bookmarkLabel;
 
   bool get isPdfPage => pdfDocumentId != null && pdfPageNumber != null;
 
@@ -146,6 +163,10 @@ class NotePage {
     double? customHeight,
     bool clearCustomSize = false,
     List<NoteLayer>? layers,
+    List<StudyTape>? tapes,
+    bool? bookmarked,
+    String? bookmarkLabel,
+    bool clearBookmarkLabel = false,
   }) {
     return NotePage(
       id: id ?? this.id,
@@ -159,6 +180,10 @@ class NotePage {
       customWidth: clearCustomSize ? null : (customWidth ?? this.customWidth),
       customHeight: clearCustomSize ? null : (customHeight ?? this.customHeight),
       layers: layers ?? this.layers,
+      tapes: tapes ?? this.tapes,
+      bookmarked: bookmarked ?? this.bookmarked,
+      bookmarkLabel:
+          clearBookmarkLabel ? null : (bookmarkLabel ?? this.bookmarkLabel),
     );
   }
 
@@ -175,6 +200,9 @@ class NotePage {
       if (customWidth != null) 'customWidth': customWidth,
       if (customHeight != null) 'customHeight': customHeight,
       'layers': layers.map((NoteLayer l) => l.toJson()).toList(),
+      'tapes': tapes.map((StudyTape t) => t.toJson()).toList(),
+      'bookmarked': bookmarked,
+      'bookmarkLabel': bookmarkLabel,
     };
   }
 
@@ -194,7 +222,10 @@ class NotePage {
         other.pdfPageNumber == pdfPageNumber &&
         other.customWidth == customWidth &&
         other.customHeight == customHeight &&
-        listEquals(other.layers, layers);
+        listEquals(other.layers, layers) &&
+        listEquals(other.tapes, tapes) &&
+        other.bookmarked == bookmarked &&
+        other.bookmarkLabel == bookmarkLabel;
   }
 
   @override
@@ -210,5 +241,8 @@ class NotePage {
         customWidth,
         customHeight,
         Object.hashAll(layers),
+        Object.hashAll(tapes),
+        bookmarked,
+        bookmarkLabel,
       );
 }

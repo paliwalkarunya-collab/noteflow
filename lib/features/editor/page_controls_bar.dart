@@ -143,6 +143,40 @@ class PageControlsBar extends StatelessWidget {
               margin: const EdgeInsets.symmetric(horizontal: 6),
               color: tokens.hairlineDivider,
             ),
+            Tooltip(
+              message: page.bookmarked ? 'Remove bookmark' : 'Bookmark page',
+              child: IconButton(
+                onPressed: editorController.toggleCurrentPageBookmark,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                icon: Icon(
+                  page.bookmarked ? Icons.bookmark : Icons.bookmark_border,
+                  size: 20,
+                  color: page.bookmarked ? tokens.accent : tokens.secondaryText,
+                ),
+              ),
+            ),
+            Tooltip(
+              message: 'Page outline',
+              child: IconButton(
+                onPressed: editorController.toggleOutlineDrawer,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                icon: Icon(
+                  Icons.list_alt_outlined,
+                  size: 20,
+                  color: editorController.isOutlineDrawerOpen
+                      ? tokens.accent
+                      : tokens.secondaryText,
+                ),
+              ),
+            ),
+            Container(
+              width: tokens.hairlineWidth,
+              height: 22,
+              margin: const EdgeInsets.symmetric(horizontal: 6),
+              color: tokens.hairlineDivider,
+            ),
             PopupMenuButton<PaperTemplate>(
               tooltip: 'Change paper template',
               initialValue: page.template,

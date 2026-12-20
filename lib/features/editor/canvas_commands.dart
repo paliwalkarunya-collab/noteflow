@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart' show listEquals;
+
 import '../../models/models.dart';
 
 abstract interface class CanvasCommand {
@@ -154,6 +156,37 @@ class LayerChangeCommand implements CanvasCommand {
       return page;
     }
     return page.copyWith(layers: previousLayers);
+  }
+}
+
+class TapeChangeCommand implements CanvasCommand {
+  TapeChangeCommand({
+    required List<StudyTape> previousTapes,
+    required List<StudyTape> nextTapes,
+    this.label = 'Tape change',
+  })  : previousTapes = List<StudyTape>.unmodifiable(previousTapes),
+        nextTapes = List<StudyTape>.unmodifiable(nextTapes);
+
+  final List<StudyTape> previousTapes;
+  final List<StudyTape> nextTapes;
+
+  @override
+  final String label;
+
+  @override
+  NotePage execute(NotePage page) {
+    if (listEquals(page.tapes, nextTapes)) {
+      return page;
+    }
+    return page.copyWith(tapes: nextTapes);
+  }
+
+  @override
+  NotePage undo(NotePage page) {
+    if (listEquals(page.tapes, previousTapes)) {
+      return page;
+    }
+    return page.copyWith(tapes: previousTapes);
   }
 }
 
