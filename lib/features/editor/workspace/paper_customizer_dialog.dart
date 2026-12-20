@@ -472,7 +472,6 @@ class _PaperCustomizerDialogState extends State<_PaperCustomizerDialog> {
                                     decoration: const InputDecoration(
                                       labelText: 'Width (pt)',
                                       isDense: true,
-                                      border: OutlineInputBorder(),
                                     ),
                                     onSubmitted: (_) => _applyCustomSize(),
                                   ),
@@ -485,7 +484,6 @@ class _PaperCustomizerDialogState extends State<_PaperCustomizerDialog> {
                                     decoration: const InputDecoration(
                                       labelText: 'Height (pt)',
                                       isDense: true,
-                                      border: OutlineInputBorder(),
                                     ),
                                     onSubmitted: (_) => _applyCustomSize(),
                                   ),

@@ -34,30 +34,32 @@ class BulkActionBar extends StatelessWidget {
       top: false,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-        child: Material(
-          color: tokens.floatingToolbarSurface,
-          elevation: 0,
-          shape: RoundedRectangleBorder(
+        child: DecoratedBox(
+          decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(14),
-            side: BorderSide(
-              color: tokens.hairlineDivider,
-              width: tokens.hairlineWidth,
-            ),
+            boxShadow: <BoxShadow>[
+              BoxShadow(
+                color: tokens.shadowColor,
+                blurRadius: 16,
+                offset: const Offset(0, 4),
+              ),
+            ],
           ),
-          clipBehavior: Clip.antiAlias,
-          child: Container(
-            decoration: BoxDecoration(
-              boxShadow: <BoxShadow>[
-                BoxShadow(
-                  color: tokens.shadowColor,
-                  blurRadius: 16,
-                  offset: const Offset(0, 4),
-                ),
-              ],
+          child: Material(
+            color: tokens.floatingToolbarSurface,
+            elevation: 0,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: BorderSide(
+                color: tokens.hairlineDivider,
+                width: tokens.hairlineWidth,
+              ),
             ),
-            constraints: const BoxConstraints(minHeight: 56),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            child: SingleChildScrollView(
+            clipBehavior: Clip.antiAlias,
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 56),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -112,6 +114,7 @@ class BulkActionBar extends StatelessWidget {
                   ),
                 ],
               ),
+            ),
             ),
           ),
         ),

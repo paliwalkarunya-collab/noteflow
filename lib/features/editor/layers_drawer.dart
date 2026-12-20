@@ -123,44 +123,78 @@ class LayersDrawer extends StatelessWidget {
     BuildContext context,
     NoteLayer layer,
   ) async {
-    final controller = TextEditingController(text: layer.name);
     await showDialog<void>(
       context: context,
       builder: (BuildContext dialogContext) {
-        return AlertDialog(
-          title: const Text('Rename Layer'),
-          content: TextField(
-            controller: controller,
-            autofocus: true,
-            decoration: const InputDecoration(
-              labelText: 'Layer name',
-            ),
-            onSubmitted: (String value) {
-              if (value.trim().isNotEmpty) {
-                editorController.renameLayer(layer.id, value);
-              }
-              Navigator.of(dialogContext).pop();
-            },
-          ),
-          actions: <Widget>[
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () {
-                if (controller.text.trim().isNotEmpty) {
-                  editorController.renameLayer(layer.id, controller.text);
-                }
-                Navigator.of(dialogContext).pop();
-              },
-              child: const Text('Save'),
-            ),
-          ],
+        return _RenameLayerDialog(
+          initialName: layer.name,
+          onSave: (String name) {
+            editorController.renameLayer(layer.id, name);
+          },
         );
       },
     );
-    controller.dispose();
+  }
+}
+
+class _RenameLayerDialog extends StatefulWidget {
+  const _RenameLayerDialog({
+    required this.initialName,
+    required this.onSave,
+  });
+
+  final String initialName;
+  final ValueChanged<String> onSave;
+
+  @override
+  State<_RenameLayerDialog> createState() => _RenameLayerDialogState();
+}
+
+class _RenameLayerDialogState extends State<_RenameLayerDialog> {
+  late final TextEditingController _textController;
+
+  @override
+  void initState() {
+    super.initState();
+    _textController = TextEditingController(text: widget.initialName);
+  }
+
+  @override
+  void dispose() {
+    _textController.dispose();
+    super.dispose();
+  }
+
+  void _submit(String value) {
+    if (value.trim().isNotEmpty) {
+      widget.onSave(value);
+    }
+    Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Rename Layer'),
+      content: TextField(
+        controller: _textController,
+        autofocus: true,
+        decoration: const InputDecoration(
+          labelText: 'Layer name',
+        ),
+        onSubmitted: _submit,
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => _submit(_textController.text),
+          child: const Text('Save'),
+        ),
+      ],
+    );
   }
 }
 
