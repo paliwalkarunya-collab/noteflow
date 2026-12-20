@@ -69,6 +69,7 @@ class SavedElement {
     final normalizedStrokes = <Stroke>[
       for (final stroke in strokes)
         stroke.copyWith(
+          clearElementGroupId: true,
           points: <StrokePoint>[
             for (final p in stroke.points) p.copyWith(x: p.x + dx, y: p.y + dy),
           ],

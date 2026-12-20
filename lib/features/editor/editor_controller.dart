@@ -126,6 +126,10 @@ class EditorController extends ChangeNotifier {
   bool _isTextMode = false;
   String? _selectedImageId;
   String? _selectedTextBoxId;
+  String? _selectedElementGroupId;
+  String? _selectedElementPageId;
+  Offset _stickerPreviewDelta = Offset.zero;
+  Rect? _stickerPreviewToBounds;
   int _activeTextColorValue = 0xFF1C1C1E;
   double _activeTextFontSize = 16.0;
   bool _activeTextBold = false;
@@ -378,6 +382,13 @@ class EditorController extends ChangeNotifier {
   bool get isTextMode => _isTextMode;
   String? get selectedImageId => _selectedImageId;
   String? get selectedTextBoxId => _selectedTextBoxId;
+  String? get selectedElementGroupId => _selectedElementGroupId;
+  String? get selectedElementPageId => _selectedElementPageId;
+  Offset get stickerPreviewDelta => _stickerPreviewDelta;
+  Rect? get stickerPreviewToBounds => _stickerPreviewToBounds;
+  bool get isTransformingSticker =>
+      _selectedElementGroupId != null &&
+      (_stickerPreviewDelta != Offset.zero || _stickerPreviewToBounds != null);
   int get activeTextColorValue => _activeTextColorValue;
   double get activeTextFontSize => _activeTextFontSize;
   bool get activeTextBold => _activeTextBold;
@@ -605,8 +616,26 @@ class EditorController extends ChangeNotifier {
   }
 
   void _reconcileSelection() {
-    final sel = _lassoSelection;
     final page = currentPage;
+    if (_selectedElementGroupId != null) {
+      if (page == null || page.id != _selectedElementPageId) {
+        _selectedElementGroupId = null;
+        _selectedElementPageId = null;
+      } else {
+        final hasGroupStroke = page.layers.any(
+          (NoteLayer l) =>
+              l.visible &&
+              !l.locked &&
+              l.strokes.any((Stroke s) => s.elementGroupId == _selectedElementGroupId),
+        );
+        if (!hasGroupStroke) {
+          _selectedElementGroupId = null;
+          _selectedElementPageId = null;
+        }
+      }
+    }
+
+    final sel = _lassoSelection;
     if (sel == null || page == null) {
       _lassoSelection = null;
       return;
@@ -688,6 +717,8 @@ class EditorController extends ChangeNotifier {
     _isTextMode = false;
     _selectedImageId = null;
     _selectedTextBoxId = null;
+    _selectedElementGroupId = null;
+    _selectedElementPageId = null;
     _activeTool = tool;
     if (_isPanMode) {
       _isPanMode = false;
@@ -715,6 +746,8 @@ class EditorController extends ChangeNotifier {
     _isTextMode = false;
     _selectedImageId = null;
     _selectedTextBoxId = null;
+    _selectedElementGroupId = null;
+    _selectedElementPageId = null;
     if (_isPanMode) {
       _isPanMode = false;
     }
@@ -744,6 +777,8 @@ class EditorController extends ChangeNotifier {
     _isTextMode = false;
     _selectedImageId = null;
     _selectedTextBoxId = null;
+    _selectedElementGroupId = null;
+    _selectedElementPageId = null;
     if (_isPanMode) {
       _isPanMode = false;
     }
@@ -772,6 +807,8 @@ class EditorController extends ChangeNotifier {
     _isTapeMode = false;
     _isTextMode = true;
     _selectedImageId = null;
+    _selectedElementGroupId = null;
+    _selectedElementPageId = null;
     if (_isPanMode) {
       _isPanMode = false;
     }
@@ -782,34 +819,194 @@ class EditorController extends ChangeNotifier {
   }
 
   void selectImage(String? imageId) {
-    if (_selectedImageId == imageId && _selectedTextBoxId == null) {
+    if (_selectedImageId == imageId &&
+        _selectedTextBoxId == null &&
+        _selectedElementGroupId == null) {
       return;
     }
     _selectedImageId = imageId;
     if (imageId != null) {
       _selectedTextBoxId = null;
+      _selectedElementGroupId = null;
+      _selectedElementPageId = null;
     }
     notifyListeners();
   }
 
   void selectTextBox(String? textBoxId) {
-    if (_selectedTextBoxId == textBoxId && _selectedImageId == null) {
+    if (_selectedTextBoxId == textBoxId &&
+        _selectedImageId == null &&
+        _selectedElementGroupId == null) {
       return;
     }
     _selectedTextBoxId = textBoxId;
     if (textBoxId != null) {
       _selectedImageId = null;
+      _selectedElementGroupId = null;
+      _selectedElementPageId = null;
     }
     notifyListeners();
   }
 
   void clearMediaSelections() {
-    if (_selectedImageId == null && _selectedTextBoxId == null) {
+    if (_selectedImageId == null &&
+        _selectedTextBoxId == null &&
+        _selectedElementGroupId == null) {
       return;
     }
     _selectedImageId = null;
     _selectedTextBoxId = null;
+    _selectedElementGroupId = null;
+    _selectedElementPageId = null;
+    _stickerPreviewDelta = Offset.zero;
+    _stickerPreviewToBounds = null;
     notifyListeners();
+  }
+
+  List<Stroke> getElementGroupStrokes(String groupId, {int? pageIndex}) {
+    final page = _resolveTargetPage(pageIndex);
+    if (page == null) {
+      return const <Stroke>[];
+    }
+    final result = <Stroke>[];
+    for (final layer in page.layers) {
+      if (!layer.visible || layer.locked) {
+        continue;
+      }
+      for (final stroke in layer.strokes) {
+        if (stroke.elementGroupId == groupId) {
+          result.add(stroke);
+        }
+      }
+    }
+    return result;
+  }
+
+  List<Stroke> getSelectedElementGroupStrokes() {
+    final groupId = _selectedElementGroupId;
+    if (groupId == null) {
+      return const <Stroke>[];
+    }
+    final pageIdx = pages.indexWhere((NotePage p) => p.id == _selectedElementPageId);
+    return getElementGroupStrokes(
+      groupId,
+      pageIndex: pageIdx >= 0 ? pageIdx : null,
+    );
+  }
+
+  Rect? get selectedElementGroupBounds {
+    final strokes = getSelectedElementGroupStrokes();
+    if (strokes.isEmpty) {
+      return null;
+    }
+    return computeStrokesBounds(strokes);
+  }
+
+  String? hitTestElementGroupAt(
+    int pageIndex,
+    Offset localPosition, {
+    double slop = 14.0,
+  }) {
+    final page = _resolveTargetPage(pageIndex);
+    if (page == null) {
+      return null;
+    }
+    final groupStrokes = <String, List<Stroke>>{};
+    final groupOrder = <String>[];
+    for (final layer in page.layers) {
+      if (!layer.visible || layer.locked) {
+        continue;
+      }
+      for (final stroke in layer.strokes) {
+        final gid = stroke.elementGroupId;
+        if (gid == null || gid.isEmpty) {
+          continue;
+        }
+        final list = groupStrokes.putIfAbsent(gid, () {
+          groupOrder.add(gid);
+          return <Stroke>[];
+        });
+        list.add(stroke);
+      }
+    }
+    for (var i = groupOrder.length - 1; i >= 0; i--) {
+      final gid = groupOrder[i];
+      final strokes = groupStrokes[gid]!;
+      for (final s in strokes) {
+        if (strokeIntersectsCircle(s, localPosition, slop + s.baseWidth * 0.5)) {
+          return gid;
+        }
+      }
+      final bounds = computeStrokesBounds(strokes);
+      if (bounds != null && bounds.inflate(slop).contains(localPosition)) {
+        return gid;
+      }
+    }
+    return null;
+  }
+
+  void selectElementGroup(String? groupId, {int? pageIndex}) {
+    if (groupId == null) {
+      clearElementGroupSelection();
+      return;
+    }
+    final page = _resolveTargetPage(pageIndex);
+    if (page == null) {
+      return;
+    }
+    if (pageIndex != null && pageIndex != _currentPageIndex) {
+      _currentPageIndex = pageIndex.clamp(0, math.max(0, pages.length - 1));
+      _normalizeActiveLayer();
+    }
+    _selectedElementGroupId = groupId;
+    _selectedElementPageId = page.id;
+    _selectedImageId = null;
+    _selectedTextBoxId = null;
+    _lassoSelection = null;
+    _stickerPreviewDelta = Offset.zero;
+    _stickerPreviewToBounds = null;
+    _bumpActiveStroke();
+    notifyListeners();
+  }
+
+  void clearElementGroupSelection() {
+    if (_selectedElementGroupId == null && _selectedElementPageId == null) {
+      return;
+    }
+    _selectedElementGroupId = null;
+    _selectedElementPageId = null;
+    _stickerPreviewDelta = Offset.zero;
+    _stickerPreviewToBounds = null;
+    _bumpActiveStroke();
+    notifyListeners();
+  }
+
+  void setStickerDragPreview(Offset delta) {
+    if (_selectedElementGroupId == null) {
+      return;
+    }
+    _stickerPreviewDelta = delta;
+    _stickerPreviewToBounds = null;
+    _bumpActiveStroke();
+  }
+
+  void setStickerResizePreview(Rect bounds) {
+    if (_selectedElementGroupId == null) {
+      return;
+    }
+    _stickerPreviewDelta = Offset.zero;
+    _stickerPreviewToBounds = bounds;
+    _bumpActiveStroke();
+  }
+
+  void clearStickerDragPreview() {
+    if (_stickerPreviewDelta == Offset.zero &&
+        _stickerPreviewToBounds == null) {
+      return;
+    }
+    _stickerPreviewDelta = Offset.zero;
+    _stickerPreviewToBounds = null;
+    _bumpActiveStroke();
   }
 
   void setActiveTextColorValue(int colorValue) {
@@ -2187,16 +2384,14 @@ class EditorController extends ChangeNotifier {
     final originY = rawOriginY.clamp(0.0, maxOriginY).toDouble();
     final delta = Offset(originX, originY);
 
+    final groupId = _uuid.v4();
     final stampedStrokes = <Stroke>[];
-    final newIds = <String>{};
-    final newLayerMap = <String, String>{};
     for (final stroke in element.strokes) {
       final cloned = transformStroke(stroke, delta: delta).copyWith(
         id: _uuid.v4(),
+        elementGroupId: groupId,
       );
       stampedStrokes.add(cloned);
-      newIds.add(cloned.id);
-      newLayerMap[cloned.id] = targetLayer.id;
     }
 
     final stampedBoxes = <PageTextBox>[
@@ -2230,6 +2425,8 @@ class EditorController extends ChangeNotifier {
     _clearLassoDragState();
     _clearTapeDragState();
     _isPanMode = false;
+    _isLassoMode = false;
+    _lassoSelection = null;
     _isTapeMode = false;
     _isTextMode = false;
     _selectedImageId = null;
@@ -2237,25 +2434,244 @@ class EditorController extends ChangeNotifier {
     _activeLayerId = targetLayer.id;
 
     if (stampedStrokes.isNotEmpty) {
-      _isLassoMode = true;
-      final bounds = computeStrokesBounds(stampedStrokes) ??
-          Rect.fromLTWH(originX, originY, element.width, element.height);
-      _lassoSelection = LassoSelection(
-        strokeIds: newIds,
-        strokeLayerIds: newLayerMap,
-        bounds: bounds,
-        loopPoints: <Offset>[
-          bounds.topLeft,
-          bounds.topRight,
-          bounds.bottomRight,
-          bounds.bottomLeft,
-        ],
-      );
+      _selectedElementGroupId = groupId;
+      _selectedElementPageId = nextPage.id;
     } else {
-      _isLassoMode = false;
-      _lassoSelection = null;
+      _selectedElementGroupId = null;
+      _selectedElementPageId = null;
     }
+    _stickerPreviewDelta = Offset.zero;
+    _stickerPreviewToBounds = null;
 
+    _bumpActiveStroke();
+    notifyListeners();
+    return true;
+  }
+
+  bool _applyElementGroupTransform({
+    required Offset delta,
+    Rect? fromBounds,
+    Rect? toBounds,
+    required String label,
+  }) {
+    final groupId = _selectedElementGroupId;
+    if (groupId == null) {
+      return false;
+    }
+    final pageIdx = pages.indexWhere((NotePage p) => p.id == _selectedElementPageId);
+    final page = _resolveTargetPage(pageIdx >= 0 ? pageIdx : null);
+    if (page == null) {
+      return false;
+    }
+    var changed = false;
+    final nextLayers = page.layers.map((NoteLayer layer) {
+      if (layer.locked || !layer.visible) {
+        return layer;
+      }
+      var layerChanged = false;
+      final nextStrokes = layer.strokes.map((Stroke stroke) {
+        if (stroke.elementGroupId != groupId) {
+          return stroke;
+        }
+        layerChanged = true;
+        changed = true;
+        return transformStroke(
+          stroke,
+          delta: delta,
+          fromBounds: fromBounds,
+          toBounds: toBounds,
+        );
+      }).toList();
+      return layerChanged ? layer.copyWith(strokes: nextStrokes) : layer;
+    }).toList();
+    if (!changed) {
+      return false;
+    }
+    final nextPage = _historyForPage(page).apply(
+      page,
+      LayerChangeCommand(
+        previousLayers: page.layers,
+        nextLayers: nextLayers,
+        label: label,
+      ),
+    );
+    if (!identical(nextPage, page)) {
+      _persistPageUpdate(nextPage);
+    }
+    _stickerPreviewDelta = Offset.zero;
+    _stickerPreviewToBounds = null;
+    _bumpActiveStroke();
+    notifyListeners();
+    return true;
+  }
+
+  bool moveSelectedElementGroupBy(Offset delta) {
+    if (delta == Offset.zero) {
+      return false;
+    }
+    return _applyElementGroupTransform(delta: delta, label: 'Move sticker');
+  }
+
+  bool scaleSelectedElementGroupToBounds(Rect targetBounds) {
+    final fromBounds = selectedElementGroupBounds;
+    if (fromBounds == null) {
+      return false;
+    }
+    return _applyElementGroupTransform(
+      delta: Offset.zero,
+      fromBounds: fromBounds,
+      toBounds: targetBounds,
+      label: 'Resize sticker',
+    );
+  }
+
+  bool duplicateSelectedElementGroup({Offset offset = const Offset(20, 20)}) {
+    final groupId = _selectedElementGroupId;
+    if (groupId == null) {
+      return false;
+    }
+    final pageIdx = pages.indexWhere((NotePage p) => p.id == _selectedElementPageId);
+    final page = _resolveTargetPage(pageIdx >= 0 ? pageIdx : null);
+    if (page == null) {
+      return false;
+    }
+    final newGroupId = _uuid.v4();
+    var changed = false;
+    final nextLayers = page.layers.map((NoteLayer layer) {
+      if (layer.locked || !layer.visible) {
+        return layer;
+      }
+      final clones = <Stroke>[];
+      for (final stroke in layer.strokes) {
+        if (stroke.elementGroupId == groupId) {
+          clones.add(
+            transformStroke(stroke, delta: offset).copyWith(
+              id: _uuid.v4(),
+              elementGroupId: newGroupId,
+            ),
+          );
+        }
+      }
+      if (clones.isEmpty) {
+        return layer;
+      }
+      changed = true;
+      return layer.copyWith(strokes: <Stroke>[...layer.strokes, ...clones]);
+    }).toList();
+    if (!changed) {
+      return false;
+    }
+    final nextPage = _historyForPage(page).apply(
+      page,
+      LayerChangeCommand(
+        previousLayers: page.layers,
+        nextLayers: nextLayers,
+        label: 'Duplicate sticker',
+      ),
+    );
+    if (!identical(nextPage, page)) {
+      _persistPageUpdate(nextPage);
+    }
+    _selectedElementGroupId = newGroupId;
+    _selectedElementPageId = nextPage.id;
+    _stickerPreviewDelta = Offset.zero;
+    _stickerPreviewToBounds = null;
+    _bumpActiveStroke();
+    notifyListeners();
+    return true;
+  }
+
+  bool deleteSelectedElementGroup() {
+    final groupId = _selectedElementGroupId;
+    if (groupId == null) {
+      return false;
+    }
+    final pageIdx = pages.indexWhere((NotePage p) => p.id == _selectedElementPageId);
+    final page = _resolveTargetPage(pageIdx >= 0 ? pageIdx : null);
+    if (page == null) {
+      return false;
+    }
+    var changed = false;
+    final nextLayers = page.layers.map((NoteLayer layer) {
+      if (layer.locked || !layer.visible) {
+        return layer;
+      }
+      final kept = layer.strokes
+          .where((Stroke s) => s.elementGroupId != groupId)
+          .toList();
+      if (kept.length == layer.strokes.length) {
+        return layer;
+      }
+      changed = true;
+      return layer.copyWith(strokes: kept);
+    }).toList();
+    if (!changed) {
+      return false;
+    }
+    final nextPage = _historyForPage(page).apply(
+      page,
+      LayerChangeCommand(
+        previousLayers: page.layers,
+        nextLayers: nextLayers,
+        label: 'Delete sticker',
+      ),
+    );
+    if (!identical(nextPage, page)) {
+      _persistPageUpdate(nextPage);
+    }
+    _selectedElementGroupId = null;
+    _selectedElementPageId = null;
+    _stickerPreviewDelta = Offset.zero;
+    _stickerPreviewToBounds = null;
+    _bumpActiveStroke();
+    notifyListeners();
+    return true;
+  }
+
+  bool ungroupSelectedElementGroup() {
+    final groupId = _selectedElementGroupId;
+    if (groupId == null) {
+      return false;
+    }
+    final pageIdx = pages.indexWhere((NotePage p) => p.id == _selectedElementPageId);
+    final page = _resolveTargetPage(pageIdx >= 0 ? pageIdx : null);
+    if (page == null) {
+      return false;
+    }
+    var changed = false;
+    final nextLayers = page.layers.map((NoteLayer layer) {
+      if (layer.locked || !layer.visible) {
+        return layer;
+      }
+      var layerChanged = false;
+      final nextStrokes = layer.strokes.map((Stroke s) {
+        if (s.elementGroupId != groupId) {
+          return s;
+        }
+        layerChanged = true;
+        changed = true;
+        return s.copyWith(clearElementGroupId: true);
+      }).toList();
+      return layerChanged ? layer.copyWith(strokes: nextStrokes) : layer;
+    }).toList();
+    if (!changed) {
+      return false;
+    }
+    final nextPage = _historyForPage(page).apply(
+      page,
+      LayerChangeCommand(
+        previousLayers: page.layers,
+        nextLayers: nextLayers,
+        label: 'Ungroup sticker',
+      ),
+    );
+    if (!identical(nextPage, page)) {
+      _persistPageUpdate(nextPage);
+    }
+    _selectedElementGroupId = null;
+    _selectedElementPageId = null;
+    _stickerPreviewDelta = Offset.zero;
+    _stickerPreviewToBounds = null;
     _bumpActiveStroke();
     notifyListeners();
     return true;

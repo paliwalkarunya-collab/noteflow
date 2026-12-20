@@ -1,3 +1,4 @@
+import 'dart:async' show Timer;
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
@@ -9,6 +10,7 @@ import 'editor_controller.dart';
 import 'elements/elements_tray_popover.dart';
 import 'hardware/apple_pencil_settings_dialog.dart';
 import 'workspace/brush_presets_sheet.dart';
+import 'workspace/customize_toolbar_dialog.dart';
 import 'workspace/hsv_color_picker.dart';
 
 enum _ToolPopoverKind {
@@ -32,6 +34,7 @@ class DockableToolbar extends StatefulWidget {
     this.onOpenPageGrid,
     this.onInsertImage,
     this.onCameraScan,
+    this.onRecordOnPage,
     this.resolveStampCenter,
     this.dismissPopoverListenable,
     this.toggleColorPaletteListenable,
@@ -48,6 +51,7 @@ class DockableToolbar extends StatefulWidget {
   final VoidCallback? onOpenPageGrid;
   final VoidCallback? onInsertImage;
   final VoidCallback? onCameraScan;
+  final VoidCallback? onRecordOnPage;
   final Offset? Function(NotePage page)? resolveStampCenter;
   final Listenable? dismissPopoverListenable;
   final Listenable? toggleColorPaletteListenable;
@@ -69,9 +73,16 @@ class _DockableToolbarState extends State<DockableToolbar> {
   final GlobalKey _textKey = GlobalKey();
   final GlobalKey _elementsKey = GlobalKey();
   final GlobalKey _addColorKey = GlobalKey();
+  final List<GlobalKey> _colorDotKeys = List<GlobalKey>.generate(
+    5,
+    (_) => GlobalKey(),
+  );
 
   OverlayEntry? _popoverEntry;
   _ToolPopoverKind? _openPopover;
+  int? _editingColorSlotIndex;
+  Timer? _colorDoubleTapTimer;
+  int? _lastColorDotTapIndex;
   ToolbarDockEdge? _lastDockEdge;
   Size? _lastViewportSize;
 
@@ -120,6 +131,8 @@ class _DockableToolbarState extends State<DockableToolbar> {
 
   @override
   void dispose() {
+    _colorDoubleTapTimer?.cancel();
+    _colorDoubleTapTimer = null;
     widget.dismissPopoverListenable?.removeListener(_onExternalDismiss);
     widget.toggleColorPaletteListenable?.removeListener(_onToggleColorPalette);
     _closePopover(notify: false);
@@ -131,6 +144,7 @@ class _DockableToolbarState extends State<DockableToolbar> {
     _popoverEntry?.remove();
     _popoverEntry = null;
     _openPopover = null;
+    _editingColorSlotIndex = null;
     if (hadPopover && notify && mounted) {
       setState(() {});
     }
@@ -157,14 +171,23 @@ class _DockableToolbarState extends State<DockableToolbar> {
     }
   }
 
-  void _togglePopover(_ToolPopoverKind kind) {
-    if (_openPopover == kind) {
+  void _togglePopover(
+    _ToolPopoverKind kind, {
+    int? editingColorSlotIndex,
+    GlobalKey? anchorKeyOverride,
+  }) {
+    final sameColorSlot = kind == _ToolPopoverKind.color &&
+        _openPopover == _ToolPopoverKind.color &&
+        _editingColorSlotIndex == editingColorSlotIndex;
+    if (_openPopover == kind &&
+        (kind != _ToolPopoverKind.color || sameColorSlot)) {
       _closePopover();
       return;
     }
     _closePopover(notify: false);
 
-    final anchorContext = _keyForPopover(kind).currentContext;
+    final anchorContext =
+        (anchorKeyOverride ?? _keyForPopover(kind)).currentContext;
     final overlay = Overlay.maybeOf(context);
     if (anchorContext == null || overlay == null) {
       return;
@@ -179,6 +202,7 @@ class _DockableToolbarState extends State<DockableToolbar> {
     final dockEdge = widget.noteflowController.settings.toolbarDockEdge;
 
     _openPopover = kind;
+    _editingColorSlotIndex = editingColorSlotIndex;
     _popoverEntry = OverlayEntry(
       builder: (BuildContext overlayContext) {
         return _AnchoredToolPopover(
@@ -188,6 +212,7 @@ class _DockableToolbarState extends State<DockableToolbar> {
           noteflowController: widget.noteflowController,
           editorController: widget.editorController,
           onDismiss: _closePopover,
+          initialEditingColorSlotIndex: editingColorSlotIndex,
           resolveStampCenter: widget.resolveStampCenter,
           onInsertImage: widget.onInsertImage == null
               ? null
@@ -212,6 +237,45 @@ class _DockableToolbarState extends State<DockableToolbar> {
     overlay.insert(_popoverEntry!);
     if (mounted) {
       setState(() {});
+    }
+  }
+
+  void _handleRailColorDotTap(int slotIndex, int colorValue) {
+    widget.editorController.setActiveColorValue(colorValue);
+    final isDoubleTap = _lastColorDotTapIndex == slotIndex &&
+        (_colorDoubleTapTimer?.isActive ?? false);
+    _colorDoubleTapTimer?.cancel();
+    _colorDoubleTapTimer = null;
+    if (isDoubleTap) {
+      _lastColorDotTapIndex = null;
+      _togglePopover(
+        _ToolPopoverKind.color,
+        editingColorSlotIndex: slotIndex,
+        anchorKeyOverride:
+            slotIndex < _colorDotKeys.length ? _colorDotKeys[slotIndex] : null,
+      );
+    } else {
+      _lastColorDotTapIndex = slotIndex;
+      _colorDoubleTapTimer = Timer(const Duration(milliseconds: 350), () {
+        _lastColorDotTapIndex = null;
+        _colorDoubleTapTimer = null;
+      });
+    }
+  }
+
+  void _handleRailColorDotLongPress(int slotIndex) {
+    final current = List<int>.from(
+      widget.noteflowController.settings.customPaletteColors,
+    );
+    if (current.length <= 1 || slotIndex < 0 || slotIndex >= current.length) {
+      return;
+    }
+    current.removeAt(slotIndex);
+    widget.noteflowController.setCustomPaletteColors(current);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Removed color slot.')),
+      );
     }
   }
 
@@ -298,130 +362,177 @@ class _DockableToolbarState extends State<DockableToolbar> {
     final eraserTooltip = editorController.eraserMode == EraserMode.precision
         ? 'Precision Eraser'
         : 'Stroke Eraser';
+    final toolOrder = noteflowController.settings.toolbarToolOrder;
+    final hiddenTools = noteflowController.settings.hiddenToolbarTools.toSet();
+
+    Widget? buildConfiguredTool(String id) {
+      if (hiddenTools.contains(id)) {
+        return null;
+      }
+      switch (id) {
+        case ToolbarToolIds.hand:
+          return _ToolbarIconButton(
+            icon: Icons.pan_tool_outlined,
+            tooltip: editorController.isPanMode
+                ? 'Pan mode active (tap to draw)'
+                : 'Pan mode',
+            isSelected: editorController.isPanMode,
+            onPressed: () {
+              _closePopover(notify: false);
+              editorController.togglePanMode();
+            },
+          );
+        case ToolbarToolIds.pen:
+          return _ToolbarIconButton(
+            key: _penKey,
+            icon: Icons.edit_outlined,
+            tooltip: 'Pen',
+            isSelected: !editorController.isPanMode &&
+                !editorController.isLassoMode &&
+                !editorController.isTapeMode &&
+                !editorController.isTextMode &&
+                editorController.activeTool == StrokeToolType.pen,
+            showChevronDot: !editorController.isPanMode &&
+                !editorController.isLassoMode &&
+                !editorController.isTapeMode &&
+                !editorController.isTextMode &&
+                editorController.activeTool == StrokeToolType.pen,
+            onPressed: () =>
+                _handleToolTap(StrokeToolType.pen, _ToolPopoverKind.pen),
+          );
+        case ToolbarToolIds.highlighter:
+          return _ToolbarIconButton(
+            key: _highlighterKey,
+            icon: Icons.brush_outlined,
+            tooltip: 'Highlighter',
+            isSelected: !editorController.isPanMode &&
+                !editorController.isLassoMode &&
+                !editorController.isTapeMode &&
+                !editorController.isTextMode &&
+                editorController.activeTool == StrokeToolType.highlighter,
+            showChevronDot: !editorController.isPanMode &&
+                !editorController.isLassoMode &&
+                !editorController.isTapeMode &&
+                !editorController.isTextMode &&
+                editorController.activeTool == StrokeToolType.highlighter,
+            onPressed: () => _handleToolTap(
+              StrokeToolType.highlighter,
+              _ToolPopoverKind.highlighter,
+            ),
+          );
+        case ToolbarToolIds.eraser:
+          return _ToolbarIconButton(
+            key: _eraserKey,
+            icon: Icons.cleaning_services_outlined,
+            tooltip: eraserTooltip,
+            isSelected: !editorController.isPanMode &&
+                !editorController.isLassoMode &&
+                !editorController.isTapeMode &&
+                !editorController.isTextMode &&
+                editorController.activeTool == StrokeToolType.eraser,
+            showChevronDot: !editorController.isPanMode &&
+                !editorController.isLassoMode &&
+                !editorController.isTapeMode &&
+                !editorController.isTextMode &&
+                editorController.activeTool == StrokeToolType.eraser,
+            onPressed: () =>
+                _handleToolTap(StrokeToolType.eraser, _ToolPopoverKind.eraser),
+          );
+        case ToolbarToolIds.lasso:
+          return _ToolbarIconButton(
+            key: _lassoKey,
+            icon: Icons.gesture_outlined,
+            tooltip: 'Lasso',
+            isSelected: !editorController.isPanMode &&
+                editorController.isLassoMode &&
+                !editorController.isTapeMode &&
+                !editorController.isTextMode,
+            showChevronDot: !editorController.isPanMode &&
+                editorController.isLassoMode &&
+                !editorController.isTapeMode &&
+                !editorController.isTextMode,
+            onPressed: _handleLassoTap,
+          );
+        case ToolbarToolIds.tape:
+          return _ToolbarIconButton(
+            key: _tapeKey,
+            icon: Icons.crop_16_9_outlined,
+            tooltip:
+                editorController.isStudyMode ? 'Tape (Study Mode)' : 'Tape',
+            isSelected: !editorController.isPanMode &&
+                editorController.isTapeMode &&
+                !editorController.isTextMode,
+            showChevronDot: !editorController.isPanMode &&
+                editorController.isTapeMode &&
+                !editorController.isTextMode,
+            onPressed: _handleTapeTap,
+          );
+        case ToolbarToolIds.text:
+          return _ToolbarIconButton(
+            key: _textKey,
+            icon: Icons.text_fields_rounded,
+            tooltip: 'Text & Paste',
+            isSelected:
+                !editorController.isPanMode && editorController.isTextMode,
+            showChevronDot:
+                !editorController.isPanMode && editorController.isTextMode,
+            onPressed: _handleTextTap,
+          );
+        case ToolbarToolIds.elements:
+          return _ToolbarIconButton(
+            key: _elementsKey,
+            icon: Icons.widgets_outlined,
+            tooltip: 'Elements & Stickers',
+            isSelected: _openPopover == _ToolPopoverKind.elements,
+            onPressed: () => _togglePopover(_ToolPopoverKind.elements),
+          );
+        case ToolbarToolIds.image:
+          if (widget.onInsertImage == null) {
+            return null;
+          }
+          return _ToolbarIconButton(
+            key: const ValueKey<String>('toolbar-insert-image'),
+            icon: Icons.add_photo_alternate_outlined,
+            tooltip: 'Insert Image',
+            onPressed: () {
+              _closePopover(notify: false);
+              widget.onInsertImage?.call();
+            },
+          );
+        case ToolbarToolIds.scan:
+          if (widget.onCameraScan == null) {
+            return null;
+          }
+          return _ToolbarIconButton(
+            key: const ValueKey<String>('toolbar-camera-scan'),
+            icon: Icons.document_scanner_outlined,
+            tooltip: 'Scan Document',
+            onPressed: () {
+              _closePopover(notify: false);
+              widget.onCameraScan?.call();
+            },
+          );
+        case ToolbarToolIds.pageAudio:
+          if (widget.onRecordOnPage == null) {
+            return null;
+          }
+          return _ToolbarIconButton(
+            key: const ValueKey<String>('toolbar-record-on-page'),
+            icon: Icons.mic_none_outlined,
+            tooltip: 'Record on Page',
+            onPressed: () {
+              _closePopover(notify: false);
+              widget.onRecordOnPage?.call();
+            },
+          );
+        default:
+          return null;
+      }
+    }
 
     final items = <Widget>[
-      _ToolbarIconButton(
-        icon: Icons.pan_tool_outlined,
-        tooltip: editorController.isPanMode
-            ? 'Pan mode active (tap to draw)'
-            : 'Pan mode',
-        isSelected: editorController.isPanMode,
-        onPressed: () {
-          _closePopover(notify: false);
-          editorController.togglePanMode();
-        },
-      ),
-      _ToolbarIconButton(
-        key: _penKey,
-        icon: Icons.edit_outlined,
-        tooltip: 'Pen',
-        isSelected: !editorController.isPanMode &&
-            !editorController.isLassoMode &&
-            !editorController.isTapeMode &&
-            editorController.activeTool == StrokeToolType.pen,
-        showChevronDot: !editorController.isPanMode &&
-            !editorController.isLassoMode &&
-            !editorController.isTapeMode &&
-            editorController.activeTool == StrokeToolType.pen,
-        onPressed: () =>
-            _handleToolTap(StrokeToolType.pen, _ToolPopoverKind.pen),
-      ),
-      _ToolbarIconButton(
-        key: _highlighterKey,
-        icon: Icons.brush_outlined,
-        tooltip: 'Highlighter',
-        isSelected: !editorController.isPanMode &&
-            !editorController.isLassoMode &&
-            !editorController.isTapeMode &&
-            editorController.activeTool == StrokeToolType.highlighter,
-        showChevronDot: !editorController.isPanMode &&
-            !editorController.isLassoMode &&
-            !editorController.isTapeMode &&
-            editorController.activeTool == StrokeToolType.highlighter,
-        onPressed: () => _handleToolTap(
-          StrokeToolType.highlighter,
-          _ToolPopoverKind.highlighter,
-        ),
-      ),
-      _ToolbarIconButton(
-        key: _eraserKey,
-        icon: Icons.cleaning_services_outlined,
-        tooltip: eraserTooltip,
-        isSelected: !editorController.isPanMode &&
-            !editorController.isLassoMode &&
-            !editorController.isTapeMode &&
-            !editorController.isTextMode &&
-            editorController.activeTool == StrokeToolType.eraser,
-        showChevronDot: !editorController.isPanMode &&
-            !editorController.isLassoMode &&
-            !editorController.isTapeMode &&
-            !editorController.isTextMode &&
-            editorController.activeTool == StrokeToolType.eraser,
-        onPressed: () =>
-            _handleToolTap(StrokeToolType.eraser, _ToolPopoverKind.eraser),
-      ),
-      _ToolbarIconButton(
-        key: _lassoKey,
-        icon: Icons.gesture_outlined,
-        tooltip: 'Lasso',
-        isSelected: !editorController.isPanMode &&
-            editorController.isLassoMode &&
-            !editorController.isTapeMode &&
-            !editorController.isTextMode,
-        showChevronDot: !editorController.isPanMode &&
-            editorController.isLassoMode &&
-            !editorController.isTapeMode &&
-            !editorController.isTextMode,
-        onPressed: _handleLassoTap,
-      ),
-      _ToolbarIconButton(
-        key: _tapeKey,
-        icon: Icons.crop_16_9_outlined,
-        tooltip: editorController.isStudyMode ? 'Tape (Study Mode)' : 'Tape',
-        isSelected: !editorController.isPanMode &&
-            editorController.isTapeMode &&
-            !editorController.isTextMode,
-        showChevronDot: !editorController.isPanMode &&
-            editorController.isTapeMode &&
-            !editorController.isTextMode,
-        onPressed: _handleTapeTap,
-      ),
-      _ToolbarIconButton(
-        key: _textKey,
-        icon: Icons.text_fields_rounded,
-        tooltip: 'Text & Paste',
-        isSelected: !editorController.isPanMode && editorController.isTextMode,
-        showChevronDot:
-            !editorController.isPanMode && editorController.isTextMode,
-        onPressed: _handleTextTap,
-      ),
-      _ToolbarIconButton(
-        key: _elementsKey,
-        icon: Icons.widgets_outlined,
-        tooltip: 'Elements & Stickers',
-        isSelected: _openPopover == _ToolPopoverKind.elements,
-        onPressed: () => _togglePopover(_ToolPopoverKind.elements),
-      ),
-      if (widget.onInsertImage != null)
-        _ToolbarIconButton(
-          key: const ValueKey<String>('toolbar-insert-image'),
-          icon: Icons.add_photo_alternate_outlined,
-          tooltip: 'Insert Image',
-          onPressed: () {
-            _closePopover(notify: false);
-            widget.onInsertImage?.call();
-          },
-        ),
-      if (widget.onCameraScan != null)
-        _ToolbarIconButton(
-          key: const ValueKey<String>('toolbar-camera-scan'),
-          icon: Icons.document_scanner_outlined,
-          tooltip: 'Scan Document',
-          onPressed: () {
-            _closePopover(notify: false);
-            widget.onCameraScan?.call();
-          },
-        ),
+      for (final id in toolOrder)
+        if (buildConfiguredTool(id) case final Widget w) w,
       _ToolbarDivider(isHorizontal: isHorizontal),
       _ToolbarIconButton(
         icon: Icons.style_outlined,
@@ -435,17 +546,23 @@ class _DockableToolbarState extends State<DockableToolbar> {
           );
         },
       ),
-      for (final colorValue in quickCycleColors)
-        _ColorSwatchButton(
-          colorValue: colorValue,
-          isSelected: editorController.activeColorValue == colorValue,
-          onTap: () => editorController.setActiveColorValue(colorValue),
+      for (var i = 0; i < quickCycleColors.length; i++)
+        KeyedSubtree(
+          key: i < _colorDotKeys.length ? _colorDotKeys[i] : null,
+          child: _ColorSwatchButton(
+            key: ValueKey<String>('rail-color-dot-$i'),
+            colorValue: quickCycleColors[i],
+            isSelected: editorController.activeColorValue == quickCycleColors[i],
+            onTap: () => _handleRailColorDotTap(i, quickCycleColors[i]),
+            onLongPress: () => _handleRailColorDotLongPress(i),
+          ),
         ),
       _ToolbarIconButton(
         key: _addColorKey,
         icon: Icons.add,
         tooltip: 'Custom color',
-        isSelected: _openPopover == _ToolPopoverKind.color,
+        isSelected: _openPopover == _ToolPopoverKind.color &&
+            _editingColorSlotIndex == null,
         onPressed: () => _togglePopover(_ToolPopoverKind.color),
       ),
       _StrokeWidthButton(
@@ -497,11 +614,21 @@ class _DockableToolbarState extends State<DockableToolbar> {
       ),
     ];
 
-    final dockMenuButton = PopupMenuButton<ToolbarDockEdge>(
+    final dockMenuButton = PopupMenuButton<String>(
       tooltip: 'Dock toolbar edge',
-      initialValue: dockEdge,
-      onSelected: (ToolbarDockEdge edge) {
+      onSelected: (String value) {
         _closePopover(notify: false);
+        if (value == 'customize') {
+          showCustomizeToolbarDialog(
+            context,
+            controller: noteflowController,
+          );
+          return;
+        }
+        final edge = ToolbarDockEdge.values.firstWhere(
+          (ToolbarDockEdge e) => e.name == value,
+          orElse: () => dockEdge,
+        );
         noteflowController.setToolbarDockEdge(edge);
       },
       constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
@@ -512,10 +639,10 @@ class _DockableToolbarState extends State<DockableToolbar> {
           ToolbarDockEdge.left,
           ToolbarDockEdge.right,
         ];
-        return <PopupMenuEntry<ToolbarDockEdge>>[
+        return <PopupMenuEntry<String>>[
           for (final edge in dockedEdges)
-            PopupMenuItem<ToolbarDockEdge>(
-              value: edge,
+            PopupMenuItem<String>(
+              value: edge.name,
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
@@ -527,13 +654,18 @@ class _DockableToolbarState extends State<DockableToolbar> {
                         : tokens.secondaryText,
                   ),
                   const SizedBox(width: 10),
-                  Text('Dock ${_dockLabel(edge)}'),
+                  Flexible(
+                    child: Text(
+                      'Dock ${_dockLabel(edge)}',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
                 ],
               ),
             ),
           const PopupMenuDivider(),
-          PopupMenuItem<ToolbarDockEdge>(
-            value: ToolbarDockEdge.floating,
+          PopupMenuItem<String>(
+            value: ToolbarDockEdge.floating.name,
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
@@ -547,7 +679,33 @@ class _DockableToolbarState extends State<DockableToolbar> {
                       : tokens.secondaryText,
                 ),
                 const SizedBox(width: 10),
-                const Text('Float over canvas'),
+                const Flexible(
+                  child: Text(
+                    'Float over canvas',
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const PopupMenuDivider(),
+          PopupMenuItem<String>(
+            value: 'customize',
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(
+                  Icons.tune_rounded,
+                  size: 18,
+                  color: tokens.secondaryText,
+                ),
+                const SizedBox(width: 10),
+                const Flexible(
+                  child: Text(
+                    'Customize Toolbar',
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
               ],
             ),
           ),
@@ -633,24 +791,34 @@ class _DockableToolbarState extends State<DockableToolbar> {
       ],
     );
 
-    return Container(
-      decoration: BoxDecoration(
-        color: tokens.floatingToolbarSurface,
-        borderRadius: BorderRadius.circular(isFloating ? 24 : 14),
-        border: Border.all(
-          color: tokens.hairlineDivider,
-          width: tokens.hairlineWidth,
-        ),
-        boxShadow: <BoxShadow>[
-          BoxShadow(
-            color: tokens.shadowColor,
-            blurRadius: isFloating ? 16 : 10,
-            offset: Offset(0, isFloating ? 4 : 2),
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onLongPress: () {
+        _closePopover(notify: false);
+        showCustomizeToolbarDialog(
+          context,
+          controller: noteflowController,
+        );
+      },
+      child: Container(
+        decoration: BoxDecoration(
+          color: tokens.floatingToolbarSurface,
+          borderRadius: BorderRadius.circular(isFloating ? 24 : 14),
+          border: Border.all(
+            color: tokens.hairlineDivider,
+            width: tokens.hairlineWidth,
           ),
-        ],
+          boxShadow: <BoxShadow>[
+            BoxShadow(
+              color: tokens.shadowColor,
+              blurRadius: isFloating ? 16 : 10,
+              offset: Offset(0, isFloating ? 4 : 2),
+            ),
+          ],
+        ),
+        padding: const EdgeInsets.all(2),
+        child: toolbarContent,
       ),
-      padding: const EdgeInsets.all(2),
-      child: toolbarContent,
     );
   }
 
@@ -806,6 +974,7 @@ class _AnchoredToolPopover extends StatelessWidget {
     required this.editorController,
     required this.onDismiss,
     required this.onOpenBrushManager,
+    this.initialEditingColorSlotIndex,
     this.onInsertImage,
     this.resolveStampCenter,
   });
@@ -817,6 +986,7 @@ class _AnchoredToolPopover extends StatelessWidget {
   final EditorController editorController;
   final VoidCallback onDismiss;
   final VoidCallback onOpenBrushManager;
+  final int? initialEditingColorSlotIndex;
   final VoidCallback? onInsertImage;
   final Offset? Function(NotePage page)? resolveStampCenter;
 
@@ -1007,6 +1177,7 @@ class _AnchoredToolPopover extends StatelessWidget {
           noteflowController: noteflowController,
           editorController: editorController,
           onDismiss: onDismiss,
+          initialEditingSlotIndex: initialEditingColorSlotIndex,
         );
     }
   }
@@ -1557,11 +1728,13 @@ class _ColorPopoverBody extends StatefulWidget {
     required this.noteflowController,
     required this.editorController,
     required this.onDismiss,
+    this.initialEditingSlotIndex,
   });
 
   final NoteflowController noteflowController;
   final EditorController editorController;
   final VoidCallback onDismiss;
+  final int? initialEditingSlotIndex;
 
   @override
   State<_ColorPopoverBody> createState() => _ColorPopoverBodyState();
@@ -1571,6 +1744,52 @@ class _ColorPopoverBodyState extends State<_ColorPopoverBody> {
   static final List<List<int>> _gridMatrix = buildColorGridMatrix();
   _ColorPopoverTab _activeTab = _ColorPopoverTab.grid;
   int? _editingSlotIndex;
+  DateTime? _lastPaletteTapAt;
+  int? _lastPaletteTapIndex;
+
+  @override
+  void initState() {
+    super.initState();
+    _editingSlotIndex = widget.initialEditingSlotIndex;
+  }
+
+  @override
+  void didUpdateWidget(covariant _ColorPopoverBody oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialEditingSlotIndex != widget.initialEditingSlotIndex) {
+      _editingSlotIndex = widget.initialEditingSlotIndex;
+    }
+  }
+
+  void _applyColor(int colorValue) {
+    widget.editorController.setActiveColorValue(colorValue);
+    final slot = _editingSlotIndex;
+    if (slot != null) {
+      final current = List<int>.from(
+        widget.noteflowController.settings.customPaletteColors,
+      );
+      if (slot >= 0 && slot < current.length && current[slot] != colorValue) {
+        current[slot] = colorValue;
+        widget.noteflowController.setCustomPaletteColors(current);
+      }
+    }
+  }
+
+  void _handlePaletteDotTap(int index, int colorValue) {
+    widget.editorController.setActiveColorValue(colorValue);
+    final now = DateTime.now();
+    final isDoubleTap = _lastPaletteTapIndex == index &&
+        _lastPaletteTapAt != null &&
+        now.difference(_lastPaletteTapAt!) <= const Duration(milliseconds: 350);
+    if (isDoubleTap) {
+      _lastPaletteTapAt = null;
+      _lastPaletteTapIndex = null;
+      setState(() => _editingSlotIndex = index);
+    } else {
+      _lastPaletteTapIndex = index;
+      _lastPaletteTapAt = now;
+    }
+  }
 
   void _pinActiveColor() {
     final activeColor = widget.editorController.activeColorValue;
@@ -1678,17 +1897,8 @@ class _ColorPopoverBodyState extends State<_ColorPopoverBody> {
                   children: <Widget>[
                     for (var i = 0; i < railDots.length; i++)
                       GestureDetector(
-                        onTap: () {
-                          setState(() => _editingSlotIndex = null);
-                          widget.editorController
-                              .setActiveColorValue(railDots[i]);
-                        },
-                        onLongPress: () {
-                          setState(() {
-                            _editingSlotIndex =
-                                _editingSlotIndex == i ? null : i;
-                          });
-                        },
+                        onTap: () => _handlePaletteDotTap(i, railDots[i]),
+                        onLongPress: () => _removeSlot(i),
                         child: Container(
                           width: 28,
                           height: 28,
@@ -1696,10 +1906,10 @@ class _ColorPopoverBodyState extends State<_ColorPopoverBody> {
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
                             border: Border.all(
-                              color: activeColor == railDots[i]
-                                  ? tokens.accent
-                                  : (_editingSlotIndex == i
-                                      ? Colors.white
+                              color: _editingSlotIndex == i
+                                  ? Colors.white
+                                  : (activeColor == railDots[i]
+                                      ? tokens.accent
                                       : Colors.transparent),
                               width: 2.0,
                             ),
@@ -1752,7 +1962,7 @@ class _ColorPopoverBodyState extends State<_ColorPopoverBody> {
                 children: <Widget>[
                   Expanded(
                     child: Text(
-                      'Slot ${_editingSlotIndex! + 1}',
+                      'Editing Dot #${_editingSlotIndex! + 1}',
                       style: const TextStyle(color: darkMuted, fontSize: 11),
                     ),
                   ),
@@ -1763,7 +1973,7 @@ class _ColorPopoverBodyState extends State<_ColorPopoverBody> {
                       padding: const EdgeInsets.symmetric(horizontal: 8),
                       foregroundColor: tokens.accent,
                     ),
-                    child: const Text('Replace', style: TextStyle(fontSize: 11)),
+                    child: const Text('Done', style: TextStyle(fontSize: 11)),
                   ),
                   if (palette.length > 1)
                     TextButton(
@@ -1856,8 +2066,7 @@ class _ColorPopoverBodyState extends State<_ColorPopoverBody> {
                       Expanded(
                         child: GestureDetector(
                           key: ValueKey<String>('color-grid-cell-$r-$c'),
-                          onTap: () => widget.editorController
-                              .setActiveColorValue(_gridMatrix[r][c]),
+                          onTap: () => _applyColor(_gridMatrix[r][c]),
                           child: AspectRatio(
                             aspectRatio: 1.08,
                             child: Container(
@@ -1885,7 +2094,7 @@ class _ColorPopoverBodyState extends State<_ColorPopoverBody> {
           initialColorValue: activeColor,
           showSwatchManager: false,
           wheelDiameter: 140.0,
-          onColorChanged: widget.editorController.setActiveColorValue,
+          onColorChanged: _applyColor,
         );
       case _ColorPopoverTab.palettes:
         return Column(
@@ -2276,22 +2485,26 @@ class _ToolbarDivider extends StatelessWidget {
 
 class _ColorSwatchButton extends StatelessWidget {
   const _ColorSwatchButton({
+    super.key,
     required this.colorValue,
     required this.isSelected,
     required this.onTap,
+    this.onLongPress,
   });
 
   final int colorValue;
   final bool isSelected;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) {
     final tokens = context.tokens;
     return Tooltip(
-      message: 'Select ink color',
+      message: 'Select ink color (double-tap to replace)',
       child: InkWell(
         onTap: onTap,
+        onLongPress: onLongPress,
         borderRadius: BorderRadius.circular(22),
         child: SizedBox(
           width: 44,

@@ -57,6 +57,7 @@ class FloatingToolbarHost extends StatefulWidget {
     this.onOpenPageGrid,
     this.onInsertImage,
     this.onCameraScan,
+    this.onRecordOnPage,
     this.resolveStampCenter,
     this.toggleColorPaletteListenable,
   });
@@ -69,6 +70,7 @@ class FloatingToolbarHost extends StatefulWidget {
   final VoidCallback? onOpenPageGrid;
   final VoidCallback? onInsertImage;
   final VoidCallback? onCameraScan;
+  final VoidCallback? onRecordOnPage;
   final Offset? Function(NotePage page)? resolveStampCenter;
   final Listenable? toggleColorPaletteListenable;
 
@@ -245,6 +247,7 @@ class _FloatingToolbarHostState extends State<FloatingToolbarHost> {
             onOpenPageGrid: widget.onOpenPageGrid,
             onInsertImage: widget.onInsertImage,
             onCameraScan: widget.onCameraScan,
+            onRecordOnPage: widget.onRecordOnPage,
             resolveStampCenter: widget.resolveStampCenter,
             dismissPopoverListenable: _dismissPopoverSignal,
             toggleColorPaletteListenable: widget.toggleColorPaletteListenable,

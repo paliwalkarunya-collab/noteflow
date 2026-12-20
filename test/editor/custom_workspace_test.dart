@@ -453,7 +453,11 @@ void main() {
       await tester.tap(find.text('Calligraphy Fountain'));
       await tester.pumpAndSettle();
 
-      // Open Paper Customizer dialog from PageControlsBar.
+      // Expand collapsed PageControlsBar, then open Paper Customizer dialog.
+      await tester.tap(
+        find.byKey(const ValueKey<String>('page-controls-collapsed-pill')),
+      );
+      await tester.pumpAndSettle();
       await tester.ensureVisible(find.byTooltip('Customize paper'));
       await tester.tap(find.byTooltip('Customize paper'));
       await tester.pumpAndSettle();

@@ -208,7 +208,11 @@ void main() {
         final nf = await _bootIntoNotebook(tester, pageCount: 2);
         final nbId = nf.notebooks.first.id;
 
-        // Open Paper Customizer and verify all 7 quick swatches + custom button exist.
+        // Expand collapsed PageControlsBar, then open Paper Customizer and verify swatches.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('page-controls-collapsed-pill')),
+        );
+        await tester.pumpAndSettle();
         await tester.tap(find.byTooltip('Customize paper'));
         await tester.pumpAndSettle();
         for (final label in const <String>[

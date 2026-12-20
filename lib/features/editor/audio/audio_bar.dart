@@ -54,6 +54,7 @@ class _AudioBarState extends State<AudioBar> {
   int _accumulatedRecordMs = 0;
   _RecordingPhase _recordingPhase = _RecordingPhase.idle;
   String? _activeRecordingId;
+  String? _activeRecordingPageId;
   DateTime? _activeRecordingStartedAt;
   final List<AudioBookmark> _activeBookmarks = <AudioBookmark>[];
   String? _lastObservedPageId;
@@ -247,6 +248,7 @@ class _AudioBarState extends State<AudioBar> {
         return;
       }
       _activeRecordingId = recordingId;
+      _activeRecordingPageId = widget.editorController.currentPage?.id;
       _activeRecordingStartedAt = DateTime.now();
       _accumulatedRecordMs = 0;
       _recordElapsedMs.value = 0;
@@ -324,9 +326,12 @@ class _AudioBarState extends State<AudioBar> {
     _stopRecordTimer();
     _recordSegmentStart = null;
     final recordingId = _activeRecordingId ?? _uuid.v4();
+    final recordingPageId =
+        _activeRecordingPageId ?? widget.editorController.currentPage?.id;
     final createdAt = _activeRecordingStartedAt ?? DateTime.now();
     final bookmarks = List<AudioBookmark>.from(_activeBookmarks);
     _activeRecordingId = null;
+    _activeRecordingPageId = null;
     _activeRecordingStartedAt = null;
     _activeBookmarks.clear();
     _recordingPhase = _RecordingPhase.idle;
@@ -356,6 +361,7 @@ class _AudioBarState extends State<AudioBar> {
         durationMs: durationMs,
         bookmarks: bookmarks,
         mimeType: recorded.mimeType,
+        pageId: recordingPageId,
       );
       widget.editorController.addAudioNote(note);
       if (mounted) {

@@ -85,6 +85,7 @@ class AudioNote {
     required this.durationMs,
     List<AudioBookmark> bookmarks = const <AudioBookmark>[],
     this.mimeType = 'audio/mp4',
+    this.pageId,
   }) : bookmarks = List<AudioBookmark>.unmodifiable(bookmarks);
 
   factory AudioNote.fromJson(Map<String, dynamic> json) {
@@ -96,6 +97,7 @@ class AudioNote {
         )
         .toList();
     final rawMime = (json['mimeType'] as String?)?.trim();
+    final rawPageId = (json['pageId'] as String?)?.trim();
     return AudioNote(
       id: json['id'] as String,
       title: (json['title'] as String?)?.trim().isNotEmpty == true
@@ -105,6 +107,7 @@ class AudioNote {
       durationMs: (json['durationMs'] as num? ?? 0).toInt().clamp(0, 1 << 40),
       bookmarks: parsedBookmarks,
       mimeType: (rawMime == null || rawMime.isEmpty) ? 'audio/mp4' : rawMime,
+      pageId: (rawPageId == null || rawPageId.isEmpty) ? null : rawPageId,
     );
   }
 
@@ -114,6 +117,7 @@ class AudioNote {
   final int durationMs;
   final List<AudioBookmark> bookmarks;
   final String mimeType;
+  final String? pageId;
 
   AudioNote copyWith({
     String? id,
@@ -122,6 +126,8 @@ class AudioNote {
     int? durationMs,
     List<AudioBookmark>? bookmarks,
     String? mimeType,
+    String? pageId,
+    bool clearPageId = false,
   }) {
     return AudioNote(
       id: id ?? this.id,
@@ -130,6 +136,7 @@ class AudioNote {
       durationMs: durationMs ?? this.durationMs,
       bookmarks: bookmarks ?? this.bookmarks,
       mimeType: mimeType ?? this.mimeType,
+      pageId: clearPageId ? null : (pageId ?? this.pageId),
     );
   }
 
@@ -140,6 +147,7 @@ class AudioNote {
       'createdAt': createdAt.toIso8601String(),
       'durationMs': durationMs,
       'mimeType': mimeType,
+      if (pageId != null && pageId!.isNotEmpty) 'pageId': pageId,
       if (bookmarks.isNotEmpty)
         'bookmarks': bookmarks.map((AudioBookmark b) => b.toJson()).toList(),
     };
@@ -156,6 +164,7 @@ class AudioNote {
         other.createdAt == createdAt &&
         other.durationMs == durationMs &&
         other.mimeType == mimeType &&
+        other.pageId == pageId &&
         listEquals(other.bookmarks, bookmarks);
   }
 
@@ -166,6 +175,7 @@ class AudioNote {
         createdAt,
         durationMs,
         mimeType,
+        pageId,
         Object.hashAll(bookmarks),
       );
 }

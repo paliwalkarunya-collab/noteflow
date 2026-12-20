@@ -146,6 +146,13 @@ void main() {
         findsNothing,
       );
 
+      // Expand collapsed PageControlsBar so page utility controls are visible.
+      expect(find.text('1 / 2'), findsOneWidget);
+      await tester.tap(
+        find.byKey(const ValueKey<String>('page-controls-collapsed-pill')),
+      );
+      await tester.pumpAndSettle();
+
       // Smart PDF Dark Mode toggle visible on PDF page under OLED Dark.
       final smartDarkFinder = find.byTooltip('Disable Smart PDF Dark Mode');
       expect(smartDarkFinder, findsOneWidget);
@@ -204,8 +211,12 @@ void main() {
       expect(nf.settings.smartPdfDarkMode, isFalse);
       expect(find.byTooltip('Enable Smart PDF Dark Mode'), findsOneWidget);
 
-      // OutlineDrawer: bookmark, edit label, save, filter, and page-jump.
+      // Collapse PageControlsBar back to compact indicator, then open OutlineDrawer.
       tester.view.physicalSize = const Size(1194, 834);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('page-controls-collapse-button')),
+      );
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Page outline'));
       await tester.pumpAndSettle();

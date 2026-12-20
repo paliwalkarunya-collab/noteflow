@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/theme/app_theme_tokens.dart';
@@ -22,6 +23,7 @@ class PageImagesLayer extends StatefulWidget {
     required this.onCropImage,
     required this.onDeleteImage,
     this.onPointerDownConsumed,
+    this.onObjectDragChanged,
   });
 
   final NotePage page;
@@ -37,6 +39,7 @@ class PageImagesLayer extends StatefulWidget {
   final Future<void> Function(PageImage image, Uint8List? bytes) onCropImage;
   final ValueChanged<PageImage> onDeleteImage;
   final ValueChanged<int>? onPointerDownConsumed;
+  final ValueChanged<bool>? onObjectDragChanged;
 
   @override
   State<PageImagesLayer> createState() => _PageImagesLayerState();
@@ -48,7 +51,7 @@ class _PageImagesLayerState extends State<PageImagesLayer> {
 
   String? _draggingId;
   Offset _moveDelta = Offset.zero;
-  Size? _resizePreviewSize;
+  Rect? _resizePreviewRect;
 
   @override
   void initState() {
@@ -118,18 +121,22 @@ class _PageImagesLayerState extends State<PageImagesLayer> {
     final isDraggingThis = _draggingId == img.id;
     final dx = isDraggingThis ? _moveDelta.dx : 0.0;
     final dy = isDraggingThis ? _moveDelta.dy : 0.0;
-    final w = isDraggingThis && _resizePreviewSize != null
-        ? _resizePreviewSize!.width
-        : img.width;
-    final h = isDraggingThis && _resizePreviewSize != null
-        ? _resizePreviewSize!.height
-        : img.height;
-    final left = (img.x + dx)
-        .clamp(0.0, math.max(0.0, pageSize.width - w))
-        .toDouble();
-    final top = (img.y + dy)
-        .clamp(0.0, math.max(0.0, pageSize.height - h))
-        .toDouble();
+    final activeRect = isDraggingThis && _resizePreviewRect != null
+        ? _resizePreviewRect!
+        : Rect.fromLTWH(
+            (img.x + dx)
+                .clamp(0.0, math.max(0.0, pageSize.width - img.width))
+                .toDouble(),
+            (img.y + dy)
+                .clamp(0.0, math.max(0.0, pageSize.height - img.height))
+                .toDouble(),
+            img.width,
+            img.height,
+          );
+    final left = activeRect.left;
+    final top = activeRect.top;
+    final w = activeRect.width;
+    final h = activeRect.height;
 
     final bytes = _bytesCache[img.imageRefId];
     final spanX =
@@ -173,7 +180,10 @@ class _PageImagesLayerState extends State<PageImagesLayer> {
         top: img.y,
         width: img.width,
         height: img.height,
-        child: IgnorePointer(child: imageContent),
+        child: KeyedSubtree(
+          key: ValueKey<String>('page-image-${img.id}'),
+          child: IgnorePointer(child: imageContent),
+        ),
       );
     }
 
@@ -193,113 +203,68 @@ class _PageImagesLayerState extends State<PageImagesLayer> {
                 widget.onPointerDownConsumed?.call(e.pointer),
             child: GestureDetector(
               key: ValueKey<String>('page-image-${img.id}'),
-            behavior: HitTestBehavior.opaque,
-            onTap: () => widget.onSelectImage(img.id),
-            onPanStart: (_) {
-              widget.onSelectImage(img.id);
-              setState(() {
-                _draggingId = img.id;
-                _moveDelta = Offset.zero;
-                _resizePreviewSize = null;
-              });
-            },
-            onPanUpdate: (DragUpdateDetails d) {
-              setState(() => _moveDelta += d.delta);
-            },
-            onPanEnd: (_) {
-              final nextX = (img.x + _moveDelta.dx)
-                  .clamp(0.0, math.max(0.0, pageSize.width - img.width))
-                  .toDouble();
-              final nextY = (img.y + _moveDelta.dy)
-                  .clamp(0.0, math.max(0.0, pageSize.height - img.height))
-                  .toDouble();
-              setState(() {
-                _draggingId = null;
-                _moveDelta = Offset.zero;
-                _resizePreviewSize = null;
-              });
-              if ((nextX - img.x).abs() > 0.5 || (nextY - img.y).abs() > 0.5) {
-                widget.onUpdateImage(img.copyWith(x: nextX, y: nextY));
-              }
-            },
-            child: DecoratedBox(
-              position: DecorationPosition.foreground,
-              decoration: isSelected
-                  ? BoxDecoration(
-                      border: Border.all(color: tokens.accent, width: 2.0),
-                    )
-                  : const BoxDecoration(),
-              child: imageContent,
-            ),
-          ),
-        ),
-        ),
-        if (isSelected)
-          Positioned(
-            left: left + w - 18,
-            top: top + h - 18,
-            width: 36,
-            height: 36,
-            child: Listener(
-              behavior: HitTestBehavior.translucent,
-              onPointerDown: (PointerDownEvent e) =>
-                  widget.onPointerDownConsumed?.call(e.pointer),
-              child: GestureDetector(
               behavior: HitTestBehavior.opaque,
+              dragStartBehavior: DragStartBehavior.down,
+              onTap: () => widget.onSelectImage(img.id),
               onPanStart: (_) {
+                widget.onSelectImage(img.id);
                 setState(() {
                   _draggingId = img.id;
                   _moveDelta = Offset.zero;
-                  _resizePreviewSize = Size(img.width, img.height);
+                  _resizePreviewRect = null;
                 });
+                widget.onObjectDragChanged?.call(true);
               },
               onPanUpdate: (DragUpdateDetails d) {
-                final cur = _resizePreviewSize ?? Size(img.width, img.height);
-                final aspect = img.width / math.max(1.0, img.height);
-                final nextW = (cur.width + d.delta.dx)
-                    .clamp(
-                      PageImage.minSize,
-                      math.max(PageImage.minSize, pageSize.width - img.x),
-                    )
-                    .toDouble();
-                final nextH = (nextW / aspect)
-                    .clamp(
-                      PageImage.minSize,
-                      math.max(PageImage.minSize, pageSize.height - img.y),
-                    )
-                    .toDouble();
-                setState(() => _resizePreviewSize = Size(nextW, nextH));
+                setState(() => _moveDelta += d.delta);
               },
               onPanEnd: (_) {
-                final finalSize = _resizePreviewSize;
+                final nextX = (img.x + _moveDelta.dx)
+                    .clamp(0.0, math.max(0.0, pageSize.width - img.width))
+                    .toDouble();
+                final nextY = (img.y + _moveDelta.dy)
+                    .clamp(0.0, math.max(0.0, pageSize.height - img.height))
+                    .toDouble();
                 setState(() {
                   _draggingId = null;
                   _moveDelta = Offset.zero;
-                  _resizePreviewSize = null;
+                  _resizePreviewRect = null;
                 });
-                if (finalSize != null) {
-                  widget.onUpdateImage(
-                    img.copyWith(
-                      width: finalSize.width,
-                      height: finalSize.height,
-                    ),
-                  );
+                widget.onObjectDragChanged?.call(false);
+                if ((nextX - img.x).abs() > 0.5 ||
+                    (nextY - img.y).abs() > 0.5) {
+                  widget.onUpdateImage(img.copyWith(x: nextX, y: nextY));
                 }
               },
-              child: Center(
-                child: Container(
-                  width: 14,
-                  height: 14,
-                  decoration: BoxDecoration(
-                    color: tokens.accent,
-                    shape: BoxShape.circle,
-                    border: Border.all(color: Colors.white, width: 2),
-                  ),
-                ),
+              onPanCancel: () {
+                setState(() {
+                  _draggingId = null;
+                  _moveDelta = Offset.zero;
+                  _resizePreviewRect = null;
+                });
+                widget.onObjectDragChanged?.call(false);
+              },
+              child: DecoratedBox(
+                position: DecorationPosition.foreground,
+                decoration: isSelected
+                    ? BoxDecoration(
+                        border: Border.all(color: tokens.accent, width: 2.0),
+                      )
+                    : const BoxDecoration(),
+                child: imageContent,
               ),
             ),
           ),
         ),
+        if (isSelected)
+          for (final corner in _ImageCorner.values)
+            _buildImageCornerHandle(
+              img: img,
+              corner: corner,
+              activeRect: activeRect,
+              pageSize: pageSize,
+              tokens: tokens,
+            ),
         if (isSelected)
           Positioned(
             left: left
@@ -353,7 +318,170 @@ class _PageImagesLayerState extends State<PageImagesLayer> {
       ],
     );
   }
+
+  Widget _buildImageCornerHandle({
+    required PageImage img,
+    required _ImageCorner corner,
+    required Rect activeRect,
+    required Size pageSize,
+    required AppThemeTokens tokens,
+  }) {
+    const hitSize = 44.0;
+    final pos = switch (corner) {
+      _ImageCorner.topLeft => activeRect.topLeft,
+      _ImageCorner.topRight => activeRect.topRight,
+      _ImageCorner.bottomLeft => activeRect.bottomLeft,
+      _ImageCorner.bottomRight => activeRect.bottomRight,
+    };
+
+    return Positioned(
+      left: pos.dx - hitSize * 0.5,
+      top: pos.dy - hitSize * 0.5,
+      width: hitSize,
+      height: hitSize,
+      child: Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: (PointerDownEvent e) =>
+            widget.onPointerDownConsumed?.call(e.pointer),
+        child: GestureDetector(
+          key: ValueKey<String>('image-handle-${img.id}-${corner.name}'),
+          behavior: HitTestBehavior.opaque,
+          dragStartBehavior: DragStartBehavior.down,
+          onPanStart: (_) {
+            setState(() {
+              _draggingId = img.id;
+              _moveDelta = Offset.zero;
+              _resizePreviewRect = img.rect;
+            });
+            widget.onObjectDragChanged?.call(true);
+          },
+          onPanUpdate: (DragUpdateDetails d) {
+            final cur = _resizePreviewRect ?? img.rect;
+            final aspect = img.width / math.max(1.0, img.height);
+            late final double anchorX;
+            late final double anchorY;
+            var nextW = cur.width;
+            switch (corner) {
+              case _ImageCorner.topLeft:
+                anchorX = cur.right;
+                anchorY = cur.bottom;
+                nextW = cur.width - d.delta.dx;
+              case _ImageCorner.topRight:
+                anchorX = cur.left;
+                anchorY = cur.bottom;
+                nextW = cur.width + d.delta.dx;
+              case _ImageCorner.bottomLeft:
+                anchorX = cur.right;
+                anchorY = cur.top;
+                nextW = cur.width - d.delta.dx;
+              case _ImageCorner.bottomRight:
+                anchorX = cur.left;
+                anchorY = cur.top;
+                nextW = cur.width + d.delta.dx;
+            }
+            final maxW = switch (corner) {
+              _ImageCorner.topLeft || _ImageCorner.bottomLeft => anchorX,
+              _ImageCorner.topRight ||
+              _ImageCorner.bottomRight =>
+                pageSize.width - anchorX,
+            };
+            final maxH = switch (corner) {
+              _ImageCorner.topLeft || _ImageCorner.topRight => anchorY,
+              _ImageCorner.bottomLeft ||
+              _ImageCorner.bottomRight =>
+                pageSize.height - anchorY,
+            };
+            final clampedW = nextW
+                .clamp(
+                  PageImage.minSize,
+                  math.max(PageImage.minSize, maxW),
+                )
+                .toDouble();
+            final clampedH = (clampedW / aspect)
+                .clamp(
+                  PageImage.minSize,
+                  math.max(PageImage.minSize, maxH),
+                )
+                .toDouble();
+            final finalW = (clampedH * aspect)
+                .clamp(
+                  PageImage.minSize,
+                  math.max(PageImage.minSize, maxW),
+                )
+                .toDouble();
+            final finalRect = switch (corner) {
+              _ImageCorner.topLeft => Rect.fromLTWH(
+                  anchorX - finalW,
+                  anchorY - clampedH,
+                  finalW,
+                  clampedH,
+                ),
+              _ImageCorner.topRight => Rect.fromLTWH(
+                  anchorX,
+                  anchorY - clampedH,
+                  finalW,
+                  clampedH,
+                ),
+              _ImageCorner.bottomLeft => Rect.fromLTWH(
+                  anchorX - finalW,
+                  anchorY,
+                  finalW,
+                  clampedH,
+                ),
+              _ImageCorner.bottomRight => Rect.fromLTWH(
+                  anchorX,
+                  anchorY,
+                  finalW,
+                  clampedH,
+                ),
+            };
+            setState(() => _resizePreviewRect = finalRect);
+          },
+          onPanEnd: (_) {
+            final finalRect = _resizePreviewRect;
+            setState(() {
+              _draggingId = null;
+              _moveDelta = Offset.zero;
+              _resizePreviewRect = null;
+            });
+            widget.onObjectDragChanged?.call(false);
+            if (finalRect != null) {
+              widget.onUpdateImage(
+                img.copyWith(
+                  x: finalRect.left,
+                  y: finalRect.top,
+                  width: finalRect.width,
+                  height: finalRect.height,
+                ),
+              );
+            }
+          },
+          onPanCancel: () {
+            setState(() {
+              _draggingId = null;
+              _moveDelta = Offset.zero;
+              _resizePreviewRect = null;
+            });
+            widget.onObjectDragChanged?.call(false);
+          },
+          child: Center(
+            child: Container(
+              width: 14,
+              height: 14,
+              decoration: BoxDecoration(
+                color: tokens.accent,
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.white, width: 2),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
+
+enum _ImageCorner { topLeft, topRight, bottomLeft, bottomRight }
 
 class PageTextBoxesLayer extends StatefulWidget {
   const PageTextBoxesLayer({
@@ -366,6 +494,7 @@ class PageTextBoxesLayer extends StatefulWidget {
     required this.onEditTextBox,
     required this.onDeleteTextBox,
     this.onPointerDownConsumed,
+    this.onObjectDragChanged,
   });
 
   final NotePage page;
@@ -376,6 +505,7 @@ class PageTextBoxesLayer extends StatefulWidget {
   final Future<void> Function(PageTextBox box) onEditTextBox;
   final ValueChanged<PageTextBox> onDeleteTextBox;
   final ValueChanged<int>? onPointerDownConsumed;
+  final ValueChanged<bool>? onObjectDragChanged;
 
   @override
   State<PageTextBoxesLayer> createState() => _PageTextBoxesLayerState();
@@ -449,7 +579,10 @@ class _PageTextBoxesLayerState extends State<PageTextBoxesLayer> {
       return Positioned(
         left: box.x,
         top: box.y,
-        child: IgnorePointer(child: textWidget),
+        child: KeyedSubtree(
+          key: ValueKey<String>('page-textbox-${box.id}'),
+          child: IgnorePointer(child: textWidget),
+        ),
       );
     }
 
@@ -468,35 +601,47 @@ class _PageTextBoxesLayerState extends State<PageTextBoxesLayer> {
             child: GestureDetector(
               key: ValueKey<String>('page-textbox-${box.id}'),
             behavior: HitTestBehavior.opaque,
+            dragStartBehavior: DragStartBehavior.down,
             onTap: () => widget.onSelectTextBox(box.id),
             onDoubleTap: () => widget.onEditTextBox(box),
-            onPanStart: (_) {
-              widget.onSelectTextBox(box.id);
-              setState(() {
-                _draggingId = box.id;
-                _moveDelta = Offset.zero;
-                _resizePreviewWidth = null;
-              });
-            },
-            onPanUpdate: (DragUpdateDetails d) {
-              setState(() => _moveDelta += d.delta);
-            },
-            onPanEnd: (_) {
-              final nextX = (box.x + _moveDelta.dx)
-                  .clamp(0.0, math.max(0.0, pageSize.width - 40.0))
-                  .toDouble();
-              final nextY = (box.y + _moveDelta.dy)
-                  .clamp(0.0, math.max(0.0, pageSize.height - 24.0))
-                  .toDouble();
-              setState(() {
-                _draggingId = null;
-                _moveDelta = Offset.zero;
-                _resizePreviewWidth = null;
-              });
-              if ((nextX - box.x).abs() > 0.5 || (nextY - box.y).abs() > 0.5) {
-                widget.onUpdateTextBox(box.copyWith(x: nextX, y: nextY));
-              }
-            },
+              onPanStart: (_) {
+                widget.onSelectTextBox(box.id);
+                setState(() {
+                  _draggingId = box.id;
+                  _moveDelta = Offset.zero;
+                  _resizePreviewWidth = null;
+                });
+                widget.onObjectDragChanged?.call(true);
+              },
+              onPanUpdate: (DragUpdateDetails d) {
+                setState(() => _moveDelta += d.delta);
+              },
+              onPanEnd: (_) {
+                final nextX = (box.x + _moveDelta.dx)
+                    .clamp(0.0, math.max(0.0, pageSize.width - 40.0))
+                    .toDouble();
+                final nextY = (box.y + _moveDelta.dy)
+                    .clamp(0.0, math.max(0.0, pageSize.height - 24.0))
+                    .toDouble();
+                setState(() {
+                  _draggingId = null;
+                  _moveDelta = Offset.zero;
+                  _resizePreviewWidth = null;
+                });
+                widget.onObjectDragChanged?.call(false);
+                if ((nextX - box.x).abs() > 0.5 ||
+                    (nextY - box.y).abs() > 0.5) {
+                  widget.onUpdateTextBox(box.copyWith(x: nextX, y: nextY));
+                }
+              },
+              onPanCancel: () {
+                setState(() {
+                  _draggingId = null;
+                  _moveDelta = Offset.zero;
+                  _resizePreviewWidth = null;
+                });
+                widget.onObjectDragChanged?.call(false);
+              },
             child: DecoratedBox(
               decoration: BoxDecoration(
                 border: isSelected
@@ -511,57 +656,69 @@ class _PageTextBoxesLayerState extends State<PageTextBoxesLayer> {
         ),
         if (isSelected)
           Positioned(
-            left: left + width - 16,
-            top: top + 4,
-            width: 32,
-            height: 32,
+            left: left + width - 22,
+            top: top - 4,
+            width: 44,
+            height: 44,
             child: Listener(
               behavior: HitTestBehavior.translucent,
               onPointerDown: (PointerDownEvent e) =>
                   widget.onPointerDownConsumed?.call(e.pointer),
               child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onPanStart: (_) {
-                setState(() {
-                  _draggingId = box.id;
-                  _moveDelta = Offset.zero;
-                  _resizePreviewWidth = box.width;
-                });
-              },
-              onPanUpdate: (DragUpdateDetails d) {
-                final cur = _resizePreviewWidth ?? box.width;
-                setState(() {
-                  _resizePreviewWidth = (cur + d.delta.dx).clamp(
-                    PageTextBox.minWidth,
-                    math.max(PageTextBox.minWidth, pageSize.width - box.x),
-                  );
-                });
-              },
-              onPanEnd: (_) {
-                final finalWidth = _resizePreviewWidth;
-                setState(() {
-                  _draggingId = null;
-                  _moveDelta = Offset.zero;
-                  _resizePreviewWidth = null;
-                });
-                if (finalWidth != null) {
-                  widget.onUpdateTextBox(box.copyWith(width: finalWidth));
-                }
-              },
-              child: Center(
-                child: Container(
-                  width: 12,
-                  height: 12,
-                  decoration: BoxDecoration(
-                    color: tokens.accent,
-                    shape: BoxShape.circle,
-                    border: Border.all(color: Colors.white, width: 1.5),
+                key: ValueKey<String>('textbox-resize-handle-${box.id}'),
+                behavior: HitTestBehavior.opaque,
+                dragStartBehavior: DragStartBehavior.down,
+                onPanStart: (_) {
+                  setState(() {
+                    _draggingId = box.id;
+                    _moveDelta = Offset.zero;
+                    _resizePreviewWidth = box.width;
+                  });
+                  widget.onObjectDragChanged?.call(true);
+                },
+                onPanUpdate: (DragUpdateDetails d) {
+                  final cur = _resizePreviewWidth ?? box.width;
+                  setState(() {
+                    _resizePreviewWidth = (cur + d.delta.dx).clamp(
+                      PageTextBox.minWidth,
+                      math.max(PageTextBox.minWidth, pageSize.width - box.x),
+                    );
+                  });
+                },
+                onPanEnd: (_) {
+                  final finalWidth = _resizePreviewWidth;
+                  setState(() {
+                    _draggingId = null;
+                    _moveDelta = Offset.zero;
+                    _resizePreviewWidth = null;
+                  });
+                  widget.onObjectDragChanged?.call(false);
+                  if (finalWidth != null) {
+                    widget.onUpdateTextBox(box.copyWith(width: finalWidth));
+                  }
+                },
+                onPanCancel: () {
+                  setState(() {
+                    _draggingId = null;
+                    _moveDelta = Offset.zero;
+                    _resizePreviewWidth = null;
+                  });
+                  widget.onObjectDragChanged?.call(false);
+                },
+                child: Center(
+                  child: Container(
+                    width: 14,
+                    height: 14,
+                    decoration: BoxDecoration(
+                      color: tokens.accent,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: Colors.white, width: 1.5),
+                    ),
                   ),
                 ),
               ),
             ),
           ),
-        ),
         if (isSelected)
           Positioned(
             left: left

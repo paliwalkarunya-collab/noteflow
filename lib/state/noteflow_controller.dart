@@ -856,6 +856,51 @@ class NoteflowController extends ChangeNotifier {
     _persistAndNotify();
   }
 
+  void setToolbarToolOrder(List<String> order) {
+    final normalized = ToolbarToolIds.normalizeOrder(order);
+    if (listEquals(normalized, _settings.toolbarToolOrder)) {
+      return;
+    }
+    _settings = _settings.copyWith(toolbarToolOrder: normalized);
+    _persistAndNotify();
+  }
+
+  void setHiddenToolbarTools(List<String> hidden) {
+    final normalized = ToolbarToolIds.normalizeHidden(
+      hidden,
+      order: _settings.toolbarToolOrder,
+    );
+    if (listEquals(normalized, _settings.hiddenToolbarTools)) {
+      return;
+    }
+    _settings = _settings.copyWith(hiddenToolbarTools: normalized);
+    _persistAndNotify();
+  }
+
+  void toggleToolbarToolVisibility(String toolId) {
+    final currentHidden = List<String>.from(_settings.hiddenToolbarTools);
+    if (currentHidden.contains(toolId)) {
+      currentHidden.remove(toolId);
+    } else {
+      final visibleCount = _settings.toolbarToolOrder
+          .where((String id) => !currentHidden.contains(id))
+          .length;
+      if (visibleCount <= 1) {
+        return;
+      }
+      currentHidden.add(toolId);
+    }
+    setHiddenToolbarTools(currentHidden);
+  }
+
+  void resetToolbarCustomization() {
+    _settings = _settings.copyWith(
+      toolbarToolOrder: ToolbarToolIds.defaultOrder,
+      hiddenToolbarTools: const <String>[],
+    );
+    _persistAndNotify();
+  }
+
   void updateDriveSyncSettings({
     bool? enabled,
     DriveSyncMode? mode,

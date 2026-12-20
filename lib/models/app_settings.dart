@@ -51,6 +51,80 @@ ToolbarDockEdge _parseToolbarDockEdge(String? raw) {
   }
 }
 
+class ToolbarToolIds {
+  const ToolbarToolIds._();
+
+  static const String hand = 'hand';
+  static const String pen = 'pen';
+  static const String highlighter = 'highlighter';
+  static const String eraser = 'eraser';
+  static const String lasso = 'lasso';
+  static const String tape = 'tape';
+  static const String text = 'text';
+  static const String elements = 'elements';
+  static const String image = 'image';
+  static const String scan = 'scan';
+  static const String pageAudio = 'pageAudio';
+
+  static const List<String> defaultOrder = <String>[
+    hand,
+    pen,
+    highlighter,
+    eraser,
+    lasso,
+    tape,
+    text,
+    elements,
+    image,
+    scan,
+    pageAudio,
+  ];
+
+  static final Set<String> _known = defaultOrder.toSet();
+
+  static List<String> normalizeOrder(Iterable<String>? raw) {
+    if (raw == null) {
+      return defaultOrder;
+    }
+    final seen = <String>{};
+    final result = <String>[];
+    for (final id in raw) {
+      if (_known.contains(id) && seen.add(id)) {
+        result.add(id);
+      }
+    }
+    for (final id in defaultOrder) {
+      if (seen.add(id)) {
+        result.add(id);
+      }
+    }
+    return List<String>.unmodifiable(result);
+  }
+
+  static List<String> normalizeHidden(
+    Iterable<String>? raw, {
+    required List<String> order,
+  }) {
+    if (raw == null) {
+      return const <String>[];
+    }
+    final seen = <String>{};
+    final result = <String>[];
+    for (final id in raw) {
+      if (_known.contains(id) && seen.add(id)) {
+        result.add(id);
+      }
+    }
+    if (result.length >= order.length && order.isNotEmpty) {
+      result.remove(pen);
+      if (result.length >= order.length) {
+        result.removeLast();
+      }
+    }
+    return List<String>.unmodifiable(result);
+  }
+}
+
 @immutable
 class AppSettings {
   AppSettings({
@@ -66,6 +140,8 @@ class AppSettings {
     List<int> customPaletteColors = defaultPaletteColors,
     List<BrushPreset> brushPresets = BrushPreset.defaultPresets,
     List<String> openNotebookIds = const <String>[],
+    List<String>? toolbarToolOrder,
+    List<String> hiddenToolbarTools = const <String>[],
     this.driveSyncEnabled = false,
     this.driveSyncMode = DriveSyncMode.appsScriptBridge,
     this.driveOAuthToken,
@@ -79,7 +155,12 @@ class AppSettings {
               : customPaletteColors,
         ),
         brushPresets = List<BrushPreset>.unmodifiable(brushPresets),
-        openNotebookIds = List<String>.unmodifiable(openNotebookIds);
+        openNotebookIds = List<String>.unmodifiable(openNotebookIds),
+        toolbarToolOrder = ToolbarToolIds.normalizeOrder(toolbarToolOrder),
+        hiddenToolbarTools = ToolbarToolIds.normalizeHidden(
+          hiddenToolbarTools,
+          order: ToolbarToolIds.normalizeOrder(toolbarToolOrder),
+        );
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
     final rawColors = json['customPaletteColors'] as List<dynamic>?;
@@ -98,6 +179,12 @@ class AppSettings {
     final parsedOpenTabs = rawOpenTabs == null
         ? const <String>[]
         : rawOpenTabs.whereType<String>().toList();
+    final rawToolOrder = json['toolbarToolOrder'] as List<dynamic>?;
+    final parsedToolOrder = rawToolOrder?.whereType<String>().toList();
+    final rawHiddenTools = json['hiddenToolbarTools'] as List<dynamic>?;
+    final parsedHiddenTools = rawHiddenTools == null
+        ? const <String>[]
+        : rawHiddenTools.whereType<String>().toList();
     final rawLastSync = json['driveLastSyncAt'] as String?;
     return AppSettings(
       themeMode: parseAppThemeMode(json['themeMode'] as String?),
@@ -118,6 +205,8 @@ class AppSettings {
       customPaletteColors: parsedColors,
       brushPresets: parsedPresets,
       openNotebookIds: parsedOpenTabs,
+      toolbarToolOrder: parsedToolOrder,
+      hiddenToolbarTools: parsedHiddenTools,
       driveSyncEnabled: json['driveSyncEnabled'] as bool? ?? false,
       driveSyncMode: parseDriveSyncMode(json['driveSyncMode'] as String?),
       driveOAuthToken: json['driveOAuthToken'] as String?,
@@ -150,6 +239,8 @@ class AppSettings {
   final List<int> customPaletteColors;
   final List<BrushPreset> brushPresets;
   final List<String> openNotebookIds;
+  final List<String> toolbarToolOrder;
+  final List<String> hiddenToolbarTools;
   final bool driveSyncEnabled;
   final DriveSyncMode driveSyncMode;
   final String? driveOAuthToken;
@@ -172,6 +263,8 @@ class AppSettings {
     List<int>? customPaletteColors,
     List<BrushPreset>? brushPresets,
     List<String>? openNotebookIds,
+    List<String>? toolbarToolOrder,
+    List<String>? hiddenToolbarTools,
     bool? driveSyncEnabled,
     DriveSyncMode? driveSyncMode,
     String? driveOAuthToken,
@@ -202,6 +295,8 @@ class AppSettings {
       customPaletteColors: customPaletteColors ?? this.customPaletteColors,
       brushPresets: brushPresets ?? this.brushPresets,
       openNotebookIds: openNotebookIds ?? this.openNotebookIds,
+      toolbarToolOrder: toolbarToolOrder ?? this.toolbarToolOrder,
+      hiddenToolbarTools: hiddenToolbarTools ?? this.hiddenToolbarTools,
       driveSyncEnabled: driveSyncEnabled ?? this.driveSyncEnabled,
       driveSyncMode: driveSyncMode ?? this.driveSyncMode,
       driveOAuthToken: clearDriveOAuthToken
@@ -234,6 +329,10 @@ class AppSettings {
       'brushPresets':
           brushPresets.map((BrushPreset p) => p.toJson()).toList(),
       if (openNotebookIds.isNotEmpty) 'openNotebookIds': openNotebookIds,
+      if (!listEquals(toolbarToolOrder, ToolbarToolIds.defaultOrder))
+        'toolbarToolOrder': toolbarToolOrder,
+      if (hiddenToolbarTools.isNotEmpty)
+        'hiddenToolbarTools': hiddenToolbarTools,
       if (driveSyncEnabled) 'driveSyncEnabled': driveSyncEnabled,
       if (driveSyncMode != DriveSyncMode.appsScriptBridge)
         'driveSyncMode': driveSyncMode.name,
@@ -265,6 +364,8 @@ class AppSettings {
         listEquals(other.customPaletteColors, customPaletteColors) &&
         listEquals(other.brushPresets, brushPresets) &&
         listEquals(other.openNotebookIds, openNotebookIds) &&
+        listEquals(other.toolbarToolOrder, toolbarToolOrder) &&
+        listEquals(other.hiddenToolbarTools, hiddenToolbarTools) &&
         other.driveSyncEnabled == driveSyncEnabled &&
         other.driveSyncMode == driveSyncMode &&
         other.driveOAuthToken == driveOAuthToken &&
@@ -288,12 +389,16 @@ class AppSettings {
         Object.hashAll(customPaletteColors),
         Object.hashAll(brushPresets),
         Object.hashAll(openNotebookIds),
-        driveSyncEnabled,
-        driveSyncMode,
-        driveOAuthToken,
-        driveFolderId,
-        driveAppsScriptUrl,
-        driveAppsScriptSecret,
-        driveLastSyncAt,
+        Object.hashAll(toolbarToolOrder),
+        Object.hashAll(hiddenToolbarTools),
+        Object.hash(
+          driveSyncEnabled,
+          driveSyncMode,
+          driveOAuthToken,
+          driveFolderId,
+          driveAppsScriptUrl,
+          driveAppsScriptSecret,
+          driveLastSyncAt,
+        ),
       );
 }

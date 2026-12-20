@@ -443,7 +443,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Study Tape'), findsNothing);
 
-      // 3. Bookmark page via PageControlsBar and open OutlineDrawer at 320x800.
+      // 3. Expand collapsed PageControlsBar, bookmark page, and open OutlineDrawer at 320x800.
+      await tester.tap(
+        find.byKey(const ValueKey<String>('page-controls-collapsed-pill')),
+      );
+      await tester.pumpAndSettle();
       await tester.ensureVisible(find.byTooltip('Bookmark page'));
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Bookmark page'));

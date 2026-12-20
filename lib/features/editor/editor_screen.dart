@@ -15,8 +15,11 @@ import '../../storage/notebook_backup.dart';
 import '../search/global_search_dialog.dart';
 import '../search/page_search_indexer.dart';
 import 'audio/audio_bar.dart';
+import 'audio/audio_services.dart';
+import 'audio/page_audio_popover.dart';
 import 'dockable_toolbar.dart';
 import 'editor_controller.dart';
+import 'elements/direct_sticker_overlay.dart';
 import 'elements/save_element_dialog.dart';
 import 'export/pdf_export_service.dart';
 import 'hardware/apple_pencil_service.dart';
@@ -99,6 +102,8 @@ class _PageLayoutMetric {
     required this.top,
     required this.height,
     required this.stageWidth,
+    required this.surfaceSize,
+    required this.displaySize,
     required this.page,
   });
 
@@ -106,6 +111,8 @@ class _PageLayoutMetric {
   final double top;
   final double height;
   final double stageWidth;
+  final Size surfaceSize;
+  final Size displaySize;
   final NotePage page;
 }
 
@@ -118,6 +125,8 @@ class EditorScreen extends StatefulWidget {
     this.imageOcrService,
     this.documentScannerService,
     this.searchIndexer,
+    this.audioRecorderService,
+    this.audioPlayerService,
   });
 
   final NoteflowController controller;
@@ -126,6 +135,8 @@ class EditorScreen extends StatefulWidget {
   final ImageOcrService? imageOcrService;
   final DocumentScannerService? documentScannerService;
   final PageSearchIndexer? searchIndexer;
+  final AudioRecorderService? audioRecorderService;
+  final AudioPlayerService? audioPlayerService;
 
   @override
   State<EditorScreen> createState() => _EditorScreenState();
@@ -135,8 +146,7 @@ class _EditorScreenState extends State<EditorScreen>
     with SingleTickerProviderStateMixin {
   static const Size _infiniteCanvasSize = Size(4000, 4000);
   static const double _pageGap = 10.0;
-  static const double _footerHeight = 64.0;
-  static const double _bottomControlsClearance = 76.0;
+  static const double _footerHeight = 52.0;
 
   late String _activeNotebookId;
   late EditorController _editorController;
@@ -174,10 +184,14 @@ class _EditorScreenState extends State<EditorScreen>
   bool _isImportingPdf = false;
   bool _isScanningDocument = false;
   bool _isPageGridOpen = false;
+  bool _objectDragActive = false;
   final Set<int> _suppressedMediaPointers = <int>{};
-  int? _pendingTextTapPointer;
-  int? _pendingTextTapPageIndex;
-  Offset? _pendingTextTapPosition;
+  int? _pendingTapPointer;
+  int? _pendingTapPageIndex;
+  Offset? _pendingTapPosition;
+  double _pendingTapMaxTravel = 0.0;
+  bool _pendingTapIsTextCreate = false;
+  bool _pendingTapStartedInk = false;
   Color _accentColor = const Color(0xFF2F5D8C);
   Color _neutralColor = const Color(0xFF48484A);
   Color _handleFillColor = const Color(0xFFFFFFFF);
@@ -644,7 +658,7 @@ class _EditorScreenState extends State<EditorScreen>
       return Offset(logicalSize.width * 0.5, logicalSize.height * 0.5);
     }
 
-    final displaySize = page.displayLogicalSize;
+    final displaySize = metric.displaySize;
     final dx = (childCenter.dx * (displaySize.width / metric.stageWidth))
         .clamp(24.0, math.max(24.0, displaySize.width - 24.0))
         .toDouble();
@@ -653,16 +667,29 @@ class _EditorScreenState extends State<EditorScreen>
         .clamp(24.0, math.max(24.0, displaySize.height - 24.0))
         .toDouble();
 
+    final base = metric.surfaceSize;
     switch (page.rotationQuarterTurns) {
       case 1:
-        return Offset(dy, logicalSize.height - dx);
+        return Offset(dy, base.height - dx);
       case 2:
-        return Offset(logicalSize.width - dx, logicalSize.height - dy);
+        return Offset(base.width - dx, base.height - dy);
       case 3:
-        return Offset(logicalSize.width - dy, dx);
+        return Offset(base.width - dy, dx);
       default:
         return Offset(dx, dy);
     }
+  }
+
+  Future<void> _openPageAudioPopover(NotePage page, int pageIndex) {
+    return showPageAudioPopover(
+      context,
+      editorController: _editorController,
+      audioStorage: widget.controller.audioStorage,
+      pageId: page.id,
+      pageNumber: pageIndex + 1,
+      recorderService: widget.audioRecorderService,
+      playerService: widget.audioPlayerService,
+    );
   }
 
   Future<void> _handleCropExistingImage(
@@ -1187,19 +1214,23 @@ class _EditorScreenState extends State<EditorScreen>
     });
   }
 
+  void _setObjectDragActive(bool active) {
+    if (_objectDragActive == active) {
+      return;
+    }
+    _objectDragActive = active;
+    _syncViewportLock();
+  }
+
   void _syncViewportLock() {
     final pencilOnly = widget.controller.settings.applePencilOnly;
     if (!pencilOnly) {
       _activeTouchPointers.clear();
       _blockedTouchPointers.clear();
       _stylusActive = false;
-      _transformationController.isLocked = false;
-      if (_viewportLockedNotifier.value) {
-        _viewportLockedNotifier.value = false;
-      }
-      return;
     }
-    final locked = _stylusActive || _blockedTouchPointers.isNotEmpty;
+    final locked = _objectDragActive ||
+        (pencilOnly && (_stylusActive || _blockedTouchPointers.isNotEmpty));
     _transformationController.isLocked = locked;
     if (_viewportLockedNotifier.value != locked) {
       _viewportLockedNotifier.value = locked;
@@ -1263,27 +1294,85 @@ class _EditorScreenState extends State<EditorScreen>
     }
   }
 
+  void _clearPendingTap() {
+    _pendingTapPointer = null;
+    _pendingTapPageIndex = null;
+    _pendingTapPosition = null;
+    _pendingTapMaxTravel = 0.0;
+    _pendingTapIsTextCreate = false;
+    _pendingTapStartedInk = false;
+  }
+
+  PageImage? _hitTestImage(NotePage page, Offset pos, {double slop = 8.0}) {
+    for (var i = page.images.length - 1; i >= 0; i--) {
+      if (page.images[i].contains(pos, slop: slop)) {
+        return page.images[i];
+      }
+    }
+    return null;
+  }
+
+  PageTextBox? _hitTestTextBox(NotePage page, Offset pos, {double slop = 8.0}) {
+    for (var i = page.textBoxes.length - 1; i >= 0; i--) {
+      if (page.textBoxes[i].contains(pos, slop: slop)) {
+        return page.textBoxes[i];
+      }
+    }
+    return null;
+  }
+
+  bool _handleStationaryObjectTap(
+    int pageIndex,
+    Offset localPosition, {
+    required bool allowStickerSelect,
+  }) {
+    final pageList = _editorController.pages;
+    if (pageIndex < 0 || pageIndex >= pageList.length) {
+      return false;
+    }
+    final page = pageList[pageIndex];
+
+    final hitImg = _hitTestImage(page, localPosition, slop: 8.0);
+    if (hitImg != null) {
+      _editorController.selectPage(pageIndex);
+      _editorController.selectImage(hitImg.id);
+      return true;
+    }
+
+    final hitBox = _hitTestTextBox(page, localPosition, slop: 8.0);
+    if (hitBox != null) {
+      _editorController.selectPage(pageIndex);
+      _editorController.selectTextBox(hitBox.id);
+      return true;
+    }
+
+    if (allowStickerSelect) {
+      final hitGroupId = _editorController.hitTestElementGroupAt(
+        pageIndex,
+        localPosition,
+      );
+      if (hitGroupId != null) {
+        _editorController.selectElementGroup(hitGroupId, pageIndex: pageIndex);
+        return true;
+      }
+    }
+
+    if (_editorController.selectedImageId != null ||
+        _editorController.selectedTextBoxId != null ||
+        _editorController.selectedElementGroupId != null) {
+      _editorController.clearMediaSelections();
+    }
+    return false;
+  }
+
   void _onPagePointerDown(int pageIndex, PointerDownEvent event) {
     final pencilOnly = widget.controller.settings.applePencilOnly;
     final stylus = _isStylus(event.kind);
-    if (pencilOnly && !stylus) {
-      return;
-    }
-
-    _viewportDownPointers.add(event.pointer);
-    _downPointers.add(event.pointer);
-    if (_viewportDownPointers.length > 1 || _downPointers.length > 1) {
-      _activePointerId = null;
-      _activePointerIsStylus = false;
-      _setStylusViewportLocked(false);
-      _editorController.cancelStroke();
+    if (_suppressedMediaPointers.contains(event.pointer)) {
       return;
     }
     if (event.kind == PointerDeviceKind.mouse &&
         (event.buttons & kPrimaryMouseButton) == 0) {
-      return;
-    }
-    if (_suppressedMediaPointers.contains(event.pointer)) {
       return;
     }
 
@@ -1294,40 +1383,81 @@ class _EditorScreenState extends State<EditorScreen>
     if (targetPage != null) {
       final selImgId = _editorController.selectedImageId;
       final selBoxId = _editorController.selectedTextBoxId;
-      final touchesSelectedMedia =
+      final selGroupBounds =
+          _editorController.selectedElementPageId == targetPage.id
+              ? _editorController.selectedElementGroupBounds
+              : null;
+      final touchesSelectedObject =
           (selImgId != null &&
               targetPage.images.any(
                 (PageImage img) =>
                     img.id == selImgId &&
-                    img.contains(event.localPosition, slop: 20),
+                    img.contains(event.localPosition, slop: 24),
               )) ||
           (selBoxId != null &&
               targetPage.textBoxes.any(
                 (PageTextBox box) =>
                     box.id == selBoxId &&
-                    box.contains(event.localPosition, slop: 20),
-              ));
-      if (touchesSelectedMedia) {
+                    box.contains(event.localPosition, slop: 24),
+              )) ||
+          (selGroupBounds != null &&
+              selGroupBounds.inflate(24).contains(event.localPosition));
+      if (touchesSelectedObject) {
         return;
       }
-      if (_editorController.isTextMode) {
-        final hitsMedia = targetPage.images.any(
-              (PageImage img) => img.contains(event.localPosition, slop: 8),
-            ) ||
-            targetPage.textBoxes.any(
-              (PageTextBox box) => box.contains(event.localPosition, slop: 8),
-            );
+
+      // Text mode allows BOTH hand and Pencil taps to insert/focus TextBoxes,
+      // even when Apple Pencil Only palm rejection is enabled.
+      if (_editorController.isTextMode && !_editorController.isPanMode) {
+        final hitsMedia = _hitTestImage(targetPage, event.localPosition) != null ||
+            _hitTestTextBox(targetPage, event.localPosition) != null;
         if (!hitsMedia && _viewportDownPointers.length <= 1) {
-          _pendingTextTapPointer = event.pointer;
-          _pendingTextTapPageIndex = pageIndex;
-          _pendingTextTapPosition = event.localPosition;
+          _pendingTapPointer = event.pointer;
+          _pendingTapPageIndex = pageIndex;
+          _pendingTapPosition = event.localPosition;
+          _pendingTapMaxTravel = 0.0;
+          _pendingTapIsTextCreate = true;
+          _pendingTapStartedInk = false;
         }
         return;
       }
-      if (selImgId != null || selBoxId != null) {
-        _editorController.clearMediaSelections();
-      }
     }
+
+    // Palm rejection only blocks stray finger ink drawing — still allow
+    // stationary finger taps to select images, text boxes, or stickers.
+    if (pencilOnly && !stylus) {
+      _pendingTapPointer = event.pointer;
+      _pendingTapPageIndex = pageIndex;
+      _pendingTapPosition = event.localPosition;
+      _pendingTapMaxTravel = 0.0;
+      _pendingTapIsTextCreate = false;
+      _pendingTapStartedInk = false;
+      return;
+    }
+
+    _viewportDownPointers.add(event.pointer);
+    _downPointers.add(event.pointer);
+    if (_viewportDownPointers.length > 1 || _downPointers.length > 1) {
+      _activePointerId = null;
+      _activePointerIsStylus = false;
+      _clearPendingTap();
+      _setStylusViewportLocked(false);
+      _editorController.cancelStroke();
+      return;
+    }
+
+    if (_editorController.selectedImageId != null ||
+        _editorController.selectedTextBoxId != null ||
+        _editorController.selectedElementGroupId != null) {
+      _editorController.clearMediaSelections();
+    }
+
+    _pendingTapPointer = event.pointer;
+    _pendingTapPageIndex = pageIndex;
+    _pendingTapPosition = event.localPosition;
+    _pendingTapMaxTravel = 0.0;
+    _pendingTapIsTextCreate = false;
+    _pendingTapStartedInk = true;
 
     _editorController.selectPageForStroke(pageIndex);
     _activePointerId = event.pointer;
@@ -1341,12 +1471,14 @@ class _EditorScreenState extends State<EditorScreen>
   }
 
   void _onPointerMove(PointerMoveEvent event) {
-    if (_pendingTextTapPointer == event.pointer &&
-        _pendingTextTapPosition != null &&
-        (event.localPosition - _pendingTextTapPosition!).distance > 10.0) {
-      _pendingTextTapPointer = null;
-      _pendingTextTapPageIndex = null;
-      _pendingTextTapPosition = null;
+    if (_pendingTapPointer == event.pointer && _pendingTapPosition != null) {
+      final travel = (event.localPosition - _pendingTapPosition!).distance;
+      if (travel > _pendingTapMaxTravel) {
+        _pendingTapMaxTravel = travel;
+      }
+      if (_pendingTapIsTextCreate && travel > 10.0) {
+        _clearPendingTap();
+      }
     }
     if (_activePointerId != event.pointer ||
         _viewportDownPointers.length != 1 ||
@@ -1364,21 +1496,71 @@ class _EditorScreenState extends State<EditorScreen>
     _downPointers.remove(event.pointer);
     _viewportDownPointers.remove(event.pointer);
     if (_suppressedMediaPointers.remove(event.pointer)) {
-      return;
-    }
-    if (_pendingTextTapPointer == event.pointer) {
-      final pageIdx = _pendingTextTapPageIndex;
-      final tapPos = _pendingTextTapPosition;
-      _pendingTextTapPointer = null;
-      _pendingTextTapPageIndex = null;
-      _pendingTextTapPosition = null;
-      if (pageIdx != null &&
-          tapPos != null &&
-          (event.localPosition - tapPos).distance <= 10.0) {
-        unawaited(_handleCreateTextBoxAt(pageIdx, tapPos));
+      if (_pendingTapPointer == event.pointer) {
+        _clearPendingTap();
       }
       return;
     }
+
+    if (_pendingTapPointer == event.pointer) {
+      final pageIdx = _pendingTapPageIndex;
+      final tapPos = _pendingTapPosition;
+      final maxTravel = _pendingTapMaxTravel;
+      final isTextCreate = _pendingTapIsTextCreate;
+      final startedInk = _pendingTapStartedInk;
+      _clearPendingTap();
+
+      if (isTextCreate &&
+          pageIdx != null &&
+          tapPos != null &&
+          (event.localPosition - tapPos).distance <= 10.0) {
+        unawaited(_handleCreateTextBoxAt(pageIdx, tapPos));
+        return;
+      }
+
+      if (!startedInk && pageIdx != null && tapPos != null && maxTravel < 6.0) {
+        _handleStationaryObjectTap(
+          pageIdx,
+          tapPos,
+          allowStickerSelect: true,
+        );
+        return;
+      }
+
+      if (startedInk &&
+          pageIdx != null &&
+          tapPos != null &&
+          maxTravel < 6.0 &&
+          !_editorController.isPanMode &&
+          !_editorController.isLassoMode &&
+          !_editorController.isTapeMode) {
+        final pencilOnly = widget.controller.settings.applePencilOnly;
+        final allowSticker = !pencilOnly || !_activePointerIsStylus;
+        final pageList = _editorController.pages;
+        final targetPage = (pageIdx >= 0 && pageIdx < pageList.length)
+            ? pageList[pageIdx]
+            : null;
+        final hasTarget = targetPage != null &&
+            (_hitTestImage(targetPage, tapPos) != null ||
+                _hitTestTextBox(targetPage, tapPos) != null ||
+                (allowSticker &&
+                    _editorController.hitTestElementGroupAt(pageIdx, tapPos) !=
+                        null));
+        if (hasTarget) {
+          _activePointerId = null;
+          _activePointerIsStylus = false;
+          _setStylusViewportLocked(false);
+          _editorController.cancelStroke();
+          _handleStationaryObjectTap(
+            pageIdx,
+            tapPos,
+            allowStickerSelect: allowSticker,
+          );
+          return;
+        }
+      }
+    }
+
     if (_activePointerId == event.pointer) {
       _activePointerId = null;
       _activePointerIsStylus = false;
@@ -1391,10 +1573,8 @@ class _EditorScreenState extends State<EditorScreen>
     _downPointers.remove(event.pointer);
     _viewportDownPointers.remove(event.pointer);
     _suppressedMediaPointers.remove(event.pointer);
-    if (_pendingTextTapPointer == event.pointer) {
-      _pendingTextTapPointer = null;
-      _pendingTextTapPageIndex = null;
-      _pendingTextTapPosition = null;
+    if (_pendingTapPointer == event.pointer) {
+      _clearPendingTap();
     }
     if (_activePointerId == event.pointer) {
       _activePointerId = null;
@@ -1502,6 +1682,26 @@ class _EditorScreenState extends State<EditorScreen>
         previewFromBounds: previewToBounds == null ? null : selection.bounds,
         previewToBounds: previewToBounds,
       );
+    }
+
+    // 3b. Live direct-touch sticker transformed preview strokes during move/resize.
+    if (_editorController.selectedElementPageId == page.id &&
+        _editorController.isTransformingSticker) {
+      final fromBounds = _editorController.selectedElementGroupBounds;
+      final toBounds = _editorController.stickerPreviewToBounds;
+      final previewDelta = _editorController.stickerPreviewDelta;
+      if (fromBounds != null) {
+        for (final stroke
+            in _editorController.getSelectedElementGroupStrokes()) {
+          final preview = transformStroke(
+            stroke,
+            delta: toBounds == null ? previewDelta : Offset.zero,
+            fromBounds: toBounds == null ? null : fromBounds,
+            toBounds: toBounds,
+          );
+          drawStroke(canvas, preview, isDarkPaper: isDarkPaper);
+        }
+      }
     }
 
     // 4. Live active pen/highlighter/snapped shape stroke.
@@ -1613,6 +1813,14 @@ class _EditorScreenState extends State<EditorScreen>
             onOpenPageGrid: () => setState(() => _isPageGridOpen = true),
             onInsertImage: () => unawaited(_handleInsertImage()),
             onCameraScan: () => unawaited(_handleCameraScan()),
+            onRecordOnPage: () {
+              final cur = _editorController.currentPage;
+              if (cur != null) {
+                unawaited(
+                  _openPageAudioPopover(cur, _editorController.currentPageIndex),
+                );
+              }
+            },
             resolveStampCenter: _resolveStampCenterForPage,
             toggleColorPaletteListenable: _toggleColorPaletteSignal,
           ),
@@ -1651,54 +1859,27 @@ class _EditorScreenState extends State<EditorScreen>
                       noteflowController: widget.controller,
                       pageMetrics: _pageMetrics,
                     ),
-                  // Subtle corner page counter badge (tappable to open Page Grid).
                   Positioned(
-                    top: dockEdge == ToolbarDockEdge.floating ? 68.0 : 10.0,
+                    left: 12,
                     right: 12,
-                    child: GestureDetector(
-                      onTap: () => setState(() => _isPageGridOpen = true),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
+                    bottom: math.max(12.0, MediaQuery.paddingOf(context).bottom + 6.0),
+                    child: Align(
+                      alignment: Alignment.bottomRight,
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: math.max(120.0, stageSize.width - 24.0),
                         ),
-                        decoration: BoxDecoration(
-                          color: tokens.floatingToolbarSurface
-                              .withValues(alpha: 0.92),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: tokens.hairlineDivider,
-                            width: tokens.hairlineWidth,
+                        child: PageControlsBar(
+                          editorController: _editorController,
+                          onInsertPdf: _handleInsertPdfPages,
+                          showSmartPdfDarkToggle: page.isPdfPage &&
+                              tokens.mode == AppThemeMode.oledDark,
+                          smartPdfDarkMode:
+                              widget.controller.settings.smartPdfDarkMode,
+                          onToggleSmartPdfDarkMode: () => widget.controller
+                              .setSmartPdfDarkMode(
+                            !widget.controller.settings.smartPdfDarkMode,
                           ),
-                        ),
-                        child: Text(
-                          '${_editorController.currentPageIndex + 1} / ${pages.length}',
-                          style: Theme.of(context)
-                              .textTheme
-                              .labelSmall
-                              ?.copyWith(
-                                color: tokens.secondaryText,
-                                fontWeight: FontWeight.w600,
-                              ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  Positioned(
-                    left: 16,
-                    right: 16,
-                    bottom: 12,
-                    child: Center(
-                      child: PageControlsBar(
-                        editorController: _editorController,
-                        onInsertPdf: _handleInsertPdfPages,
-                        showSmartPdfDarkToggle: page.isPdfPage &&
-                            tokens.mode == AppThemeMode.oledDark,
-                        smartPdfDarkMode:
-                            widget.controller.settings.smartPdfDarkMode,
-                        onToggleSmartPdfDarkMode: () => widget.controller
-                            .setSmartPdfDarkMode(
-                          !widget.controller.settings.smartPdfDarkMode,
                         ),
                       ),
                     ),
@@ -1712,6 +1893,8 @@ class _EditorScreenState extends State<EditorScreen>
                         child: AudioBar(
                           editorController: _editorController,
                           audioStorage: widget.controller.audioStorage,
+                          recorderService: widget.audioRecorderService,
+                          playerService: widget.audioPlayerService,
                           onClose: () => _editorController.setAudioBarOpen(false),
                         ),
                       ),
@@ -1726,6 +1909,17 @@ class _EditorScreenState extends State<EditorScreen>
                       onOpenPageGrid: () => setState(() => _isPageGridOpen = true),
                       onInsertImage: () => unawaited(_handleInsertImage()),
                       onCameraScan: () => unawaited(_handleCameraScan()),
+                      onRecordOnPage: () {
+                        final cur = _editorController.currentPage;
+                        if (cur != null) {
+                          unawaited(
+                            _openPageAudioPopover(
+                              cur,
+                              _editorController.currentPageIndex,
+                            ),
+                          );
+                        }
+                      },
                       resolveStampCenter: _resolveStampCenterForPage,
                       toggleColorPaletteListenable: _toggleColorPaletteSignal,
                     ),
@@ -1808,6 +2002,7 @@ class _EditorScreenState extends State<EditorScreen>
         return Scaffold(
           backgroundColor: tokens.canvasBackground,
           body: SafeArea(
+            bottom: false,
             child: Stack(
               children: <Widget>[
                 Column(
@@ -1903,12 +2098,23 @@ class _EditorScreenState extends State<EditorScreen>
                   ? page.layers.sublist(activeLayerIndex + 1)
                   : const <NoteLayer>[];
 
-              final hiddenIds =
-                  _editorController.currentPage?.id == page.id &&
-                          _editorController.isTransformingSelection &&
-                          _editorController.lassoSelection != null
-                      ? _editorController.lassoSelection!.strokeIds
-                      : const <String>{};
+              final hiddenIds = <String>{
+                if (_editorController.currentPage?.id == page.id &&
+                    _editorController.isTransformingSelection &&
+                    _editorController.lassoSelection != null)
+                  ..._editorController.lassoSelection!.strokeIds,
+                if (_editorController.selectedElementPageId == page.id &&
+                    _editorController.isTransformingSticker)
+                  for (final s
+                      in _editorController.getSelectedElementGroupStrokes())
+                    s.id,
+              };
+              final pageAudioNotes = widget.controller
+                      .findNotebook(_activeNotebookId)
+                      ?.audioNotes
+                      .where((AudioNote n) => n.pageId == page.id)
+                      .toList(growable: false) ??
+                  const <AudioNote>[];
               return Stack(
                 children: <Widget>[
                   RepaintBoundary(
@@ -2004,6 +2210,7 @@ class _EditorScreenState extends State<EditorScreen>
                     ),
                     onPointerDownConsumed: (int pointer) =>
                         _suppressedMediaPointers.add(pointer),
+                    onObjectDragChanged: _setObjectDragActive,
                   ),
                   PageTextBoxesLayer(
                     page: page,
@@ -2028,7 +2235,89 @@ class _EditorScreenState extends State<EditorScreen>
                     ),
                     onPointerDownConsumed: (int pointer) =>
                         _suppressedMediaPointers.add(pointer),
+                    onObjectDragChanged: _setObjectDragActive,
                   ),
+                  DirectStickerOverlay(
+                    page: page,
+                    editorController: _editorController,
+                    onPointerDownConsumed: (int pointer) =>
+                        _suppressedMediaPointers.add(pointer),
+                    onObjectDragChanged: _setObjectDragActive,
+                  ),
+                  if (pageAudioNotes.isNotEmpty)
+                    Positioned(
+                      top: 10,
+                      right: 10,
+                      child: Listener(
+                        behavior: HitTestBehavior.translucent,
+                        onPointerDown: (PointerDownEvent e) =>
+                            _suppressedMediaPointers.add(e.pointer),
+                        child: Tooltip(
+                          message:
+                              'Page audio (${pageAudioNotes.length})',
+                          child: Material(
+                            color: Colors.transparent,
+                            child: InkWell(
+                              key: ValueKey<String>(
+                                'page-audio-badge-${page.id}',
+                              ),
+                              borderRadius: BorderRadius.circular(22),
+                              onTap: () => unawaited(
+                                _openPageAudioPopover(page, pageIndex),
+                              ),
+                              child: Container(
+                                constraints: const BoxConstraints(
+                                  minWidth: 44,
+                                  minHeight: 44,
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: tokens.floatingToolbarSurface
+                                      .withValues(alpha: 0.92),
+                                  borderRadius: BorderRadius.circular(22),
+                                  border: Border.all(
+                                    color: tokens.accent.withValues(alpha: 0.6),
+                                    width: tokens.hairlineWidth,
+                                  ),
+                                  boxShadow: <BoxShadow>[
+                                    BoxShadow(
+                                      color: tokens.shadowColor,
+                                      blurRadius: 8,
+                                      offset: const Offset(0, 2),
+                                    ),
+                                  ],
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: <Widget>[
+                                    Icon(
+                                      Icons.graphic_eq_rounded,
+                                      size: 18,
+                                      color: tokens.accent,
+                                    ),
+                                    if (pageAudioNotes.length > 1) ...<Widget>[
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        '${pageAudioNotes.length}',
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .labelSmall
+                                            ?.copyWith(
+                                              color: tokens.accent,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                 ],
               );
             },
@@ -2048,6 +2337,7 @@ class _EditorScreenState extends State<EditorScreen>
         pages.length == 1 && currentPage.canvasMode == CanvasMode.infiniteCanvas;
     final pencilOnly = widget.controller.settings.applePencilOnly;
     if (!pencilOnly &&
+        !_objectDragActive &&
         (_transformationController.isLocked ||
             _stylusActive ||
             _activeTouchPointers.isNotEmpty ||
@@ -2088,6 +2378,8 @@ class _EditorScreenState extends State<EditorScreen>
               top: 0,
               height: _infiniteCanvasSize.height,
               stageWidth: _infiniteCanvasSize.width,
+              surfaceSize: _infiniteCanvasSize,
+              displaySize: _infiniteCanvasSize,
               page: currentPage,
             ),
           ];
@@ -2112,19 +2404,44 @@ class _EditorScreenState extends State<EditorScreen>
           );
         } else {
           final stageWidth = viewportSize.width;
+          final stageHeight = viewportSize.height;
           final metrics = <_PageLayoutMetric>[];
           var cursorY = 0.0;
           for (var i = 0; i < pages.length; i++) {
             final p = pages[i];
             final displaySize = p.displayLogicalSize;
-            final aspect = displaySize.height / math.max(1.0, displaySize.width);
-            final renderedHeight = stageWidth * aspect;
+            final scale = stageWidth / math.max(1.0, displaySize.width);
+            final effectiveDisplayHeight = p.isPdfPage
+                ? displaySize.height
+                : math.max(
+                    displaySize.height,
+                    stageHeight / math.max(0.01, scale),
+                  );
+            final renderedHeight = scale * effectiveDisplayHeight;
+            final base = p.effectiveLogicalSize;
+            final surfaceSize = p.isPdfPage
+                ? base
+                : (p.rotationQuarterTurns.isOdd
+                    ? Size(
+                        math.max(base.width, effectiveDisplayHeight),
+                        base.height,
+                      )
+                    : Size(
+                        base.width,
+                        math.max(base.height, effectiveDisplayHeight),
+                      ));
+            final effectiveDisplaySize = Size(
+              displaySize.width,
+              effectiveDisplayHeight,
+            );
             metrics.add(
               _PageLayoutMetric(
                 index: i,
                 top: cursorY,
                 height: renderedHeight,
                 stageWidth: stageWidth,
+                surfaceSize: surfaceSize,
+                displaySize: effectiveDisplaySize,
                 page: p,
               ),
             );
@@ -2134,8 +2451,7 @@ class _EditorScreenState extends State<EditorScreen>
             }
           }
           _pageMetrics = metrics;
-          _lastTotalStackHeight =
-              cursorY + _pageGap + _footerHeight + _bottomControlsClearance;
+          _lastTotalStackHeight = cursorY + _pageGap + _footerHeight;
 
           canvasInteractiveChild = SizedBox(
             width: stageWidth,
@@ -2164,7 +2480,7 @@ class _EditorScreenState extends State<EditorScreen>
                             context,
                             metrics[i].page,
                             i,
-                            metrics[i].page.effectiveLogicalSize,
+                            metrics[i].surfaceSize,
                             tokens,
                             false,
                           ),
@@ -2196,7 +2512,6 @@ class _EditorScreenState extends State<EditorScreen>
                     ),
                   ),
                 ),
-                const SizedBox(height: _bottomControlsClearance),
               ],
             ),
           );
@@ -2225,7 +2540,7 @@ class _EditorScreenState extends State<EditorScreen>
             valueListenable: _viewportLockedNotifier,
             child: canvasInteractiveChild,
             builder: (BuildContext context, bool viewportLocked, Widget? child) {
-              final lockViewport = pencilOnly && viewportLocked;
+              final lockViewport = viewportLocked;
               return InteractiveViewer(
                 transformationController: _transformationController,
                 panEnabled:

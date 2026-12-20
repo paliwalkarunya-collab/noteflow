@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/services.dart' show SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -319,23 +320,27 @@ void main() {
         center: const Offset(250, 300),
       );
       expect(ok, isTrue);
-      expect(editor.isLassoMode, isTrue);
-      expect(editor.lassoSelection, isNotNull);
+      expect(editor.selectedElementGroupId, isNotNull);
+      expect(editor.isLassoMode, isFalse);
+      final stampedStrokes = editor.getSelectedElementGroupStrokes();
+      expect(stampedStrokes.length, starter.strokes.length);
       expect(
-        editor.lassoSelection!.strokeIds.length,
-        starter.strokes.length,
+        stampedStrokes.every(
+          (Stroke s) => s.elementGroupId == editor.selectedElementGroupId,
+        ),
+        isTrue,
       );
 
       // Fresh IDs — must not collide with starter's internal stroke IDs.
       final starterStrokeIds = starter.strokes.map((Stroke s) => s.id).toSet();
       expect(
-        editor.lassoSelection!.strokeIds.intersection(starterStrokeIds),
+        stampedStrokes.map((Stroke s) => s.id).toSet().intersection(starterStrokeIds),
         isEmpty,
       );
 
       editor.undo();
       expect(editor.currentPage!.layers.first.strokes, isEmpty);
-      expect(editor.lassoSelection, isNull);
+      expect(editor.selectedElementGroupId, isNull);
 
       editor.redo();
       expect(
@@ -393,14 +398,33 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Stamping automatically selects with Lasso and displays Save Element pill button.
+      // Stamping automatically selects the sticker directly via DirectStickerOverlay.
       expect(
-        find.byKey(const ValueKey<String>('lasso-save-element-button')),
+        find.byKey(const ValueKey<String>('sticker-duplicate-button')),
         findsOneWidget,
       );
       final countAfterStamp =
           nf.findNotebook(nb.id)!.pages.first.layers.first.strokes.length;
       expect(countAfterStamp, greaterThan(1));
+
+      // Switch to Lasso, circle draw-1, and save it as a custom element.
+      await tester.tap(find.byTooltip('Lasso'));
+      await tester.pumpAndSettle();
+
+      final editorRect = tester.getRect(find.byType(InteractiveViewer));
+      final p0 = editorRect.topLeft + const Offset(100, 120);
+      final g = await tester.startGesture(p0, kind: PointerDeviceKind.stylus);
+      await g.moveTo(editorRect.topLeft + const Offset(360, 120));
+      await g.moveTo(editorRect.topLeft + const Offset(360, 380));
+      await g.moveTo(editorRect.topLeft + const Offset(100, 380));
+      await g.moveTo(p0);
+      await g.up();
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey<String>('lasso-save-element-button')),
+        findsOneWidget,
+      );
 
       // Save the lassoed strokes as a custom element.
       await tester.tap(

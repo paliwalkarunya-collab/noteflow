@@ -146,12 +146,14 @@ class Stroke {
     this.tiltShading = 0.0,
     this.strokePattern = StrokePattern.solid,
     this.shapeKind,
+    this.elementGroupId,
   })  : brushProfile = brushProfile ?? _defaultProfileForTool(toolType),
         points = List<StrokePoint>.unmodifiable(points);
 
   factory Stroke.fromJson(Map<String, dynamic> json) {
     final toolType = _parseStrokeToolType(json['toolType'] as String?);
     final rawPoints = json['points'] as List<dynamic>? ?? const <dynamic>[];
+    final rawGroupId = (json['elementGroupId'] as String?)?.trim();
     return Stroke(
       id: json['id'] as String,
       toolType: toolType,
@@ -169,6 +171,8 @@ class Stroke {
       tiltShading: (json['tiltShading'] as num?)?.toDouble() ?? 0.0,
       strokePattern: _parseStrokePattern(json['strokePattern'] as String?),
       shapeKind: _parseSnappedShapeKind(json['shapeKind'] as String?),
+      elementGroupId:
+          (rawGroupId == null || rawGroupId.isEmpty) ? null : rawGroupId,
     );
   }
 
@@ -185,6 +189,7 @@ class Stroke {
   final double tiltShading;
   final StrokePattern strokePattern;
   final SnappedShapeKind? shapeKind;
+  final String? elementGroupId;
 
   Stroke copyWith({
     String? id,
@@ -201,6 +206,8 @@ class Stroke {
     StrokePattern? strokePattern,
     SnappedShapeKind? shapeKind,
     bool clearShapeKind = false,
+    String? elementGroupId,
+    bool clearElementGroupId = false,
   }) {
     return Stroke(
       id: id ?? this.id,
@@ -216,6 +223,9 @@ class Stroke {
       tiltShading: tiltShading ?? this.tiltShading,
       strokePattern: strokePattern ?? this.strokePattern,
       shapeKind: clearShapeKind ? null : (shapeKind ?? this.shapeKind),
+      elementGroupId: clearElementGroupId
+          ? null
+          : (elementGroupId ?? this.elementGroupId),
     );
   }
 
@@ -234,6 +244,8 @@ class Stroke {
       'tiltShading': tiltShading,
       'strokePattern': strokePattern.name,
       if (shapeKind != null) 'shapeKind': shapeKind!.name,
+      if (elementGroupId != null && elementGroupId!.isNotEmpty)
+        'elementGroupId': elementGroupId,
     };
   }
 
@@ -255,6 +267,7 @@ class Stroke {
         other.tiltShading == tiltShading &&
         other.strokePattern == strokePattern &&
         other.shapeKind == shapeKind &&
+        other.elementGroupId == elementGroupId &&
         listEquals(other.points, points);
   }
 
@@ -272,6 +285,7 @@ class Stroke {
         tiltShading,
         strokePattern,
         shapeKind,
+        elementGroupId,
         Object.hashAll(points),
       );
 }

@@ -5,7 +5,7 @@ import '../../models/note_page.dart';
 import 'editor_controller.dart';
 import 'workspace/paper_customizer_dialog.dart';
 
-class PageControlsBar extends StatelessWidget {
+class PageControlsBar extends StatefulWidget {
   const PageControlsBar({
     super.key,
     required this.editorController,
@@ -13,6 +13,7 @@ class PageControlsBar extends StatelessWidget {
     this.showSmartPdfDarkToggle = false,
     this.smartPdfDarkMode = false,
     this.onToggleSmartPdfDarkMode,
+    this.initiallyExpanded = false,
   });
 
   final EditorController editorController;
@@ -20,20 +21,122 @@ class PageControlsBar extends StatelessWidget {
   final bool showSmartPdfDarkToggle;
   final bool smartPdfDarkMode;
   final VoidCallback? onToggleSmartPdfDarkMode;
+  final bool initiallyExpanded;
+
+  @override
+  State<PageControlsBar> createState() => _PageControlsBarState();
+}
+
+class _PageControlsBarState extends State<PageControlsBar> {
+  late bool _isExpanded;
+
+  @override
+  void initState() {
+    super.initState();
+    _isExpanded = widget.initiallyExpanded;
+    widget.editorController.activeStrokeListenable.addListener(
+      _onActiveStrokeChanged,
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant PageControlsBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.editorController != widget.editorController) {
+      oldWidget.editorController.activeStrokeListenable.removeListener(
+        _onActiveStrokeChanged,
+      );
+      widget.editorController.activeStrokeListenable.addListener(
+        _onActiveStrokeChanged,
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.editorController.activeStrokeListenable.removeListener(
+      _onActiveStrokeChanged,
+    );
+    super.dispose();
+  }
+
+  void _onActiveStrokeChanged() {
+    if (!_isExpanded || !mounted) {
+      return;
+    }
+    final editor = widget.editorController;
+    if (editor.hasActiveStroke ||
+        editor.isDrawingLassoLoop ||
+        editor.isDrawingTape) {
+      setState(() => _isExpanded = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final tokens = context.tokens;
+    final editorController = widget.editorController;
     final pages = editorController.pages;
     final page = editorController.currentPage;
     if (page == null || pages.isEmpty) {
       return const SizedBox.shrink();
     }
 
+    if (!_isExpanded) {
+      return Tooltip(
+        message: 'Expand page controls',
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            key: const ValueKey<String>('page-controls-collapsed-pill'),
+            onTap: () => setState(() => _isExpanded = true),
+            borderRadius: BorderRadius.circular(22),
+            child: Container(
+              height: 44,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              decoration: BoxDecoration(
+                color: tokens.floatingToolbarSurface.withValues(alpha: 0.90),
+                borderRadius: BorderRadius.circular(22),
+                border: Border.all(
+                  color: tokens.hairlineDivider,
+                  width: tokens.hairlineWidth,
+                ),
+                boxShadow: <BoxShadow>[
+                  BoxShadow(
+                    color: tokens.shadowColor,
+                    blurRadius: 10,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    '${editorController.currentPageIndex + 1} / ${pages.length}',
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                          color: tokens.primaryText,
+                          fontWeight: FontWeight.w600,
+                        ),
+                  ),
+                  const SizedBox(width: 6),
+                  Icon(
+                    Icons.expand_less_rounded,
+                    size: 18,
+                    color: tokens.secondaryText,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     return Container(
       decoration: BoxDecoration(
-        color: tokens.floatingToolbarSurface,
-        borderRadius: BorderRadius.circular(12),
+        color: tokens.floatingToolbarSurface.withValues(alpha: 0.95),
+        borderRadius: BorderRadius.circular(14),
         border: Border.all(
           color: tokens.hairlineDivider,
           width: tokens.hairlineWidth,
@@ -61,11 +164,11 @@ class PageControlsBar extends StatelessWidget {
               icon: const Icon(Icons.add, size: 18),
               label: const Text('Page'),
             ),
-            if (onInsertPdf != null)
+            if (widget.onInsertPdf != null)
               Tooltip(
                 message: 'Insert PDF pages',
                 child: IconButton(
-                  onPressed: onInsertPdf,
+                  onPressed: widget.onInsertPdf,
                   padding: EdgeInsets.zero,
                   constraints:
                       const BoxConstraints(minWidth: 44, minHeight: 44),
@@ -76,26 +179,27 @@ class PageControlsBar extends StatelessWidget {
                   ),
                 ),
               ),
-            if (showSmartPdfDarkToggle && onToggleSmartPdfDarkMode != null)
+            if (widget.showSmartPdfDarkToggle &&
+                widget.onToggleSmartPdfDarkMode != null)
               Tooltip(
-                message: smartPdfDarkMode
+                message: widget.smartPdfDarkMode
                     ? 'Disable Smart PDF Dark Mode'
                     : 'Enable Smart PDF Dark Mode',
                 child: IconButton(
-                  onPressed: onToggleSmartPdfDarkMode,
+                  onPressed: widget.onToggleSmartPdfDarkMode,
                   padding: EdgeInsets.zero,
                   constraints:
                       const BoxConstraints(minWidth: 44, minHeight: 44),
                   style: IconButton.styleFrom(
                     backgroundColor:
-                        smartPdfDarkMode ? tokens.accentSoft : null,
+                        widget.smartPdfDarkMode ? tokens.accentSoft : null,
                   ),
                   icon: Icon(
-                    smartPdfDarkMode
+                    widget.smartPdfDarkMode
                         ? Icons.invert_colors
                         : Icons.invert_colors_off_outlined,
                     size: 19,
-                    color: smartPdfDarkMode
+                    color: widget.smartPdfDarkMode
                         ? tokens.accent
                         : tokens.secondaryText,
                   ),
@@ -196,6 +300,20 @@ class PageControlsBar extends StatelessWidget {
                       ),
                     ],
                   ),
+                ),
+              ),
+            ),
+            Tooltip(
+              message: 'Collapse page controls',
+              child: IconButton(
+                key: const ValueKey<String>('page-controls-collapse-button'),
+                onPressed: () => setState(() => _isExpanded = false),
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                icon: Icon(
+                  Icons.expand_more_rounded,
+                  size: 20,
+                  color: tokens.secondaryText,
                 ),
               ),
             ),
