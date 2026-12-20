@@ -3,6 +3,7 @@ import 'dart:ui' show Size;
 import 'package:flutter/foundation.dart';
 
 import 'note_layer.dart';
+import 'study_tape.dart';
 
 enum CanvasMode { fixedPage, infiniteCanvas }
 
@@ -73,7 +74,11 @@ class NotePage {
     this.template = PaperTemplate.dotted,
     this.paperColorValue = kThemePaperColorSentinel,
     List<NoteLayer> layers = const <NoteLayer>[],
-  }) : layers = List<NoteLayer>.unmodifiable(layers);
+    List<StudyTape> tapes = const <StudyTape>[],
+    this.bookmarked = false,
+    this.bookmarkLabel,
+  })  : layers = List<NoteLayer>.unmodifiable(layers),
+        tapes = List<StudyTape>.unmodifiable(tapes);
 
   factory NotePage.fromJson(Map<String, dynamic> json) {
     final id = json['id'] as String;
@@ -86,6 +91,12 @@ class NotePage {
     final safeLayers = parsedLayers.isNotEmpty
         ? parsedLayers
         : <NoteLayer>[NoteLayer(id: '$id-layer-1', name: 'Layer 1')];
+    final rawTapes = json['tapes'] as List<dynamic>?;
+    final parsedTapes = rawTapes == null
+        ? const <StudyTape>[]
+        : rawTapes
+            .map((dynamic e) => StudyTape.fromJson(e as Map<String, dynamic>))
+            .toList();
 
     return NotePage(
       id: id,
@@ -96,6 +107,9 @@ class NotePage {
       paperColorValue:
           (json['paperColorValue'] as num?)?.toInt() ?? kThemePaperColorSentinel,
       layers: safeLayers,
+      tapes: parsedTapes,
+      bookmarked: (json['bookmarked'] as bool?) ?? false,
+      bookmarkLabel: json['bookmarkLabel'] as String?,
     );
   }
 
@@ -106,6 +120,9 @@ class NotePage {
   final PaperTemplate template;
   final int paperColorValue;
   final List<NoteLayer> layers;
+  final List<StudyTape> tapes;
+  final bool bookmarked;
+  final String? bookmarkLabel;
 
   NotePage copyWith({
     String? id,
@@ -115,6 +132,10 @@ class NotePage {
     PaperTemplate? template,
     int? paperColorValue,
     List<NoteLayer>? layers,
+    List<StudyTape>? tapes,
+    bool? bookmarked,
+    String? bookmarkLabel,
+    bool clearBookmarkLabel = false,
   }) {
     return NotePage(
       id: id ?? this.id,
@@ -124,6 +145,10 @@ class NotePage {
       template: template ?? this.template,
       paperColorValue: paperColorValue ?? this.paperColorValue,
       layers: layers ?? this.layers,
+      tapes: tapes ?? this.tapes,
+      bookmarked: bookmarked ?? this.bookmarked,
+      bookmarkLabel:
+          clearBookmarkLabel ? null : (bookmarkLabel ?? this.bookmarkLabel),
     );
   }
 
@@ -136,6 +161,9 @@ class NotePage {
       'template': template.name,
       'paperColorValue': paperColorValue,
       'layers': layers.map((NoteLayer l) => l.toJson()).toList(),
+      'tapes': tapes.map((StudyTape t) => t.toJson()).toList(),
+      'bookmarked': bookmarked,
+      'bookmarkLabel': bookmarkLabel,
     };
   }
 
@@ -151,7 +179,10 @@ class NotePage {
         other.pageSize == pageSize &&
         other.template == template &&
         other.paperColorValue == paperColorValue &&
-        listEquals(other.layers, layers);
+        listEquals(other.layers, layers) &&
+        listEquals(other.tapes, tapes) &&
+        other.bookmarked == bookmarked &&
+        other.bookmarkLabel == bookmarkLabel;
   }
 
   @override
@@ -163,5 +194,8 @@ class NotePage {
         template,
         paperColorValue,
         Object.hashAll(layers),
+        Object.hashAll(tapes),
+        bookmarked,
+        bookmarkLabel,
       );
 }

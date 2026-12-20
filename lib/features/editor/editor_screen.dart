@@ -15,6 +15,9 @@ import 'ink_canvas_painter.dart';
 import 'layers_drawer.dart';
 import 'page_controls_bar.dart';
 import 'paper_template_painter.dart';
+import 'study/outline_drawer.dart';
+import 'study/study_timer_pill.dart';
+import 'study/tape_painter.dart';
 
 class _StylusLockableTransformationController
     extends TransformationController {
@@ -79,6 +82,7 @@ class _EditorScreenState extends State<EditorScreen> {
 
   late final EditorController _editorController;
   late final _StylusLockableTransformationController _transformationController;
+  late final StudyTimerController _studyTimerController;
   final LayerPictureCache _pictureCache = LayerPictureCache();
 
   final Set<int> _viewportDownPointers = <int>{};
@@ -107,6 +111,7 @@ class _EditorScreenState extends State<EditorScreen> {
     );
     _transformationController = _StylusLockableTransformationController()
       ..addListener(_onTransformChanged);
+    _studyTimerController = StudyTimerController();
   }
 
   @override
@@ -115,6 +120,7 @@ class _EditorScreenState extends State<EditorScreen> {
     _transformationController.dispose();
     _viewportLockedNotifier.dispose();
     _pictureCache.dispose();
+    _studyTimerController.dispose();
     _editorController.dispose();
     unawaited(widget.controller.flush());
     super.dispose();
@@ -318,6 +324,13 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   void _paintActiveStroke(Canvas canvas, Size size) {
+    // 0. Live study tape drag preview.
+    final previewTape = _editorController.activePreviewTape;
+    if (previewTape != null) {
+      drawStudyTape(canvas, previewTape, isPreview: true);
+      return;
+    }
+
     // 1. Live lasso freehand loop.
     if (_editorController.isDrawingLassoLoop) {
       final loop = _editorController.activeLassoLoop;
@@ -527,6 +540,22 @@ class _EditorScreenState extends State<EditorScreen> {
                         maxWidth: maxDrawerWidth,
                       ),
                     ),
+                  if (_editorController.isOutlineDrawerOpen)
+                    Positioned(
+                      top: 0,
+                      bottom: 0,
+                      right: 0,
+                      child: OutlineDrawer(
+                        editorController: _editorController,
+                        maxWidth: maxDrawerWidth,
+                      ),
+                    ),
+                  if (_editorController.isStudyTimerOpen)
+                    StudyTimerPill(
+                      controller: _studyTimerController,
+                      stageSize: stageSize,
+                      onClose: () => _editorController.setStudyTimerOpen(false),
+                    ),
                 ],
               );
             },
@@ -702,6 +731,10 @@ class _EditorScreenState extends State<EditorScreen> {
                                 ),
                               ),
                             ),
+                          StudyTapesOverlay(
+                            tapes: page.tapes,
+                            canvasSize: canvasSize,
+                          ),
                         ],
                       );
                 },

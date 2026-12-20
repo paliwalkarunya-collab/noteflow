@@ -7,7 +7,7 @@ import '../../models/models.dart';
 import '../../state/noteflow_controller.dart';
 import 'editor_controller.dart';
 
-enum _ToolPopoverKind { pen, highlighter, eraser, lasso }
+enum _ToolPopoverKind { pen, highlighter, eraser, lasso, tape }
 
 class DockableToolbar extends StatefulWidget {
   const DockableToolbar({
@@ -32,6 +32,7 @@ class _DockableToolbarState extends State<DockableToolbar> {
   final GlobalKey _highlighterKey = GlobalKey();
   final GlobalKey _eraserKey = GlobalKey();
   final GlobalKey _lassoKey = GlobalKey();
+  final GlobalKey _tapeKey = GlobalKey();
 
   OverlayEntry? _popoverEntry;
   _ToolPopoverKind? _openPopover;
@@ -64,6 +65,8 @@ class _DockableToolbarState extends State<DockableToolbar> {
         return _eraserKey;
       case _ToolPopoverKind.lasso:
         return _lassoKey;
+      case _ToolPopoverKind.tape:
+        return _tapeKey;
     }
   }
 
@@ -108,8 +111,10 @@ class _DockableToolbarState extends State<DockableToolbar> {
 
   void _handleToolTap(StrokeToolType tool, _ToolPopoverKind popoverKind) {
     final editor = widget.editorController;
-    final alreadyActive =
-        !editor.isPanMode && !editor.isLassoMode && editor.activeTool == tool;
+    final alreadyActive = !editor.isPanMode &&
+        !editor.isLassoMode &&
+        !editor.isTapeMode &&
+        editor.activeTool == tool;
     if (alreadyActive) {
       _togglePopover(popoverKind);
     } else {
@@ -120,12 +125,24 @@ class _DockableToolbarState extends State<DockableToolbar> {
 
   void _handleLassoTap() {
     final editor = widget.editorController;
-    final alreadyActive = !editor.isPanMode && editor.isLassoMode;
+    final alreadyActive =
+        !editor.isPanMode && editor.isLassoMode && !editor.isTapeMode;
     if (alreadyActive) {
       _togglePopover(_ToolPopoverKind.lasso);
     } else {
       _closePopover(notify: false);
       editor.selectLassoTool();
+    }
+  }
+
+  void _handleTapeTap() {
+    final editor = widget.editorController;
+    final alreadyActive = !editor.isPanMode && editor.isTapeMode;
+    if (alreadyActive) {
+      _togglePopover(_ToolPopoverKind.tape);
+    } else {
+      _closePopover(notify: false);
+      editor.selectTapeTool();
     }
   }
 
@@ -185,9 +202,11 @@ class _DockableToolbarState extends State<DockableToolbar> {
         tooltip: 'Pen',
         isSelected: !editorController.isPanMode &&
             !editorController.isLassoMode &&
+            !editorController.isTapeMode &&
             editorController.activeTool == StrokeToolType.pen,
         showChevronDot: !editorController.isPanMode &&
             !editorController.isLassoMode &&
+            !editorController.isTapeMode &&
             editorController.activeTool == StrokeToolType.pen,
         onPressed: () =>
             _handleToolTap(StrokeToolType.pen, _ToolPopoverKind.pen),
@@ -198,9 +217,11 @@ class _DockableToolbarState extends State<DockableToolbar> {
         tooltip: 'Highlighter',
         isSelected: !editorController.isPanMode &&
             !editorController.isLassoMode &&
+            !editorController.isTapeMode &&
             editorController.activeTool == StrokeToolType.highlighter,
         showChevronDot: !editorController.isPanMode &&
             !editorController.isLassoMode &&
+            !editorController.isTapeMode &&
             editorController.activeTool == StrokeToolType.highlighter,
         onPressed: () => _handleToolTap(
           StrokeToolType.highlighter,
@@ -213,9 +234,11 @@ class _DockableToolbarState extends State<DockableToolbar> {
         tooltip: eraserTooltip,
         isSelected: !editorController.isPanMode &&
             !editorController.isLassoMode &&
+            !editorController.isTapeMode &&
             editorController.activeTool == StrokeToolType.eraser,
         showChevronDot: !editorController.isPanMode &&
             !editorController.isLassoMode &&
+            !editorController.isTapeMode &&
             editorController.activeTool == StrokeToolType.eraser,
         onPressed: () =>
             _handleToolTap(StrokeToolType.eraser, _ToolPopoverKind.eraser),
@@ -224,10 +247,22 @@ class _DockableToolbarState extends State<DockableToolbar> {
         key: _lassoKey,
         icon: Icons.gesture_outlined,
         tooltip: 'Lasso',
-        isSelected: !editorController.isPanMode && editorController.isLassoMode,
-        showChevronDot:
-            !editorController.isPanMode && editorController.isLassoMode,
+        isSelected: !editorController.isPanMode &&
+            editorController.isLassoMode &&
+            !editorController.isTapeMode,
+        showChevronDot: !editorController.isPanMode &&
+            editorController.isLassoMode &&
+            !editorController.isTapeMode,
         onPressed: _handleLassoTap,
+      ),
+      _ToolbarIconButton(
+        key: _tapeKey,
+        icon: Icons.crop_16_9_outlined,
+        tooltip: editorController.isStudyMode ? 'Tape (Study Mode)' : 'Tape',
+        isSelected: !editorController.isPanMode && editorController.isTapeMode,
+        showChevronDot:
+            !editorController.isPanMode && editorController.isTapeMode,
+        onPressed: _handleTapeTap,
       ),
       _ToolbarDivider(isHorizontal: isHorizontal),
       for (final colorValue in paletteColors)
@@ -282,6 +317,15 @@ class _DockableToolbarState extends State<DockableToolbar> {
         },
       ),
       if (page != null) _ModeBadge(page: page, isHorizontal: isHorizontal),
+      _ToolbarIconButton(
+        icon: Icons.timer_outlined,
+        tooltip: 'Study Timer',
+        isSelected: editorController.isStudyTimerOpen,
+        onPressed: () {
+          _closePopover(notify: false);
+          editorController.toggleStudyTimer();
+        },
+      ),
       _ToolbarIconButton(
         icon: Icons.layers_outlined,
         tooltip: 'Layers',
@@ -877,6 +921,8 @@ class _AnchoredToolPopover extends StatelessWidget {
         return _EraserPopoverBody(editorController: editorController);
       case _ToolPopoverKind.lasso:
         return _LassoPopoverBody(editorController: editorController);
+      case _ToolPopoverKind.tape:
+        return _TapePopoverBody(editorController: editorController);
     }
   }
 }
@@ -1137,6 +1183,115 @@ class _LassoPopoverBody extends StatelessWidget {
               selected: editorController.lassoAllLayers,
               onTap: () => editorController.setLassoAllLayers(true),
             ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _TapePopoverBody extends StatelessWidget {
+  const _TapePopoverBody({required this.editorController});
+
+  final EditorController editorController;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tokens;
+    final tapes = editorController.currentPage?.tapes ?? const <StudyTape>[];
+    final hasTapes = tapes.isNotEmpty;
+    final allRevealed = hasTapes && tapes.every((StudyTape t) => t.revealed);
+    final allHidden = hasTapes && tapes.every((StudyTape t) => !t.revealed);
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Text('Study Tape', style: Theme.of(context).textTheme.titleSmall),
+        const SizedBox(height: 10),
+        Text('Color', style: Theme.of(context).textTheme.labelMedium),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 2,
+          runSpacing: 2,
+          children: <Widget>[
+            for (final colorValue in StudyTape.defaultColors)
+              _ColorSwatchButton(
+                colorValue: colorValue,
+                isSelected: editorController.activeTapeColorValue == colorValue,
+                onTap: () =>
+                    editorController.setActiveTapeColorValue(colorValue),
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Text('Pattern', style: Theme.of(context).textTheme.labelMedium),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: <Widget>[
+            _PopoverChoiceChip(
+              label: 'Solid',
+              selected: editorController.activeTapePattern == TapePattern.solid,
+              onTap: () =>
+                  editorController.setActiveTapePattern(TapePattern.solid),
+            ),
+            _PopoverChoiceChip(
+              label: 'Striped',
+              selected:
+                  editorController.activeTapePattern == TapePattern.striped,
+              onTap: () =>
+                  editorController.setActiveTapePattern(TapePattern.striped),
+            ),
+            _PopoverChoiceChip(
+              label: 'Dotted',
+              selected:
+                  editorController.activeTapePattern == TapePattern.dotted,
+              onTap: () =>
+                  editorController.setActiveTapePattern(TapePattern.dotted),
+            ),
+          ],
+        ),
+        Divider(height: 20, color: tokens.hairlineDivider),
+        _PopoverToggleRow(
+          label: 'Study Mode',
+          subtitle: 'Tap any tape strip to reveal or hide',
+          value: editorController.isStudyMode,
+          onChanged: editorController.setStudyMode,
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: <Widget>[
+            OutlinedButton(
+              onPressed:
+                  hasTapes && !allRevealed ? editorController.revealAllTapes : null,
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(44, 44),
+                side: BorderSide(color: tokens.hairlineDivider),
+              ),
+              child: const Text('Reveal All'),
+            ),
+            OutlinedButton(
+              onPressed:
+                  hasTapes && !allHidden ? editorController.hideAllTapes : null,
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(44, 44),
+                side: BorderSide(color: tokens.hairlineDivider),
+              ),
+              child: const Text('Hide All'),
+            ),
+            if (hasTapes)
+              TextButton(
+                onPressed: editorController.clearAllTapes,
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(44, 44),
+                  foregroundColor: tokens.destructive,
+                ),
+                child: const Text('Clear Tapes'),
+              ),
           ],
         ),
       ],
@@ -1429,8 +1584,8 @@ class _ToolbarDivider extends StatelessWidget {
       width: isHorizontal ? tokens.hairlineWidth : 24,
       height: isHorizontal ? 24 : tokens.hairlineWidth,
       margin: isHorizontal
-          ? const EdgeInsets.symmetric(horizontal: 6)
-          : const EdgeInsets.symmetric(vertical: 6),
+          ? const EdgeInsets.symmetric(horizontal: 2)
+          : const EdgeInsets.symmetric(vertical: 4),
       color: tokens.hairlineDivider,
     );
   }
@@ -1554,7 +1709,7 @@ class _ZoomResetBadge extends StatelessWidget {
           constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
           child: Container(
             alignment: Alignment.center,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 4),
             child: Text(
               '$percent%',
               style: Theme.of(context).textTheme.labelMedium?.copyWith(
@@ -1598,11 +1753,11 @@ class _ModeBadge extends StatelessWidget {
         ),
         alignment: isHorizontal ? null : Alignment.center,
         margin: EdgeInsets.symmetric(
-          horizontal: isHorizontal ? 4 : 0,
+          horizontal: isHorizontal ? 2 : 0,
           vertical: 6,
         ),
         padding: EdgeInsets.symmetric(
-          horizontal: isHorizontal ? 10 : 4,
+          horizontal: isHorizontal ? 7 : 4,
           vertical: 6,
         ),
         decoration: BoxDecoration(

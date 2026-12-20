@@ -11,6 +11,7 @@ import 'ink/brush_engine.dart';
 import 'ink/eraser_engine.dart';
 import 'ink/lasso_engine.dart';
 import 'ink/shape_recognizer.dart';
+import 'study/tape_painter.dart' show kStudyTapeMinHeight, kStudyTapeMinWidth;
 
 enum EraserMode { stroke, precision }
 
@@ -93,6 +94,18 @@ class EditorController extends ChangeNotifier {
 
   bool _isPanMode = false;
   bool _isLayersDrawerOpen = false;
+  bool _isOutlineDrawerOpen = false;
+  bool _isStudyTimerOpen = false;
+
+  // Study tape tool state & live preview (notifies activeStrokeListenable only).
+  bool _isTapeMode = false;
+  int _activeTapeColorValue = StudyTape.defaultColors.first;
+  TapePattern _activeTapePattern = TapePattern.solid;
+  bool _isStudyMode = false;
+  Offset? _tapeDragStart;
+  Offset? _tapeDragCurrent;
+  String? _tapeDragPageId;
+
   String? _activeStrokeId;
   StrokeToolType? _activeStrokeToolType;
   BrushProfile? _activeStrokeBrushProfile;
@@ -201,6 +214,36 @@ class EditorController extends ChangeNotifier {
   bool get isPanMode => _isPanMode;
   double get zoomScale => zoomScaleNotifier.value;
   bool get isLayersDrawerOpen => _isLayersDrawerOpen;
+  bool get isOutlineDrawerOpen => _isOutlineDrawerOpen;
+  bool get isStudyTimerOpen => _isStudyTimerOpen;
+
+  // Study tape getters.
+  bool get isTapeMode => _isTapeMode;
+  int get activeTapeColorValue => _activeTapeColorValue;
+  TapePattern get activeTapePattern => _activeTapePattern;
+  bool get isStudyMode => _isStudyMode;
+  bool get isDrawingTape =>
+      _tapeDragStart != null &&
+      _tapeDragCurrent != null &&
+      _tapeDragPageId != null;
+
+  StudyTape? get activePreviewTape {
+    final start = _tapeDragStart;
+    final current = _tapeDragCurrent;
+    if (start == null || current == null || _tapeDragPageId == null) {
+      return null;
+    }
+    return _buildTapeFromDrag(
+      id: '__preview__',
+      start: start,
+      end: current,
+      colorValue: _activeTapeColorValue,
+      pattern: _activeTapePattern,
+    );
+  }
+
+  List<NotePage> get bookmarkedPages =>
+      pages.where((NotePage p) => p.bookmarked).toList(growable: false);
 
   Stroke? get activeInProgressStroke {
     final id = _activeStrokeId;
@@ -316,6 +359,44 @@ class EditorController extends ChangeNotifier {
     _lassoPreviewToBounds = null;
   }
 
+  void _clearTapeDragState() {
+    _tapeDragStart = null;
+    _tapeDragCurrent = null;
+    _tapeDragPageId = null;
+  }
+
+  static StudyTape _buildTapeFromDrag({
+    required String id,
+    required Offset start,
+    required Offset end,
+    required int colorValue,
+    required TapePattern pattern,
+  }) {
+    final minX = math.min(start.dx, end.dx);
+    final maxX = math.max(start.dx, end.dx);
+    final minY = math.min(start.dy, end.dy);
+    final maxY = math.max(start.dy, end.dy);
+    final rawWidth = maxX - minX;
+    final rawHeight = maxY - minY;
+    final width = math.max(rawWidth, kStudyTapeMinWidth);
+    final height = math.max(rawHeight, kStudyTapeMinHeight);
+    final x = rawWidth < kStudyTapeMinWidth
+        ? (minX + maxX) * 0.5 - width * 0.5
+        : minX;
+    final y = rawHeight < kStudyTapeMinHeight
+        ? (minY + maxY) * 0.5 - height * 0.5
+        : minY;
+    return StudyTape(
+      id: id,
+      x: x,
+      y: y,
+      width: width,
+      height: height,
+      colorValue: colorValue,
+      pattern: pattern,
+    );
+  }
+
   void _bumpActiveStroke() {
     _activeStrokeRevision.value++;
   }
@@ -421,17 +502,21 @@ class EditorController extends ChangeNotifier {
   }
 
   void setActiveTool(StrokeToolType tool) {
-    if (_activeTool == tool && !_isLassoMode && !_isPanMode) {
+    if (_activeTool == tool && !_isLassoMode && !_isTapeMode && !_isPanMode) {
       return;
     }
-    final hadActive =
-        _activeStrokeId != null || _activeLassoLoop.isNotEmpty || _activeEraserCursor != null;
+    final hadActive = _activeStrokeId != null ||
+        _activeLassoLoop.isNotEmpty ||
+        _activeEraserCursor != null ||
+        isDrawingTape;
     _clearActiveStrokeState();
     _clearEraseDragState(rollback: true);
     _clearLassoDragState();
+    _clearTapeDragState();
     final hadSelection = _lassoSelection != null;
     _lassoSelection = null;
     _isLassoMode = false;
+    _isTapeMode = false;
     _activeTool = tool;
     if (_isPanMode) {
       _isPanMode = false;
@@ -443,14 +528,18 @@ class EditorController extends ChangeNotifier {
   }
 
   void selectLassoTool() {
-    if (_isLassoMode && !_isPanMode) {
+    if (_isLassoMode && !_isTapeMode && !_isPanMode) {
       return;
     }
-    final hadActive = _activeStrokeId != null || _activeEraserCursor != null;
+    final hadActive = _activeStrokeId != null ||
+        _activeEraserCursor != null ||
+        isDrawingTape;
     _clearActiveStrokeState();
     _clearEraseDragState(rollback: true);
     _clearLassoDragState();
+    _clearTapeDragState();
     _isLassoMode = true;
+    _isTapeMode = false;
     if (_isPanMode) {
       _isPanMode = false;
     }
@@ -458,6 +547,63 @@ class EditorController extends ChangeNotifier {
       _bumpActiveStroke();
     }
     notifyListeners();
+  }
+
+  void selectTapeTool() {
+    if (_isTapeMode && !_isLassoMode && !_isPanMode) {
+      return;
+    }
+    final hadActive = _activeStrokeId != null ||
+        _activeLassoLoop.isNotEmpty ||
+        _activeEraserCursor != null ||
+        isDrawingTape;
+    _clearActiveStrokeState();
+    _clearEraseDragState(rollback: true);
+    _clearLassoDragState();
+    _clearTapeDragState();
+    final hadSelection = _lassoSelection != null;
+    _lassoSelection = null;
+    _isLassoMode = false;
+    _isTapeMode = true;
+    if (_isPanMode) {
+      _isPanMode = false;
+    }
+    if (hadActive || hadSelection) {
+      _bumpActiveStroke();
+    }
+    notifyListeners();
+  }
+
+  void setActiveTapeColorValue(int colorValue) {
+    if (_activeTapeColorValue == colorValue) {
+      return;
+    }
+    _activeTapeColorValue = colorValue;
+    notifyListeners();
+  }
+
+  void setActiveTapePattern(TapePattern pattern) {
+    if (_activeTapePattern == pattern) {
+      return;
+    }
+    _activeTapePattern = pattern;
+    notifyListeners();
+  }
+
+  void setStudyMode(bool enabled) {
+    if (_isStudyMode == enabled) {
+      return;
+    }
+    _isStudyMode = enabled;
+    if (enabled && isDrawingTape) {
+      _clearTapeDragState();
+      _bumpActiveStroke();
+    }
+    notifyListeners();
+  }
+
+  void toggleStudyMode() {
+    setStudyMode(!_isStudyMode);
   }
 
   void setActiveColorValue(int colorValue) {
@@ -618,10 +764,12 @@ class EditorController extends ChangeNotifier {
     if (enabled) {
       hadActive = _activeStrokeId != null ||
           _activeLassoLoop.isNotEmpty ||
-          _activeEraserCursor != null;
+          _activeEraserCursor != null ||
+          isDrawingTape;
       _clearActiveStrokeState();
       _clearEraseDragState(rollback: true);
       _clearLassoDragState();
+      _clearTapeDragState();
     }
     _isPanMode = enabled;
     if (hadActive) {
@@ -647,11 +795,41 @@ class EditorController extends ChangeNotifier {
       return;
     }
     _isLayersDrawerOpen = open;
+    if (open) {
+      _isOutlineDrawerOpen = false;
+    }
     notifyListeners();
   }
 
   void toggleLayersDrawer() {
     setLayersDrawerOpen(!_isLayersDrawerOpen);
+  }
+
+  void setOutlineDrawerOpen(bool open) {
+    if (_isOutlineDrawerOpen == open) {
+      return;
+    }
+    _isOutlineDrawerOpen = open;
+    if (open) {
+      _isLayersDrawerOpen = false;
+    }
+    notifyListeners();
+  }
+
+  void toggleOutlineDrawer() {
+    setOutlineDrawerOpen(!_isOutlineDrawerOpen);
+  }
+
+  void setStudyTimerOpen(bool open) {
+    if (_isStudyTimerOpen == open) {
+      return;
+    }
+    _isStudyTimerOpen = open;
+    notifyListeners();
+  }
+
+  void toggleStudyTimer() {
+    setStudyTimerOpen(!_isStudyTimerOpen);
   }
 
   ({
@@ -783,12 +961,34 @@ class EditorController extends ChangeNotifier {
       return;
     }
 
+    // Active recall: in Study Mode, tapping any tape strip toggles revealed.
+    if (_isStudyMode) {
+      final hitTape = hitTestTape(localPosition);
+      if (hitTape != null) {
+        toggleTapeRevealed(hitTape.id);
+        return;
+      }
+    }
+
+    if (_isTapeMode) {
+      _tapeDragStart = localPosition;
+      _tapeDragCurrent = localPosition;
+      _tapeDragPageId = page.id;
+      _bumpActiveStroke();
+      return;
+    }
+
     if (_isLassoMode) {
       _startLassoPointer(localPosition);
       return;
     }
 
     if (_activeTool == StrokeToolType.eraser) {
+      final hitTape = hitTestTape(localPosition);
+      if (hitTape != null) {
+        deleteTape(hitTape.id);
+        return;
+      }
       _isEraserDragging = true;
       _eraseDragChanged = false;
       _eraseDragPageId = page.id;
@@ -842,6 +1042,16 @@ class EditorController extends ChangeNotifier {
     bool bypassPanMode = false,
   }) {
     if (_isPanMode && !bypassPanMode) {
+      return;
+    }
+
+    if (_isTapeMode) {
+      final page = currentPage;
+      if (!isDrawingTape || page == null || page.id != _tapeDragPageId) {
+        return;
+      }
+      _tapeDragCurrent = localPosition;
+      _bumpActiveStroke();
       return;
     }
 
@@ -903,6 +1113,34 @@ class EditorController extends ChangeNotifier {
   }
 
   void endStroke() {
+    if (_isTapeMode || isDrawingTape) {
+      final start = _tapeDragStart;
+      final end = _tapeDragCurrent;
+      final targetPageId = _tapeDragPageId;
+      _clearTapeDragState();
+      _bumpActiveStroke();
+
+      if (start == null || end == null || targetPageId == null) {
+        return;
+      }
+      final page = currentPage;
+      if (page == null || page.id != targetPageId) {
+        return;
+      }
+      if ((end - start).distance < 8.0) {
+        return;
+      }
+      final tape = _buildTapeFromDrag(
+        id: _uuid.v4(),
+        start: start,
+        end: end,
+        colorValue: _activeTapeColorValue,
+        pattern: _activeTapePattern,
+      );
+      addTape(tape);
+      return;
+    }
+
     if (_isLassoMode) {
       _endLassoPointer();
       return;
@@ -1018,10 +1256,12 @@ class EditorController extends ChangeNotifier {
         _isEraserDragging ||
         _activeLassoLoop.isNotEmpty ||
         _activeEraserCursor != null ||
+        isDrawingTape ||
         isTransformingSelection;
     _clearActiveStrokeState();
     _clearEraseDragState(rollback: true);
     _clearLassoDragState();
+    _clearTapeDragState();
     if (hadInProgress) {
       _bumpActiveStroke();
     }
@@ -1931,6 +2171,219 @@ class EditorController extends ChangeNotifier {
     notifyListeners();
   }
 
+  // --- Study Tape operations (undoable via TapeChangeCommand) ---
+
+  StudyTape? hitTestTape(Offset localPosition, {double slop = 4.0}) {
+    final page = currentPage;
+    if (page == null || page.tapes.isEmpty) {
+      return null;
+    }
+    for (var i = page.tapes.length - 1; i >= 0; i--) {
+      final tape = page.tapes[i];
+      if (tape.contains(localPosition, slop: slop)) {
+        return tape;
+      }
+    }
+    return null;
+  }
+
+  void addTape(StudyTape tape) {
+    final page = currentPage;
+    if (page == null || page.tapes.any((StudyTape t) => t.id == tape.id)) {
+      return;
+    }
+    final nextTapes = <StudyTape>[...page.tapes, tape];
+    final nextPage = _historyForPage(page).apply(
+      page,
+      TapeChangeCommand(
+        previousTapes: page.tapes,
+        nextTapes: nextTapes,
+        label: 'Add tape',
+      ),
+    );
+    if (!identical(nextPage, page)) {
+      _persistPageUpdate(nextPage);
+    }
+    notifyListeners();
+  }
+
+  bool toggleTapeRevealed(String tapeId) {
+    final page = currentPage;
+    if (page == null) {
+      return false;
+    }
+    var changed = false;
+    final nextTapes = page.tapes.map((StudyTape tape) {
+      if (tape.id != tapeId) {
+        return tape;
+      }
+      changed = true;
+      return tape.copyWith(revealed: !tape.revealed);
+    }).toList();
+    if (!changed) {
+      return false;
+    }
+    final nextPage = _historyForPage(page).apply(
+      page,
+      TapeChangeCommand(
+        previousTapes: page.tapes,
+        nextTapes: nextTapes,
+        label: 'Toggle tape',
+      ),
+    );
+    if (!identical(nextPage, page)) {
+      _persistPageUpdate(nextPage);
+    }
+    notifyListeners();
+    return true;
+  }
+
+  bool deleteTape(String tapeId) {
+    final page = currentPage;
+    if (page == null) {
+      return false;
+    }
+    final nextTapes =
+        page.tapes.where((StudyTape t) => t.id != tapeId).toList();
+    if (nextTapes.length == page.tapes.length) {
+      return false;
+    }
+    final nextPage = _historyForPage(page).apply(
+      page,
+      TapeChangeCommand(
+        previousTapes: page.tapes,
+        nextTapes: nextTapes,
+        label: 'Delete tape',
+      ),
+    );
+    if (!identical(nextPage, page)) {
+      _persistPageUpdate(nextPage);
+    }
+    notifyListeners();
+    return true;
+  }
+
+  bool revealAllTapes() {
+    final page = currentPage;
+    if (page == null || page.tapes.isEmpty) {
+      return false;
+    }
+    if (page.tapes.every((StudyTape t) => t.revealed)) {
+      return false;
+    }
+    final nextTapes =
+        page.tapes.map((StudyTape t) => t.copyWith(revealed: true)).toList();
+    final nextPage = _historyForPage(page).apply(
+      page,
+      TapeChangeCommand(
+        previousTapes: page.tapes,
+        nextTapes: nextTapes,
+        label: 'Reveal all tapes',
+      ),
+    );
+    if (!identical(nextPage, page)) {
+      _persistPageUpdate(nextPage);
+    }
+    notifyListeners();
+    return true;
+  }
+
+  bool hideAllTapes() {
+    final page = currentPage;
+    if (page == null || page.tapes.isEmpty) {
+      return false;
+    }
+    if (page.tapes.every((StudyTape t) => !t.revealed)) {
+      return false;
+    }
+    final nextTapes =
+        page.tapes.map((StudyTape t) => t.copyWith(revealed: false)).toList();
+    final nextPage = _historyForPage(page).apply(
+      page,
+      TapeChangeCommand(
+        previousTapes: page.tapes,
+        nextTapes: nextTapes,
+        label: 'Hide all tapes',
+      ),
+    );
+    if (!identical(nextPage, page)) {
+      _persistPageUpdate(nextPage);
+    }
+    notifyListeners();
+    return true;
+  }
+
+  bool clearAllTapes() {
+    final page = currentPage;
+    if (page == null || page.tapes.isEmpty) {
+      return false;
+    }
+    final nextPage = _historyForPage(page).apply(
+      page,
+      TapeChangeCommand(
+        previousTapes: page.tapes,
+        nextTapes: const <StudyTape>[],
+        label: 'Clear tapes',
+      ),
+    );
+    if (!identical(nextPage, page)) {
+      _persistPageUpdate(nextPage);
+    }
+    notifyListeners();
+    return true;
+  }
+
+  // --- Bookmark / Outline operations ---
+
+  void toggleCurrentPageBookmark() {
+    if (currentPage == null) {
+      return;
+    }
+    togglePageBookmark(currentPageIndex);
+  }
+
+  void togglePageBookmark(int pageIndex) {
+    final pageList = pages;
+    if (pageIndex < 0 || pageIndex >= pageList.length) {
+      return;
+    }
+    final page = pageList[pageIndex];
+    _persistPageUpdate(page.copyWith(bookmarked: !page.bookmarked));
+    notifyListeners();
+  }
+
+  void setPageBookmarked(int pageIndex, bool bookmarked) {
+    final pageList = pages;
+    if (pageIndex < 0 || pageIndex >= pageList.length) {
+      return;
+    }
+    final page = pageList[pageIndex];
+    if (page.bookmarked == bookmarked) {
+      return;
+    }
+    _persistPageUpdate(page.copyWith(bookmarked: bookmarked));
+    notifyListeners();
+  }
+
+  void setPageBookmarkLabel(int pageIndex, String? label) {
+    final pageList = pages;
+    if (pageIndex < 0 || pageIndex >= pageList.length) {
+      return;
+    }
+    final page = pageList[pageIndex];
+    final trimmed = label?.trim();
+    final normalized = (trimmed == null || trimmed.isEmpty) ? null : trimmed;
+    if (page.bookmarkLabel == normalized) {
+      return;
+    }
+    _persistPageUpdate(
+      normalized == null
+          ? page.copyWith(clearBookmarkLabel: true)
+          : page.copyWith(bookmarkLabel: normalized),
+    );
+    notifyListeners();
+  }
+
   void _persistPageUpdate(NotePage updatedPage) {
     final nb = notebook;
     if (nb == null) {
@@ -1948,6 +2401,7 @@ class EditorController extends ChangeNotifier {
     _clearActiveStrokeState();
     _clearEraseDragState();
     _clearLassoDragState();
+    _clearTapeDragState();
     _activeStrokeRevision.dispose();
     zoomScaleNotifier.dispose();
     super.dispose();

@@ -4,3 +4,4 @@ export 'note_layer.dart';
 export 'note_page.dart';
 export 'notebook.dart';
 export 'stroke.dart';
+export 'study_tape.dart';
