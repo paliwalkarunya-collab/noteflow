@@ -61,7 +61,17 @@ class NoteflowController extends ChangeNotifier {
       final snapshot = await repository.loadWorkspace();
       _notebooks = List<Notebook>.from(snapshot.notebooks);
       _folders = List<NoteFolder>.from(snapshot.folders);
-      _settings = snapshot.settings;
+      final validIds = _notebooks.map((Notebook n) => n.id).toSet();
+      final validTabs = <String>[
+        for (final id in snapshot.settings.openNotebookIds)
+          if (validIds.contains(id) && !_openNotebookIds.contains(id)) id,
+      ];
+      _openNotebookIds
+        ..clear()
+        ..addAll(validTabs);
+      _settings = listEquals(validTabs, snapshot.settings.openNotebookIds)
+          ? snapshot.settings
+          : snapshot.settings.copyWith(openNotebookIds: validTabs);
     } finally {
       _isLoading = false;
       notifyListeners();
@@ -162,6 +172,16 @@ class NoteflowController extends ChangeNotifier {
     _persistAndNotify();
   }
 
+  void _syncOpenTabsToSettings({bool notify = true}) {
+    _settings = _settings.copyWith(
+      openNotebookIds: List<String>.unmodifiable(_openNotebookIds),
+    );
+    repository.scheduleSave(_currentSnapshot());
+    if (notify) {
+      notifyListeners();
+    }
+  }
+
   void ensureOpenNotebookTab(String notebookId, {bool notify = true}) {
     if (findNotebook(notebookId) == null) {
       return;
@@ -170,15 +190,34 @@ class NoteflowController extends ChangeNotifier {
       return;
     }
     _openNotebookIds.add(notebookId);
-    if (notify) {
-      notifyListeners();
-    }
+    _syncOpenTabsToSettings(notify: notify);
   }
 
   void closeOpenNotebookTab(String notebookId) {
     if (_openNotebookIds.remove(notebookId)) {
-      notifyListeners();
+      _syncOpenTabsToSettings();
     }
+  }
+
+  void closeOtherOpenNotebookTabs(String keepNotebookId) {
+    final next = _openNotebookIds
+        .where((String id) => id == keepNotebookId)
+        .toList();
+    if (listEquals(next, _openNotebookIds)) {
+      return;
+    }
+    _openNotebookIds
+      ..clear()
+      ..addAll(next);
+    _syncOpenTabsToSettings();
+  }
+
+  void closeAllOpenNotebookTabs() {
+    if (_openNotebookIds.isEmpty) {
+      return;
+    }
+    _openNotebookIds.clear();
+    _syncOpenTabsToSettings();
   }
 
   Notebook createExtractedNotebook({
@@ -209,6 +248,9 @@ class NoteflowController extends ChangeNotifier {
     );
     _notebooks.add(notebook);
     _openNotebookIds.add(notebook.id);
+    _settings = _settings.copyWith(
+      openNotebookIds: List<String>.unmodifiable(_openNotebookIds),
+    );
     _persistAndNotify();
     return notebook;
   }
@@ -259,7 +301,11 @@ class NoteflowController extends ChangeNotifier {
       return;
     }
     final removed = _notebooks.removeAt(targetIndex);
-    _openNotebookIds.remove(notebookId);
+    if (_openNotebookIds.remove(notebookId)) {
+      _settings = _settings.copyWith(
+        openNotebookIds: List<String>.unmodifiable(_openNotebookIds),
+      );
+    }
     final candidatePdfIds = removed.pages
         .map((NotePage p) => p.pdfDocumentId)
         .whereType<String>()
@@ -422,7 +468,13 @@ class NoteflowController extends ChangeNotifier {
       return;
     }
     _notebooks = remaining;
+    final prevLen = _openNotebookIds.length;
     _openNotebookIds.removeWhere((String id) => notebookIds.contains(id));
+    if (_openNotebookIds.length != prevLen) {
+      _settings = _settings.copyWith(
+        openNotebookIds: List<String>.unmodifiable(_openNotebookIds),
+      );
+    }
     _cleanupOrphanedPdfIds(candidatePdfIds);
     _cleanupOrphanedAudioIds(candidateAudioIds);
     _persistAndNotify();

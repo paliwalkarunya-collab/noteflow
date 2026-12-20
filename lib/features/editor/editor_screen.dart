@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_theme_tokens.dart';
 import '../../models/models.dart';
 import '../../state/noteflow_controller.dart';
+import '../../storage/notebook_backup.dart';
 import 'audio/audio_bar.dart';
 import 'dockable_toolbar.dart';
 import 'editor_controller.dart';
@@ -169,13 +170,16 @@ class _EditorScreenState extends State<EditorScreen> {
     return controller;
   }
 
-  void _switchToNotebook(String notebookId) {
+  Future<void> _switchToNotebook(String notebookId) async {
     if (notebookId == _activeNotebookId ||
         widget.controller.findNotebook(notebookId) == null) {
       return;
     }
     widget.controller.ensureOpenNotebookTab(notebookId, notify: false);
-    unawaited(widget.controller.flush());
+    await widget.controller.flush();
+    if (!mounted) {
+      return;
+    }
     _editorController.pageJumpRequestRevision.removeListener(_onPageJumpRequested);
     _editorController.dispose();
     _pictureCache.clear();
@@ -203,7 +207,135 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     final nextIdx =
         closingIdx <= 0 ? 0 : math.min(closingIdx - 1, remaining.length - 1);
-    _switchToNotebook(remaining[nextIdx]);
+    unawaited(_switchToNotebook(remaining[nextIdx]));
+  }
+
+  void _closeOtherTabs() {
+    widget.controller.closeOtherOpenNotebookTabs(_activeNotebookId);
+  }
+
+  void _closeAllTabs() {
+    widget.controller.closeAllOpenNotebookTabs();
+    _handleBack();
+  }
+
+  Future<void> _uploadPdfAsNewTab() async {
+    if (_isImportingPdf) {
+      return;
+    }
+    setState(() => _isImportingPdf = true);
+    try {
+      final service = PdfImportService(pdfStorage: widget.controller.pdfStorage);
+      final result = await service.pickAndImportPdf();
+      if (result == null || !mounted) {
+        return;
+      }
+      final created = widget.controller.createPdfNotebook(
+        title: result.title,
+        pages: result.pages,
+      );
+      await _switchToNotebook(created.id);
+    } catch (error) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not upload PDF: $error')),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isImportingPdf = false);
+      }
+    }
+  }
+
+  Future<void> _importBackupAsNewTab() async {
+    try {
+      final imported = await pickAndImportNotebookBackup(
+        controller: widget.controller,
+      );
+      if (imported == null || !mounted) {
+        return;
+      }
+      await _switchToNotebook(imported.id);
+    } catch (error) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not import notebook: $error')),
+      );
+    }
+  }
+
+  Future<void> _showSwitchOrOpenNotebookDialog() async {
+    final notebooks = widget.controller.notebooks;
+    final openIds = widget.controller.openNotebookIds.toSet();
+    final chosenId = await showDialog<String>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        final tokens = dialogContext.tokens;
+        return AlertDialog(
+          title: const Text('Switch or Open Notebook'),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 360, maxHeight: 380),
+            child: SizedBox(
+              width: double.maxFinite,
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: notebooks.length,
+                separatorBuilder: (_, _) =>
+                    Divider(height: 1, color: tokens.hairlineDivider),
+                itemBuilder: (BuildContext context, int index) {
+                  final nb = notebooks[index];
+                  final isCurrent = nb.id == _activeNotebookId;
+                  final isOpen = openIds.contains(nb.id);
+                  return ListTile(
+                    leading: Container(
+                      width: 12,
+                      height: 12,
+                      decoration: BoxDecoration(
+                        color: Color(nb.coverColorValue),
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    title: Text(
+                      nb.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text(
+                      '${nb.pages.length} ${nb.pages.length == 1 ? 'page' : 'pages'}',
+                    ),
+                    trailing: isCurrent
+                        ? Icon(Icons.check, color: tokens.accent, size: 18)
+                        : (isOpen
+                            ? Text(
+                                'Open',
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .labelSmall
+                                    ?.copyWith(color: tokens.accent),
+                              )
+                            : null),
+                    onTap: () => Navigator.of(dialogContext).pop(nb.id),
+                  );
+                },
+              ),
+            ),
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Cancel'),
+            ),
+          ],
+        );
+      },
+    );
+    if (chosenId != null && mounted) {
+      await _switchToNotebook(chosenId);
+    }
   }
 
   void _handleApplePencilGesture(ApplePencilGesture gesture) {
@@ -950,8 +1082,15 @@ class _EditorScreenState extends State<EditorScreen> {
                       editorController: _editorController,
                       noteflowController: widget.controller,
                       onBack: _handleBack,
-                      onSelectTab: _switchToNotebook,
+                      onSelectTab: (String id) => unawaited(_switchToNotebook(id)),
                       onCloseTab: _closeTab,
+                      onCloseOtherTabs: _closeOtherTabs,
+                      onCloseAllTabs: _closeAllTabs,
+                      onSwitchOrOpenNotebook: () =>
+                          unawaited(_showSwitchOrOpenNotebookDialog()),
+                      onUploadPdfAsNewTab: () => unawaited(_uploadPdfAsNewTab()),
+                      onImportBackupAsNewTab: () =>
+                          unawaited(_importBackupAsNewTab()),
                       onOpenPageGrid: () =>
                           setState(() => _isPageGridOpen = true),
                       onInsertPdf: _handleInsertPdfPages,
@@ -1326,6 +1465,11 @@ class _OpenNotebookTabsStrip extends StatelessWidget {
     required this.onBack,
     required this.onSelectTab,
     required this.onCloseTab,
+    required this.onCloseOtherTabs,
+    required this.onCloseAllTabs,
+    required this.onSwitchOrOpenNotebook,
+    required this.onUploadPdfAsNewTab,
+    required this.onImportBackupAsNewTab,
     required this.onOpenPageGrid,
     required this.onInsertPdf,
   });
@@ -1337,6 +1481,11 @@ class _OpenNotebookTabsStrip extends StatelessWidget {
   final VoidCallback onBack;
   final ValueChanged<String> onSelectTab;
   final ValueChanged<String> onCloseTab;
+  final VoidCallback onCloseOtherTabs;
+  final VoidCallback onCloseAllTabs;
+  final VoidCallback onSwitchOrOpenNotebook;
+  final VoidCallback onUploadPdfAsNewTab;
+  final VoidCallback onImportBackupAsNewTab;
   final VoidCallback onOpenPageGrid;
   final VoidCallback onInsertPdf;
 
@@ -1370,20 +1519,49 @@ class _OpenNotebookTabsStrip extends StatelessWidget {
               ),
             ),
           ),
+          Container(
+            width: tokens.hairlineWidth,
+            height: 22,
+            color: tokens.hairlineDivider,
+          ),
           Expanded(
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 2),
+              padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 4),
               itemCount: openNotebooks.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 4),
+              separatorBuilder: (_, _) => Center(
+                child: Container(
+                  width: tokens.hairlineWidth,
+                  height: 20,
+                  margin: const EdgeInsets.symmetric(horizontal: 4),
+                  color: tokens.hairlineDivider,
+                ),
+              ),
               itemBuilder: (BuildContext context, int index) {
                 final nb = openNotebooks[index];
                 final isActive = nb.id == activeNotebookId;
                 return _NotebookTabChip(
                   notebook: nb,
                   isActive: isActive,
+                  hasOtherTabs: openNotebooks.length > 1,
                   onTap: () => onSelectTab(nb.id),
                   onClose: () => onCloseTab(nb.id),
+                  onMenuSelected: (String action) {
+                    switch (action) {
+                      case 'switch_open':
+                        onSwitchOrOpenNotebook();
+                      case 'upload_pdf':
+                        onUploadPdfAsNewTab();
+                      case 'import_backup':
+                        onImportBackupAsNewTab();
+                      case 'close_tab':
+                        onCloseTab(nb.id);
+                      case 'close_others':
+                        onCloseOtherTabs();
+                      case 'close_all':
+                        onCloseAllTabs();
+                    }
+                  },
                 );
               },
             ),
@@ -1428,27 +1606,40 @@ class _OpenNotebookTabsStrip extends StatelessWidget {
               ),
             ),
           ),
-          Tooltip(
-            message: editorController.isAudioBarOpen
-                ? 'Hide audio notes'
-                : 'Audio notes',
-            child: IconButton(
-              onPressed: editorController.toggleAudioBar,
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-              style: IconButton.styleFrom(
-                backgroundColor:
-                    editorController.isAudioBarOpen ? tokens.accentSoft : null,
+          PopupMenuButton<String>(
+            tooltip: 'Quick Upload',
+            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+            onSelected: (String value) {
+              switch (value) {
+                case 'upload_pdf_tab':
+                  onUploadPdfAsNewTab();
+                case 'insert_pdf_current':
+                  onInsertPdf();
+                case 'import_noteflow':
+                  onImportBackupAsNewTab();
+              }
+            },
+            itemBuilder: (BuildContext context) => const <PopupMenuEntry<String>>[
+              PopupMenuItem<String>(
+                value: 'upload_pdf_tab',
+                child: Text('Upload PDF as New Tab'),
               ),
-              icon: Icon(
-                editorController.isAudioBarOpen ||
-                        editorController.audioNotes.isNotEmpty
-                    ? Icons.mic
-                    : Icons.mic_none_outlined,
+              PopupMenuItem<String>(
+                value: 'insert_pdf_current',
+                child: Text('Insert PDF into Current Notebook'),
+              ),
+              PopupMenuItem<String>(
+                value: 'import_noteflow',
+                child: Text('Import Notebook (.noteflow.json)'),
+              ),
+            ],
+            child: SizedBox(
+              width: 44,
+              height: 44,
+              child: Icon(
+                Icons.upload_file_outlined,
                 size: 19,
-                color: editorController.isAudioBarOpen
-                    ? tokens.accent
-                    : tokens.secondaryText,
+                color: tokens.secondaryText,
               ),
             ),
           ),
@@ -1457,6 +1648,8 @@ class _OpenNotebookTabsStrip extends StatelessWidget {
             constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
             onSelected: (String value) {
               switch (value) {
+                case 'audio':
+                  editorController.toggleAudioBar();
                 case 'grid':
                   onOpenPageGrid();
                 case 'add_page':
@@ -1480,6 +1673,10 @@ class _OpenNotebookTabsStrip extends StatelessWidget {
               }
             },
             itemBuilder: (BuildContext context) => const <PopupMenuEntry<String>>[
+              PopupMenuItem<String>(
+                value: 'audio',
+                child: Text('Audio Notes'),
+              ),
               PopupMenuItem<String>(
                 value: 'grid',
                 child: Text('All Pages Grid'),
@@ -1521,34 +1718,132 @@ class _NotebookTabChip extends StatelessWidget {
   const _NotebookTabChip({
     required this.notebook,
     required this.isActive,
+    required this.hasOtherTabs,
     required this.onTap,
     required this.onClose,
+    required this.onMenuSelected,
   });
 
   final Notebook notebook;
   final bool isActive;
+  final bool hasOtherTabs;
   final VoidCallback onTap;
   final VoidCallback onClose;
+  final ValueChanged<String> onMenuSelected;
 
   @override
   Widget build(BuildContext context) {
     final tokens = context.tokens;
-    return Material(
-      color: isActive ? tokens.cardSurface : Colors.transparent,
-      borderRadius: BorderRadius.circular(8),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(8),
+
+    if (isActive) {
+      return Material(
+        color: tokens.cardSurface,
+        borderRadius: BorderRadius.circular(20),
         child: Container(
-          constraints: const BoxConstraints(maxWidth: 170, minHeight: 34),
-          padding: const EdgeInsets.only(left: 10, right: 4),
+          constraints: const BoxConstraints(maxWidth: 210, minHeight: 34),
+          padding: const EdgeInsets.symmetric(horizontal: 6),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(20),
             border: Border.all(
-              color: isActive ? tokens.accent : tokens.hairlineDivider,
-              width: isActive ? 1.5 : tokens.hairlineWidth,
+              color: tokens.accent,
+              width: 1.5,
             ),
           ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Tooltip(
+                message: 'Close tab',
+                child: InkWell(
+                  onTap: onClose,
+                  borderRadius: BorderRadius.circular(12),
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: Icon(
+                      Icons.close,
+                      size: 14,
+                      color: tokens.secondaryText,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 2),
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  color: Color(notebook.coverColorValue),
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  notebook.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        color: tokens.primaryText,
+                        fontWeight: FontWeight.w600,
+                      ),
+                ),
+              ),
+              PopupMenuButton<String>(
+                tooltip: 'Tab options',
+                padding: EdgeInsets.zero,
+                onSelected: onMenuSelected,
+                itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+                  const PopupMenuItem<String>(
+                    value: 'switch_open',
+                    child: Text('Switch / Open Notebook...'),
+                  ),
+                  const PopupMenuItem<String>(
+                    value: 'upload_pdf',
+                    child: Text('Upload PDF as New Tab'),
+                  ),
+                  const PopupMenuItem<String>(
+                    value: 'import_backup',
+                    child: Text('Import Notebook (.noteflow.json)'),
+                  ),
+                  const PopupMenuDivider(),
+                  const PopupMenuItem<String>(
+                    value: 'close_tab',
+                    child: Text('Close Tab'),
+                  ),
+                  PopupMenuItem<String>(
+                    value: 'close_others',
+                    enabled: hasOtherTabs,
+                    child: const Text('Close Other Tabs'),
+                  ),
+                  const PopupMenuItem<String>(
+                    value: 'close_all',
+                    child: Text('Close All Tabs'),
+                  ),
+                ],
+                child: Padding(
+                  padding: const EdgeInsets.all(4),
+                  child: Icon(
+                    Icons.keyboard_arrow_down,
+                    size: 16,
+                    color: tokens.secondaryText,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Material(
+      color: Colors.transparent,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: Container(
+          constraints: const BoxConstraints(maxWidth: 160, minHeight: 34),
+          padding: const EdgeInsets.only(left: 10, right: 4),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
@@ -1567,9 +1862,8 @@ class _NotebookTabChip extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                        color:
-                            isActive ? tokens.primaryText : tokens.secondaryText,
-                        fontWeight: isActive ? FontWeight.w600 : FontWeight.w500,
+                        color: tokens.secondaryText,
+                        fontWeight: FontWeight.w500,
                       ),
                 ),
               ),

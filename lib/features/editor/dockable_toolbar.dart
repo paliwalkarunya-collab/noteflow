@@ -837,10 +837,14 @@ class _AnchoredToolPopover extends StatelessWidget {
               width: popoverWidth,
               constraints: BoxConstraints(maxHeight: maxPopoverHeight),
               decoration: BoxDecoration(
-                color: tokens.modalSurface,
-                borderRadius: BorderRadius.circular(12),
+                color: kind == _ToolPopoverKind.color
+                    ? const Color(0xFF1C1C1E)
+                    : tokens.modalSurface,
+                borderRadius: BorderRadius.circular(14),
                 border: Border.all(
-                  color: tokens.hairlineDivider,
+                  color: kind == _ToolPopoverKind.color
+                      ? const Color(0xFF38383A)
+                      : tokens.hairlineDivider,
                   width: tokens.hairlineWidth,
                 ),
                 boxShadow: <BoxShadow>[
@@ -852,10 +856,13 @@ class _AnchoredToolPopover extends StatelessWidget {
                 ],
               ),
               child: ListenableBuilder(
-                listenable: editorController,
+                listenable: Listenable.merge(<Listenable>[
+                  editorController,
+                  noteflowController,
+                ]),
                 builder: (BuildContext context, _) {
                   return SingleChildScrollView(
-                    padding: const EdgeInsets.all(14),
+                    padding: const EdgeInsets.all(12),
                     child: _buildContent(context, tokens),
                   );
                 },
@@ -1295,7 +1302,54 @@ class _TapePopoverBody extends StatelessWidget {
   }
 }
 
-class _ColorPopoverBody extends StatelessWidget {
+enum _ColorPopoverTab { grid, wheel, palettes, style }
+
+const List<({String name, List<int> colors})> _kCuratedColorPalettes =
+    <({String name, List<int> colors})>[
+  (
+    name: 'Dark Neon',
+    colors: <int>[0xFF00F5D4, 0xFFFF2A85, 0xFF8B5CF6, 0xFFFACC15, 0xFF38BDF8],
+  ),
+  (
+    name: 'Pastels',
+    colors: <int>[0xFFF9A8D4, 0xFFA7F3D0, 0xFFBFDBFE, 0xFFFDE68A, 0xFFDDD6FE],
+  ),
+  (
+    name: 'Classic Ink',
+    colors: <int>[0xFF1C1C1E, 0xFF2F5D8C, 0xFFC93B32, 0xFF2E7D5B, 0xFFD97706],
+  ),
+  (
+    name: 'Study Highlighters',
+    colors: <int>[0xFFFDE047, 0xFF86EFAC, 0xFF93C5FD, 0xFFF9A8D4, 0xFFFDBA74],
+  ),
+];
+
+List<List<int>> buildColorGridMatrix() {
+  final rows = <List<int>>[];
+  // Row 0: 12 grayscale steps (#FFFFFF -> #000000).
+  rows.add(<int>[
+    for (var col = 0; col < 12; col++)
+      () {
+        final v = (255 * (11 - col) / 11).round().clamp(0, 255);
+        return Color.fromARGB(255, v, v, v).toARGB32();
+      }(),
+  ]);
+  // Rows 1..9: 12 hues across columns, deep dark shades -> bright midtones -> light pastels.
+  for (var r = 0; r < 9; r++) {
+    final t = r / 8.0;
+    final lightness = (0.18 + t * 0.70).clamp(0.15, 0.90);
+    final saturation = (0.92 - (t - 0.5).abs() * 0.14).clamp(0.75, 0.96);
+    rows.add(<int>[
+      for (var col = 0; col < 12; col++)
+        HSLColor.fromAHSL(1.0, (col * 30.0) % 360.0, saturation, lightness)
+            .toColor()
+            .toARGB32(),
+    ]);
+  }
+  return rows;
+}
+
+class _ColorPopoverBody extends StatefulWidget {
   const _ColorPopoverBody({
     required this.noteflowController,
     required this.editorController,
@@ -1307,44 +1361,464 @@ class _ColorPopoverBody extends StatelessWidget {
   final VoidCallback onDismiss;
 
   @override
+  State<_ColorPopoverBody> createState() => _ColorPopoverBodyState();
+}
+
+class _ColorPopoverBodyState extends State<_ColorPopoverBody> {
+  static final List<List<int>> _gridMatrix = buildColorGridMatrix();
+  _ColorPopoverTab _activeTab = _ColorPopoverTab.grid;
+  int? _editingSlotIndex;
+
+  void _pinActiveColor() {
+    final activeColor = widget.editorController.activeColorValue;
+    final current = List<int>.from(
+      widget.noteflowController.settings.customPaletteColors,
+    );
+    final visibleSlots = current.take(5).toList();
+    if (visibleSlots.contains(activeColor)) {
+      return;
+    }
+    if (current.length < 5) {
+      current.add(activeColor);
+    } else {
+      current.remove(activeColor);
+      current.insert(0, activeColor);
+      if (current.length > 10) {
+        current.removeRange(10, current.length);
+      }
+    }
+    widget.noteflowController.setCustomPaletteColors(current);
+  }
+
+  void _replaceSlot(int index) {
+    final current = List<int>.from(
+      widget.noteflowController.settings.customPaletteColors,
+    );
+    if (index < 0 || index >= current.length) {
+      return;
+    }
+    current[index] = widget.editorController.activeColorValue;
+    widget.noteflowController.setCustomPaletteColors(current);
+    setState(() => _editingSlotIndex = null);
+  }
+
+  void _removeSlot(int index) {
+    final current = List<int>.from(
+      widget.noteflowController.settings.customPaletteColors,
+    );
+    if (current.length <= 1 || index < 0 || index >= current.length) {
+      return;
+    }
+    current.removeAt(index);
+    widget.noteflowController.setCustomPaletteColors(current);
+    setState(() => _editingSlotIndex = null);
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final palette = List<int>.from(
-      noteflowController.settings.customPaletteColors,
-    );
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        Text('Custom Ink Color', style: Theme.of(context).textTheme.titleSmall),
-        const SizedBox(height: 10),
-        HsvColorPickerPanel(
-          initialColorValue: editorController.activeColorValue,
-          savedSwatches: palette,
-          wheelDiameter: 140.0,
-          onColorChanged: editorController.setActiveColorValue,
-          onReplaceSwatch: (int index, int argb) {
-            if (index >= 0 && index < palette.length) {
-              palette[index] = argb;
-              noteflowController.setCustomPaletteColors(palette);
-              editorController.setActiveColorValue(argb);
-              onDismiss();
-            }
-          },
-          onAddAndUse: (int argb) {
-            if (!palette.contains(argb)) {
-              if (palette.length >= 10) {
-                palette[palette.length - 1] = argb;
-              } else {
-                palette.add(argb);
-              }
-              noteflowController.setCustomPaletteColors(palette);
-            }
-            editorController.setActiveColorValue(argb);
-            onDismiss();
-          },
+    final tokens = context.tokens;
+    final palette = widget.noteflowController.settings.customPaletteColors;
+    final railDots = palette.take(5).toList(growable: false);
+    final activeColor = widget.editorController.activeColorValue;
+
+    const darkFg = Color(0xFFF5F5F7);
+    const darkMuted = Color(0xFFAEAEB2);
+    const darkTrack = Color(0xFF2C2C2E);
+    const darkPill = Color(0xFF3A3A3C);
+    const darkBorder = Color(0xFF38383A);
+
+    final darkTheme = Theme.of(context).copyWith(
+      brightness: Brightness.dark,
+      colorScheme: Theme.of(context).colorScheme.copyWith(
+            brightness: Brightness.dark,
+            surface: const Color(0xFF2C2C2E),
+            onSurface: darkFg,
+          ),
+      inputDecorationTheme: const InputDecorationTheme(
+        labelStyle: TextStyle(color: darkMuted),
+        hintStyle: TextStyle(color: darkMuted),
+        enabledBorder: OutlineInputBorder(
+          borderSide: BorderSide(color: darkBorder),
         ),
-      ],
+        focusedBorder: OutlineInputBorder(
+          borderSide: BorderSide(color: Color(0xFF0A84FF)),
+        ),
+      ),
+      textTheme: Theme.of(context).textTheme.apply(
+            bodyColor: darkFg,
+            displayColor: darkFg,
+          ),
     );
+
+    return Theme(
+      data: darkTheme,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          // Persistent Palette dot row synced live with left tool rail dots.
+          Row(
+            children: <Widget>[
+              Text(
+                'Palette',
+                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      color: darkMuted,
+                      fontWeight: FontWeight.w600,
+                    ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Wrap(
+                  spacing: 4,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: <Widget>[
+                    for (var i = 0; i < railDots.length; i++)
+                      GestureDetector(
+                        onTap: () {
+                          setState(() => _editingSlotIndex = null);
+                          widget.editorController
+                              .setActiveColorValue(railDots[i]);
+                        },
+                        onLongPress: () {
+                          setState(() {
+                            _editingSlotIndex =
+                                _editingSlotIndex == i ? null : i;
+                          });
+                        },
+                        child: Container(
+                          width: 28,
+                          height: 28,
+                          padding: const EdgeInsets.all(2),
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: activeColor == railDots[i]
+                                  ? tokens.accent
+                                  : (_editingSlotIndex == i
+                                      ? Colors.white
+                                      : Colors.transparent),
+                              width: 2.0,
+                            ),
+                          ),
+                          child: Container(
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: Color(railDots[i]),
+                              border: Border.all(color: darkBorder),
+                            ),
+                          ),
+                        ),
+                      ),
+                    Tooltip(
+                      message: 'Pin current color',
+                      child: InkWell(
+                        onTap: _pinActiveColor,
+                        borderRadius: BorderRadius.circular(14),
+                        child: Container(
+                          width: 28,
+                          height: 28,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: darkTrack,
+                            border: Border.all(color: darkBorder),
+                          ),
+                          child: const Icon(
+                            Icons.add,
+                            size: 16,
+                            color: darkFg,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (_editingSlotIndex != null &&
+              _editingSlotIndex! < railDots.length) ...<Widget>[
+            const SizedBox(height: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: darkTrack,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      'Slot ${_editingSlotIndex! + 1}',
+                      style: const TextStyle(color: darkMuted, fontSize: 11),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => _replaceSlot(_editingSlotIndex!),
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(44, 32),
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      foregroundColor: tokens.accent,
+                    ),
+                    child: const Text('Replace', style: TextStyle(fontSize: 11)),
+                  ),
+                  if (palette.length > 1)
+                    TextButton(
+                      onPressed: () => _removeSlot(_editingSlotIndex!),
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(44, 32),
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        foregroundColor: const Color(0xFFFF453A),
+                      ),
+                      child: const Text('Remove', style: TextStyle(fontSize: 11)),
+                    ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
+          // 4-tab segmented pill: Grid | Wheel | Palettes | Style.
+          Container(
+            padding: const EdgeInsets.all(2),
+            decoration: BoxDecoration(
+              color: darkTrack,
+              borderRadius: BorderRadius.circular(9),
+            ),
+            child: Row(
+              children: <Widget>[
+                for (final entry in const <(_ColorPopoverTab, String)>[
+                  (_ColorPopoverTab.grid, 'Grid'),
+                  (_ColorPopoverTab.wheel, 'Wheel'),
+                  (_ColorPopoverTab.palettes, 'Palettes'),
+                  (_ColorPopoverTab.style, 'Style'),
+                ])
+                  Expanded(
+                    child: GestureDetector(
+                      onTap: () => setState(() => _activeTab = entry.$1),
+                      child: Container(
+                        height: 32,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: _activeTab == entry.$1
+                              ? darkPill
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(7),
+                        ),
+                        child: Text(
+                          entry.$2,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: _activeTab == entry.$1
+                                ? FontWeight.w600
+                                : FontWeight.w500,
+                            color: _activeTab == entry.$1 ? darkFg : darkMuted,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          _buildTabBody(context, tokens, activeColor, darkFg, darkMuted, darkTrack, darkBorder),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTabBody(
+    BuildContext context,
+    AppThemeTokens tokens,
+    int activeColor,
+    Color darkFg,
+    Color darkMuted,
+    Color darkTrack,
+    Color darkBorder,
+  ) {
+    switch (_activeTab) {
+      case _ColorPopoverTab.grid:
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: Column(
+            key: const Key('color-grid-matrix'),
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              for (var r = 0; r < _gridMatrix.length; r++)
+                Row(
+                  children: <Widget>[
+                    for (var c = 0; c < _gridMatrix[r].length; c++)
+                      Expanded(
+                        child: GestureDetector(
+                          key: ValueKey<String>('color-grid-cell-$r-$c'),
+                          onTap: () => widget.editorController
+                              .setActiveColorValue(_gridMatrix[r][c]),
+                          child: AspectRatio(
+                            aspectRatio: 1.08,
+                            child: Container(
+                              decoration: BoxDecoration(
+                                color: Color(_gridMatrix[r][c]),
+                                border: (_gridMatrix[r][c] & 0x00FFFFFF) ==
+                                        (activeColor & 0x00FFFFFF)
+                                    ? Border.all(
+                                        color: Colors.white,
+                                        width: 2.0,
+                                      )
+                                    : null,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+            ],
+          ),
+        );
+      case _ColorPopoverTab.wheel:
+        return HsvColorPickerPanel(
+          initialColorValue: activeColor,
+          showSwatchManager: false,
+          wheelDiameter: 140.0,
+          onColorChanged: widget.editorController.setActiveColorValue,
+        );
+      case _ColorPopoverTab.palettes:
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            for (final preset in _kCuratedColorPalettes) ...<Widget>[
+              InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: () {
+                  widget.noteflowController
+                      .setCustomPaletteColors(preset.colors);
+                  widget.editorController
+                      .setActiveColorValue(preset.colors.first);
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: darkTrack,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: darkBorder),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        preset.name,
+                        style: TextStyle(
+                          color: darkFg,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: <Widget>[
+                          for (final colorVal in preset.colors) ...<Widget>[
+                            Container(
+                              width: 22,
+                              height: 22,
+                              decoration: BoxDecoration(
+                                color: Color(colorVal),
+                                shape: BoxShape.circle,
+                                border: Border.all(color: darkBorder),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                          ],
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
+            ],
+          ],
+        );
+      case _ColorPopoverTab.style:
+        final editor = widget.editorController;
+        final isHighlighter = editor.activeTool == StrokeToolType.highlighter;
+        final maxWidth = isHighlighter ? 40.0 : 32.0;
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            _PopoverSliderRow(
+              label: 'Stroke Width',
+              valueLabel: '${editor.strokeWidth.toStringAsFixed(1)} pt',
+              value: editor.strokeWidth.clamp(1.0, maxWidth),
+              min: 1.0,
+              max: maxWidth,
+              onChanged: editor.setStrokeWidth,
+            ),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: <double>[1.5, 3.0, 6.0, 14.0].map((double w) {
+                final selected = (editor.strokeWidth - w).abs() < 0.25;
+                return OutlinedButton(
+                  onPressed: () => editor.setStrokeWidth(w),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(44, 36),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    side: BorderSide(
+                      color: selected ? tokens.accent : darkBorder,
+                    ),
+                    backgroundColor:
+                        selected ? tokens.accent.withValues(alpha: 0.2) : null,
+                  ),
+                  child: Text(
+                    '${w % 1 == 0 ? w.round() : w}pt',
+                    style: TextStyle(color: darkFg, fontSize: 11),
+                  ),
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 10),
+            if (isHighlighter)
+              _PopoverSliderRow(
+                label: 'Highlighter Opacity',
+                valueLabel: '${(editor.highlighterOpacity * 100).round()}%',
+                value: editor.highlighterOpacity,
+                min: 0.15,
+                max: 0.65,
+                onChanged: editor.setHighlighterOpacity,
+              )
+            else ...<Widget>[
+              Text(
+                'Brush Profile',
+                style: TextStyle(color: darkMuted, fontSize: 12),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: <Widget>[
+                  for (final entry in const <(BrushProfile, String)>[
+                    (BrushProfile.ballpoint, 'Ballpoint'),
+                    (BrushProfile.fountain, 'Fountain'),
+                    (BrushProfile.custom, 'Custom'),
+                  ])
+                    ChoiceChip(
+                      label: Text(entry.$2),
+                      selected: editor.activePenProfile == entry.$1,
+                      onSelected: (_) => editor.setActivePenProfile(entry.$1),
+                    ),
+                ],
+              ),
+            ],
+          ],
+        );
+    }
   }
 }
 

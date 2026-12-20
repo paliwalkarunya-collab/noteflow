@@ -636,25 +636,32 @@ void main() {
       await tester.ensureVisible(find.byTooltip('Custom color'));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull,
-          reason: 'Before opening HSV color popover at 420x800');
+          reason: 'Before opening color grid popover at 420x800');
       await tester.tap(find.byTooltip('Custom color'));
       await tester.pumpAndSettle();
-      expect(find.text('Custom Ink Color'), findsOneWidget);
-      expect(find.byType(HsvColorPickerPanel), findsOneWidget);
+      expect(find.byKey(const Key('color-grid-matrix')), findsOneWidget);
+      expect(find.text('Grid'), findsAtLeastNWidgets(1));
+      expect(find.text('Wheel'), findsOneWidget);
+      expect(find.text('Palettes'), findsOneWidget);
+      expect(find.text('Style'), findsOneWidget);
       expect(tester.takeException(), isNull,
-          reason: 'HSV color popover must not overflow at 420x800');
+          reason: '12x10 Color Grid popover must not overflow at 420x800');
 
-      // Tap a saved swatch inside the popover so Replace Swatch action also renders at 420x800.
-      final dialogSwatch = find.descendant(
-        of: find.byType(HsvColorPickerPanel),
-        matching: find.byType(InkWell),
-      ).first;
-      await tester.ensureVisible(dialogSwatch);
-      await tester.tap(dialogSwatch);
+      // Switch through Wheel, Palettes, and Style tabs at 420x800 with zero overflow.
+      await tester.tap(find.text('Wheel'));
       await tester.pumpAndSettle();
-      expect(find.text('Replace Swatch'), findsOneWidget);
-      expect(tester.takeException(), isNull,
-          reason: 'HSV color popover editing mode must not overflow at 420x800');
+      expect(find.byType(HsvColorPickerPanel), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.text('Palettes'));
+      await tester.pumpAndSettle();
+      expect(find.text('Dark Neon'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.text('Style'));
+      await tester.pumpAndSettle();
+      expect(find.text('Stroke Width'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets(

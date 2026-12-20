@@ -102,6 +102,24 @@ void main() {
         await tester.pumpAndSettle();
         expect(nf.openNotebookIds, isNot(contains(nb2.id)));
         expect(find.byKey(ValueKey<String>('page-surface-$pageId')), findsOneWidget);
+
+        // Verify persisted openNotebookIds in AppSettings and tab chevron menu actions.
+        final nb3 = nf.createNotebook(title: 'Chemistry');
+        nf.ensureOpenNotebookTab(nb3.id);
+        await tester.pumpAndSettle();
+        expect(nf.settings.openNotebookIds, containsAll(<String>[nf.notebooks.first.id, nb3.id]));
+
+        await tester.tap(find.byTooltip('Tab options'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Close Other Tabs'));
+        await tester.pumpAndSettle();
+        expect(nf.openNotebookIds, equals(<String>[nf.notebooks.first.id]));
+
+        await tester.tap(find.byTooltip('Tab options'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Close All Tabs'));
+        await tester.pumpAndSettle();
+        expect(nf.openNotebookIds, isEmpty);
       },
     );
 
@@ -216,17 +234,29 @@ void main() {
         expect(pages[0].paperColorValue, 0xFFFEF9E7);
         expect(pages[1].paperColorValue, kThemePaperColorSentinel);
 
-        // Open HSV Color Wheel popover from '+' button, enter Hex #2E7D5B, and Add & Use.
+        // Open 12x10 Color Grid popover from '+' button, switch to Wheel, enter Hex #12AB89, and pin to rail.
         await tester.ensureVisible(find.byTooltip('Custom color'));
         await tester.tap(find.byTooltip('Custom color'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('color-grid-matrix')), findsOneWidget);
+        expect(find.byKey(const Key('color-grid-cell-0-0')), findsOneWidget);
+        expect(find.byKey(const Key('color-grid-cell-9-11')), findsOneWidget);
+
+        await tester.tap(find.text('Wheel'));
         await tester.pumpAndSettle();
         expect(find.byType(HsvColorPickerPanel), findsOneWidget);
         await tester.enterText(find.byKey(const Key('hsv-hex-input')), '#12AB89');
         await tester.pumpAndSettle();
-        await tester.ensureVisible(find.text('Add & Use'));
-        await tester.tap(find.text('Add & Use'));
+        await tester.tap(find.byTooltip('Pin current color'));
         await tester.pumpAndSettle();
         expect(nf.settings.customPaletteColors, contains(0xFF12AB89));
+
+        // Switch to Palettes tab and apply Dark Neon -> syncs rail dots live.
+        await tester.tap(find.text('Palettes'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Dark Neon'));
+        await tester.pumpAndSettle();
+        expect(nf.settings.customPaletteColors.first, 0xFF00F5D4);
       },
     );
 

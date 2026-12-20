@@ -52,12 +52,14 @@ class AppSettings {
     this.smartPdfDarkMode = false,
     List<int> customPaletteColors = defaultPaletteColors,
     List<BrushPreset> brushPresets = BrushPreset.defaultPresets,
+    List<String> openNotebookIds = const <String>[],
   })  : customPaletteColors = List<int>.unmodifiable(
           customPaletteColors.isEmpty
               ? defaultPaletteColors
               : customPaletteColors,
         ),
-        brushPresets = List<BrushPreset>.unmodifiable(brushPresets);
+        brushPresets = List<BrushPreset>.unmodifiable(brushPresets),
+        openNotebookIds = List<String>.unmodifiable(openNotebookIds);
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
     final rawColors = json['customPaletteColors'] as List<dynamic>?;
@@ -72,6 +74,10 @@ class AppSettings {
               (dynamic e) => BrushPreset.fromJson(e as Map<String, dynamic>),
             )
             .toList();
+    final rawOpenTabs = json['openNotebookIds'] as List<dynamic>?;
+    final parsedOpenTabs = rawOpenTabs == null
+        ? const <String>[]
+        : rawOpenTabs.whereType<String>().toList();
     return AppSettings(
       themeMode: parseAppThemeMode(json['themeMode'] as String?),
       oledTrueBlack: json['oledTrueBlack'] as bool? ?? false,
@@ -90,6 +96,7 @@ class AppSettings {
       smartPdfDarkMode: json['smartPdfDarkMode'] as bool? ?? false,
       customPaletteColors: parsedColors,
       brushPresets: parsedPresets,
+      openNotebookIds: parsedOpenTabs,
     );
   }
 
@@ -113,6 +120,7 @@ class AppSettings {
   final bool smartPdfDarkMode;
   final List<int> customPaletteColors;
   final List<BrushPreset> brushPresets;
+  final List<String> openNotebookIds;
 
   AppSettings copyWith({
     AppThemeMode? themeMode,
@@ -127,6 +135,7 @@ class AppSettings {
     bool? smartPdfDarkMode,
     List<int>? customPaletteColors,
     List<BrushPreset>? brushPresets,
+    List<String>? openNotebookIds,
   }) {
     return AppSettings(
       themeMode: themeMode ?? this.themeMode,
@@ -145,6 +154,7 @@ class AppSettings {
       smartPdfDarkMode: smartPdfDarkMode ?? this.smartPdfDarkMode,
       customPaletteColors: customPaletteColors ?? this.customPaletteColors,
       brushPresets: brushPresets ?? this.brushPresets,
+      openNotebookIds: openNotebookIds ?? this.openNotebookIds,
     );
   }
 
@@ -162,6 +172,7 @@ class AppSettings {
       'customPaletteColors': customPaletteColors,
       'brushPresets':
           brushPresets.map((BrushPreset p) => p.toJson()).toList(),
+      if (openNotebookIds.isNotEmpty) 'openNotebookIds': openNotebookIds,
     };
   }
 
@@ -181,7 +192,8 @@ class AppSettings {
         other.pencilSqueezeAction == pencilSqueezeAction &&
         other.smartPdfDarkMode == smartPdfDarkMode &&
         listEquals(other.customPaletteColors, customPaletteColors) &&
-        listEquals(other.brushPresets, brushPresets);
+        listEquals(other.brushPresets, brushPresets) &&
+        listEquals(other.openNotebookIds, openNotebookIds);
   }
 
   @override
@@ -197,5 +209,6 @@ class AppSettings {
         smartPdfDarkMode,
         Object.hashAll(customPaletteColors),
         Object.hashAll(brushPresets),
+        Object.hashAll(openNotebookIds),
       );
 }
