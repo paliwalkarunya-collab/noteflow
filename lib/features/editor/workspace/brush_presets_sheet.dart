@@ -663,7 +663,6 @@ class _PresetNameDialogState extends State<_PresetNameDialog> {
         maxLength: 32,
         decoration: const InputDecoration(
           labelText: 'Preset name',
-          border: OutlineInputBorder(),
         ),
         onSubmitted: (String value) {
           Navigator.of(context).pop(value.trim());

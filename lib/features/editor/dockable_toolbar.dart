@@ -1042,7 +1042,7 @@ class _AnchoredToolPopover extends StatelessWidget {
                 ),
                 boxShadow: <BoxShadow>[
                   BoxShadow(
-                    color: tokens.shadowColor.withValues(alpha: 0.05),
+                    color: tokens.shadowColor,
                     blurRadius: 14,
                     offset: const Offset(0, 4),
                   ),

@@ -620,6 +620,8 @@ class _EditorScreenState extends State<EditorScreen> {
                     StudyTimerPill(
                       controller: _studyTimerController,
                       stageSize: stageSize,
+                      initialTop:
+                          dockEdge == ToolbarDockEdge.floating ? 72.0 : 12.0,
                       onClose: () => _editorController.setStudyTimerOpen(false),
                     ),
                 ],

@@ -187,11 +187,13 @@ class StudyTimerPill extends StatefulWidget {
     required this.controller,
     required this.stageSize,
     required this.onClose,
+    this.initialTop = 12.0,
   });
 
   final StudyTimerController controller;
   final Size stageSize;
   final VoidCallback onClose;
+  final double initialTop;
 
   static const double edgeMargin = 10.0;
   static const double bottomClearance = 70.0;
@@ -301,7 +303,7 @@ class _StudyTimerPillState extends State<StudyTimerPill> {
         widget.stageSize.width - estSize.width - 16.0,
       );
       _position = _clampPosition(
-        Offset(initialX, 12.0),
+        Offset(initialX, widget.initialTop),
         widget.stageSize,
         estSize,
       );
@@ -484,11 +486,13 @@ class _PhaseBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = context.tokens;
+    final isDark = tokens.mode == AppThemeMode.oledDark;
+    final breakColor = isDark ? const Color(0xFF5FB892) : const Color(0xFF2E7D5B);
     final bgColor = isBreak
-        ? const Color(0x1F2E7D5B)
+        ? breakColor.withValues(alpha: isDark ? 0.16 : 0.12)
         : (isActive ? tokens.accentSoft : tokens.cardSurface);
     final fgColor = isBreak
-        ? const Color(0xFF2E7D5B)
+        ? breakColor
         : (isActive ? tokens.accent : tokens.secondaryText);
 
     return Tooltip(
