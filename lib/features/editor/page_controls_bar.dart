@@ -8,9 +8,17 @@ class PageControlsBar extends StatelessWidget {
   const PageControlsBar({
     super.key,
     required this.editorController,
+    this.onInsertPdf,
+    this.showSmartPdfDarkToggle = false,
+    this.smartPdfDarkMode = false,
+    this.onToggleSmartPdfDarkMode,
   });
 
   final EditorController editorController;
+  final VoidCallback? onInsertPdf;
+  final bool showSmartPdfDarkToggle;
+  final bool smartPdfDarkMode;
+  final VoidCallback? onToggleSmartPdfDarkMode;
 
   @override
   Widget build(BuildContext context) {
@@ -89,6 +97,46 @@ class PageControlsBar extends StatelessWidget {
               icon: const Icon(Icons.add, size: 18),
               label: const Text('Page'),
             ),
+            if (onInsertPdf != null)
+              Tooltip(
+                message: 'Insert PDF pages',
+                child: IconButton(
+                  onPressed: onInsertPdf,
+                  padding: EdgeInsets.zero,
+                  constraints:
+                      const BoxConstraints(minWidth: 44, minHeight: 44),
+                  icon: Icon(
+                    Icons.picture_as_pdf_outlined,
+                    size: 19,
+                    color: tokens.secondaryText,
+                  ),
+                ),
+              ),
+            if (showSmartPdfDarkToggle && onToggleSmartPdfDarkMode != null)
+              Tooltip(
+                message: smartPdfDarkMode
+                    ? 'Disable Smart PDF Dark Mode'
+                    : 'Enable Smart PDF Dark Mode',
+                child: IconButton(
+                  onPressed: onToggleSmartPdfDarkMode,
+                  padding: EdgeInsets.zero,
+                  constraints:
+                      const BoxConstraints(minWidth: 44, minHeight: 44),
+                  style: IconButton.styleFrom(
+                    backgroundColor:
+                        smartPdfDarkMode ? tokens.accentSoft : null,
+                  ),
+                  icon: Icon(
+                    smartPdfDarkMode
+                        ? Icons.invert_colors
+                        : Icons.invert_colors_off_outlined,
+                    size: 19,
+                    color: smartPdfDarkMode
+                        ? tokens.accent
+                        : tokens.secondaryText,
+                  ),
+                ),
+              ),
             Container(
               width: tokens.hairlineWidth,
               height: 22,

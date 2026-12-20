@@ -1910,6 +1910,36 @@ class EditorController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Inserts imported PDF pages right after [afterIndex] (defaults to the
+  /// current page), re-indexes pages cleanly, and navigates to the first
+  /// inserted page. Returns the index of the first inserted page, or `-1` if
+  /// nothing was inserted.
+  int insertPdfPages(List<NotePage> pdfPages, {int? afterIndex}) {
+    final nb = notebook;
+    if (nb == null || pdfPages.isEmpty) {
+      return -1;
+    }
+    cancelStroke();
+    _lassoSelection = null;
+
+    final insertAt = nb.pages.isEmpty
+        ? 0
+        : ((afterIndex ?? currentPageIndex) + 1).clamp(0, nb.pages.length);
+    final merged = <NotePage>[
+      ...nb.pages.sublist(0, insertAt),
+      ...pdfPages,
+      ...nb.pages.sublist(insertAt),
+    ];
+    final reindexed = <NotePage>[
+      for (var i = 0; i < merged.length; i++) merged[i].copyWith(index: i),
+    ];
+    _noteflowController.updateNotebook(nb.copyWith(pages: reindexed));
+    _currentPageIndex = insertAt;
+    _normalizeActiveLayer();
+    notifyListeners();
+    return insertAt;
+  }
+
   void selectPage(int index) {
     final pageList = pages;
     if (index < 0 || index >= pageList.length) {

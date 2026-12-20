@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_theme_tokens.dart';
 import '../../models/models.dart';
 import '../../state/noteflow_controller.dart';
+import '../editor/pdf/pdf_import_service.dart';
 import 'library_sidebar.dart';
 import 'new_notebook_dialog.dart';
 import 'notebook_card.dart';
@@ -28,6 +29,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   late final TextEditingController _searchController;
   bool _isSidebarOpen = true;
+  bool _isImportingPdf = false;
 
   @override
   void initState() {
@@ -85,6 +87,45 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
   }
 
+  Future<void> _importPdfAsNotebook(BuildContext context) async {
+    if (_isImportingPdf) {
+      return;
+    }
+    setState(() => _isImportingPdf = true);
+    try {
+      final service = PdfImportService(pdfStorage: widget.controller.pdfStorage);
+      final result = await service.pickAndImportPdf();
+      if (result == null || !context.mounted) {
+        return;
+      }
+      final initialFolderId =
+          widget.controller.filterType == LibraryFilterType.folder
+              ? widget.controller.selectedFolderId
+              : null;
+      final notebook = widget.controller.createPdfNotebook(
+        title: result.title,
+        pages: result.pages,
+        folderId: initialFolderId,
+      );
+      if (context.mounted) {
+        widget.onOpenNotebook(context, notebook.id);
+      }
+    } catch (error) {
+      if (!context.mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not import PDF: $error'),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isImportingPdf = false);
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -93,6 +134,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
         final tokens = context.tokens;
         final width = MediaQuery.sizeOf(context).width;
         final isWide = width >= _wideBreakpoint;
+        final contentWidth =
+            isWide && _isSidebarOpen ? width - _sidebarWidth : width;
+        final showTopBarImportLabel = contentWidth >= 680;
         final notebooks = widget.controller.filteredNotebooks;
 
         return Scaffold(
@@ -127,14 +171,22 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    _buildTopBar(context, isWide: isWide),
+                    _buildTopBar(
+                      context,
+                      isWide: isWide,
+                      showImportButton: showTopBarImportLabel,
+                    ),
                     Divider(
                       height: tokens.hairlineWidth,
                       thickness: tokens.hairlineWidth,
                       color: tokens.hairlineDivider,
                     ),
                     Expanded(
-                      child: _buildLibraryBody(context, notebooks),
+                      child: _buildLibraryBody(
+                        context,
+                        notebooks,
+                        showHeaderImportButton: !showTopBarImportLabel,
+                      ),
                     ),
                   ],
                 ),
@@ -146,7 +198,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
   }
 
-  Widget _buildTopBar(BuildContext context, {required bool isWide}) {
+  Widget _buildTopBar(
+    BuildContext context, {
+    required bool isWide,
+    required bool showImportButton,
+  }) {
     final tokens = context.tokens;
     final settings = widget.controller.settings;
 
@@ -244,6 +300,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
                       case 'toggleTrueBlack':
                         widget.controller
                             .setOledTrueBlack(!settings.oledTrueBlack);
+                      case 'toggleSmartPdfDark':
+                        widget.controller.setSmartPdfDarkMode(
+                          !settings.smartPdfDarkMode,
+                        );
                     }
                   },
                   itemBuilder: (BuildContext context) {
@@ -270,11 +330,35 @@ class _LibraryScreenState extends State<LibraryScreen> {
                           checked: settings.oledTrueBlack,
                           child: const Text('True Black'),
                         ),
+                        CheckedPopupMenuItem<String>(
+                          value: 'toggleSmartPdfDark',
+                          checked: settings.smartPdfDarkMode,
+                          child: const Text('Smart PDF Dark Mode'),
+                        ),
                       ],
                     ];
                   },
                 ),
               ),
+              if (showImportButton) ...<Widget>[
+                const SizedBox(width: 6),
+                OutlinedButton.icon(
+                  onPressed:
+                      _isImportingPdf ? null : () => _importPdfAsNotebook(context),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: Size(tokens.minHitTarget, tokens.minHitTarget),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
+                  label: const Text('Import PDF'),
+                ),
+              ],
               const SizedBox(width: 6),
               FilledButton.icon(
                 onPressed: () => _openNewNotebookModal(context),
@@ -300,8 +384,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   Widget _buildLibraryBody(
     BuildContext context,
-    List<Notebook> notebooks,
-  ) {
+    List<Notebook> notebooks, {
+    required bool showHeaderImportButton,
+  }) {
     final tokens = context.tokens;
     final textTheme = Theme.of(context).textTheme;
     final hasActiveFilter =
@@ -345,6 +430,23 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   ],
                 ),
               ),
+              if (showHeaderImportButton)
+                Tooltip(
+                  message: 'Import PDF',
+                  child: IconButton(
+                    onPressed: _isImportingPdf
+                        ? null
+                        : () => _importPdfAsNotebook(context),
+                    constraints: BoxConstraints(
+                      minWidth: tokens.minHitTarget,
+                      minHeight: tokens.minHitTarget,
+                    ),
+                    icon: Icon(
+                      Icons.picture_as_pdf_outlined,
+                      color: tokens.primaryText,
+                    ),
+                  ),
+                ),
               if (hasActiveFilter)
                 TextButton(
                   onPressed: () {
@@ -453,13 +555,32 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 child: const Text('Show All Notes'),
               )
             else
-              FilledButton.icon(
-                onPressed: () => _openNewNotebookModal(context),
-                style: FilledButton.styleFrom(
-                  minimumSize: Size(tokens.minHitTarget, tokens.minHitTarget),
-                ),
-                icon: const Icon(Icons.add, size: 18),
-                label: const Text('New Notebook'),
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 10,
+                runSpacing: 10,
+                children: <Widget>[
+                  FilledButton.icon(
+                    onPressed: () => _openNewNotebookModal(context),
+                    style: FilledButton.styleFrom(
+                      minimumSize:
+                          Size(tokens.minHitTarget, tokens.minHitTarget),
+                    ),
+                    icon: const Icon(Icons.add, size: 18),
+                    label: const Text('New Notebook'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _isImportingPdf
+                        ? null
+                        : () => _importPdfAsNotebook(context),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize:
+                          Size(tokens.minHitTarget, tokens.minHitTarget),
+                    ),
+                    icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
+                    label: const Text('Import PDF'),
+                  ),
+                ],
               ),
           ],
         ),

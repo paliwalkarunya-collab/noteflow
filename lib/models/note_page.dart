@@ -72,6 +72,10 @@ class NotePage {
     this.pageSize = PageSize.a4,
     this.template = PaperTemplate.dotted,
     this.paperColorValue = kThemePaperColorSentinel,
+    this.pdfDocumentId,
+    this.pdfPageNumber,
+    this.customWidth,
+    this.customHeight,
     List<NoteLayer> layers = const <NoteLayer>[],
   }) : layers = List<NoteLayer>.unmodifiable(layers);
 
@@ -95,6 +99,10 @@ class NotePage {
       template: _parsePaperTemplate(json['template'] as String?),
       paperColorValue:
           (json['paperColorValue'] as num?)?.toInt() ?? kThemePaperColorSentinel,
+      pdfDocumentId: json['pdfDocumentId'] as String?,
+      pdfPageNumber: (json['pdfPageNumber'] as num?)?.toInt(),
+      customWidth: (json['customWidth'] as num?)?.toDouble(),
+      customHeight: (json['customHeight'] as num?)?.toDouble(),
       layers: safeLayers,
     );
   }
@@ -105,7 +113,24 @@ class NotePage {
   final PageSize pageSize;
   final PaperTemplate template;
   final int paperColorValue;
+  final String? pdfDocumentId;
+  final int? pdfPageNumber;
+  final double? customWidth;
+  final double? customHeight;
   final List<NoteLayer> layers;
+
+  bool get isPdfPage => pdfDocumentId != null && pdfPageNumber != null;
+
+  Size get effectiveLogicalSize {
+    if (pageSize == PageSize.custom &&
+        customWidth != null &&
+        customHeight != null &&
+        customWidth! > 0 &&
+        customHeight! > 0) {
+      return Size(customWidth!, customHeight!);
+    }
+    return pageSize.logicalSize;
+  }
 
   NotePage copyWith({
     String? id,
@@ -114,6 +139,12 @@ class NotePage {
     PageSize? pageSize,
     PaperTemplate? template,
     int? paperColorValue,
+    String? pdfDocumentId,
+    int? pdfPageNumber,
+    bool clearPdf = false,
+    double? customWidth,
+    double? customHeight,
+    bool clearCustomSize = false,
     List<NoteLayer>? layers,
   }) {
     return NotePage(
@@ -123,6 +154,10 @@ class NotePage {
       pageSize: pageSize ?? this.pageSize,
       template: template ?? this.template,
       paperColorValue: paperColorValue ?? this.paperColorValue,
+      pdfDocumentId: clearPdf ? null : (pdfDocumentId ?? this.pdfDocumentId),
+      pdfPageNumber: clearPdf ? null : (pdfPageNumber ?? this.pdfPageNumber),
+      customWidth: clearCustomSize ? null : (customWidth ?? this.customWidth),
+      customHeight: clearCustomSize ? null : (customHeight ?? this.customHeight),
       layers: layers ?? this.layers,
     );
   }
@@ -135,6 +170,10 @@ class NotePage {
       'pageSize': pageSize.name,
       'template': template.name,
       'paperColorValue': paperColorValue,
+      if (pdfDocumentId != null) 'pdfDocumentId': pdfDocumentId,
+      if (pdfPageNumber != null) 'pdfPageNumber': pdfPageNumber,
+      if (customWidth != null) 'customWidth': customWidth,
+      if (customHeight != null) 'customHeight': customHeight,
       'layers': layers.map((NoteLayer l) => l.toJson()).toList(),
     };
   }
@@ -151,6 +190,10 @@ class NotePage {
         other.pageSize == pageSize &&
         other.template == template &&
         other.paperColorValue == paperColorValue &&
+        other.pdfDocumentId == pdfDocumentId &&
+        other.pdfPageNumber == pdfPageNumber &&
+        other.customWidth == customWidth &&
+        other.customHeight == customHeight &&
         listEquals(other.layers, layers);
   }
 
@@ -162,6 +205,10 @@ class NotePage {
         pageSize,
         template,
         paperColorValue,
+        pdfDocumentId,
+        pdfPageNumber,
+        customWidth,
+        customHeight,
         Object.hashAll(layers),
       );
 }

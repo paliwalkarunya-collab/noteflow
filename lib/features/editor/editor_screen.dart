@@ -15,6 +15,9 @@ import 'ink_canvas_painter.dart';
 import 'layers_drawer.dart';
 import 'page_controls_bar.dart';
 import 'paper_template_painter.dart';
+import 'pdf/pdf_color_filter.dart';
+import 'pdf/pdf_import_service.dart';
+import 'pdf/pdf_page_backdrop.dart';
 
 class _StylusLockableTransformationController
     extends TransformationController {
@@ -93,6 +96,7 @@ class _EditorScreenState extends State<EditorScreen> {
   Matrix4 _initialTransform = Matrix4.identity();
   bool _hasInitializedViewport = false;
   String? _lastPageLayoutKey;
+  bool _isImportingPdf = false;
   bool _isDarkPaper = false;
   Color _accentColor = const Color(0xFF2F5D8C);
   Color _neutralColor = const Color(0xFF48484A);
@@ -140,10 +144,52 @@ class _EditorScreenState extends State<EditorScreen> {
     _editorController.setZoomScale(1.0);
   }
 
+  Future<void> _handleInsertPdfPages() async {
+    if (_isImportingPdf) {
+      return;
+    }
+    setState(() => _isImportingPdf = true);
+    try {
+      final service = PdfImportService(pdfStorage: widget.controller.pdfStorage);
+      final result = await service.pickAndImportPdf(
+        startIndex: _editorController.currentPageIndex + 1,
+      );
+      if (result == null || !mounted) {
+        return;
+      }
+      final insertedIndex = _editorController.insertPdfPages(result.pages);
+      if (insertedIndex >= 0 && mounted) {
+        final count = result.pages.length;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              count == 1
+                  ? 'Inserted 1 PDF page'
+                  : 'Inserted $count PDF pages',
+            ),
+          ),
+        );
+      }
+    } catch (error) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not insert PDF: $error'),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isImportingPdf = false);
+      }
+    }
+  }
+
   Matrix4 _computeInitialTransform(Size viewportSize, NotePage page) {
     final canvasSize = page.canvasMode == CanvasMode.infiniteCanvas
         ? _infiniteCanvasSize
-        : page.pageSize.logicalSize;
+        : page.effectiveLogicalSize;
     if (page.canvasMode == CanvasMode.infiniteCanvas) {
       final dx = (viewportSize.width * 0.5) - (canvasSize.width * 0.5);
       final dy = (viewportSize.height * 0.5) - (canvasSize.height * 0.5);
@@ -160,7 +206,9 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   void _scheduleViewportTransform(Size viewportSize, NotePage page) {
-    final layoutKey = '${page.id}:${page.canvasMode.name}:${page.pageSize.name}';
+    final size = page.effectiveLogicalSize;
+    final layoutKey =
+        '${page.id}:${page.canvasMode.name}:${page.pageSize.name}:${size.width}x${size.height}';
     if (_hasInitializedViewport && _lastPageLayoutKey == layoutKey) {
       return;
     }
@@ -514,6 +562,15 @@ class _EditorScreenState extends State<EditorScreen> {
                     child: Center(
                       child: PageControlsBar(
                         editorController: _editorController,
+                        onInsertPdf: _handleInsertPdfPages,
+                        showSmartPdfDarkToggle: page.isPdfPage &&
+                            tokens.mode == AppThemeMode.oledDark,
+                        smartPdfDarkMode:
+                            widget.controller.settings.smartPdfDarkMode,
+                        onToggleSmartPdfDarkMode: () => widget.controller
+                            .setSmartPdfDarkMode(
+                          !widget.controller.settings.smartPdfDarkMode,
+                        ),
                       ),
                     ),
                   ),
@@ -582,11 +639,17 @@ class _EditorScreenState extends State<EditorScreen> {
   ) {
     final isInfinite = page.canvasMode == CanvasMode.infiniteCanvas;
     final canvasSize =
-        isInfinite ? _infiniteCanvasSize : page.pageSize.logicalSize;
+        isInfinite ? _infiniteCanvasSize : page.effectiveLogicalSize;
     final paperColor = page.paperColorValue == kThemePaperColorSentinel
         ? tokens.paperSurface
         : Color(page.paperColorValue);
-    _isDarkPaper = paperColor.computeLuminance() < 0.35;
+    final invertPdf = shouldApplySmartPdfDarkMode(
+      smartPdfDarkMode: widget.controller.settings.smartPdfDarkMode,
+      themeMode: tokens.mode,
+    );
+    _isDarkPaper = page.isPdfPage
+        ? invertPdf
+        : paperColor.computeLuminance() < 0.35;
     final pencilOnly = widget.controller.settings.applePencilOnly;
     if (!pencilOnly &&
         (_transformationController.isLocked ||
@@ -670,6 +733,17 @@ class _EditorScreenState extends State<EditorScreen> {
                               ),
                             ),
                           ),
+                          if (page.isPdfPage)
+                            RepaintBoundary(
+                              child: PdfPageBackdrop(
+                                pdfStorage: widget.controller.pdfStorage,
+                                pdfDocumentId: page.pdfDocumentId!,
+                                pdfPageNumber: page.pdfPageNumber!,
+                                size: canvasSize,
+                                invertColors: invertPdf,
+                                fallbackPaperColor: paperColor,
+                              ),
+                            ),
                           RepaintBoundary(
                             child: CustomPaint(
                               size: canvasSize,

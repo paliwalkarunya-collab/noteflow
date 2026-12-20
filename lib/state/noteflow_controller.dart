@@ -1,20 +1,29 @@
+import 'dart:async' show unawaited;
+
 import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
 import '../core/theme/app_theme_tokens.dart';
 import '../models/models.dart';
 import '../storage/notebook_repository.dart';
+import '../storage/pdf_storage.dart';
+import '../storage/pdf_storage_factory.dart';
 
 enum LibraryFilterType { all, pinned, folder, tag }
 
 class NoteflowController extends ChangeNotifier {
   NoteflowController({
     required this.repository,
+    PdfStorage? pdfStorage,
     Uuid? uuid,
-  }) : _uuid = uuid ?? const Uuid();
+  })  : _pdfStorage = pdfStorage ?? createDefaultPdfStorage(),
+        _uuid = uuid ?? const Uuid();
 
   final NotebookRepository repository;
+  final PdfStorage _pdfStorage;
   final Uuid _uuid;
+
+  PdfStorage get pdfStorage => _pdfStorage;
 
   List<Notebook> _notebooks = <Notebook>[];
   List<NoteFolder> _folders = <NoteFolder>[];
@@ -103,6 +112,35 @@ class NoteflowController extends ChangeNotifier {
     return notebook;
   }
 
+  Notebook createPdfNotebook({
+    required String title,
+    required List<NotePage> pages,
+    String? folderId,
+    List<String> tags = const <String>[],
+    int coverColorValue = 0xFF2F5D8C,
+  }) {
+    final trimmedTitle = title.trim();
+    final safeTitle = trimmedTitle.isEmpty ? 'Imported PDF' : trimmedTitle;
+    final now = DateTime.now();
+    final indexedPages = <NotePage>[
+      for (var i = 0; i < pages.length; i++) pages[i].copyWith(index: i),
+    ];
+    final notebook = Notebook(
+      id: _uuid.v4(),
+      title: safeTitle,
+      folderId: folderId,
+      tags: tags,
+      pinned: false,
+      coverColorValue: coverColorValue,
+      createdAt: now,
+      updatedAt: now,
+      pages: indexedPages,
+    );
+    _notebooks.add(notebook);
+    _persistAndNotify();
+    return notebook;
+  }
+
   void updateNotebook(Notebook updated) {
     final index = _notebooks.indexWhere((Notebook n) => n.id == updated.id);
     if (index == -1) {
@@ -113,11 +151,28 @@ class NoteflowController extends ChangeNotifier {
   }
 
   void deleteNotebook(String notebookId) {
-    final before = _notebooks.length;
-    _notebooks.removeWhere((Notebook n) => n.id == notebookId);
-    if (_notebooks.length != before) {
-      _persistAndNotify();
+    final targetIndex = _notebooks.indexWhere((Notebook n) => n.id == notebookId);
+    if (targetIndex == -1) {
+      return;
     }
+    final removed = _notebooks.removeAt(targetIndex);
+    final candidatePdfIds = removed.pages
+        .map((NotePage p) => p.pdfDocumentId)
+        .whereType<String>()
+        .toSet();
+    if (candidatePdfIds.isNotEmpty) {
+      final stillReferenced = <String>{
+        for (final nb in _notebooks)
+          for (final p in nb.pages)
+            if (p.pdfDocumentId != null) p.pdfDocumentId!,
+      };
+      for (final pdfId in candidatePdfIds) {
+        if (!stillReferenced.contains(pdfId)) {
+          unawaited(_pdfStorage.deletePdfBytes(pdfId));
+        }
+      }
+    }
+    _persistAndNotify();
   }
 
   void togglePinNotebook(String notebookId) {
@@ -260,6 +315,14 @@ class NoteflowController extends ChangeNotifier {
       return;
     }
     _settings = _settings.copyWith(applePencilOnly: enabled);
+    _persistAndNotify();
+  }
+
+  void setSmartPdfDarkMode(bool enabled) {
+    if (_settings.smartPdfDarkMode == enabled) {
+      return;
+    }
+    _settings = _settings.copyWith(smartPdfDarkMode: enabled);
     _persistAndNotify();
   }
 

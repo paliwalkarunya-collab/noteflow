@@ -22,6 +22,7 @@ class AppSettings {
     this.oledTrueBlack = false,
     this.toolbarDockEdge = ToolbarDockEdge.top,
     this.applePencilOnly = false,
+    this.smartPdfDarkMode = false,
     List<int> customPaletteColors = defaultPaletteColors,
   }) : customPaletteColors = List<int>.unmodifiable(
           customPaletteColors.isEmpty
@@ -39,6 +40,7 @@ class AppSettings {
       oledTrueBlack: json['oledTrueBlack'] as bool? ?? false,
       toolbarDockEdge: _parseToolbarDockEdge(json['toolbarDockEdge'] as String?),
       applePencilOnly: json['applePencilOnly'] as bool? ?? false,
+      smartPdfDarkMode: json['smartPdfDarkMode'] as bool? ?? false,
       customPaletteColors: parsedColors,
     );
   }
@@ -56,6 +58,7 @@ class AppSettings {
   final bool oledTrueBlack;
   final ToolbarDockEdge toolbarDockEdge;
   final bool applePencilOnly;
+  final bool smartPdfDarkMode;
   final List<int> customPaletteColors;
 
   AppSettings copyWith({
@@ -63,6 +66,7 @@ class AppSettings {
     bool? oledTrueBlack,
     ToolbarDockEdge? toolbarDockEdge,
     bool? applePencilOnly,
+    bool? smartPdfDarkMode,
     List<int>? customPaletteColors,
   }) {
     return AppSettings(
@@ -70,6 +74,7 @@ class AppSettings {
       oledTrueBlack: oledTrueBlack ?? this.oledTrueBlack,
       toolbarDockEdge: toolbarDockEdge ?? this.toolbarDockEdge,
       applePencilOnly: applePencilOnly ?? this.applePencilOnly,
+      smartPdfDarkMode: smartPdfDarkMode ?? this.smartPdfDarkMode,
       customPaletteColors: customPaletteColors ?? this.customPaletteColors,
     );
   }
@@ -80,6 +85,7 @@ class AppSettings {
       'oledTrueBlack': oledTrueBlack,
       'toolbarDockEdge': toolbarDockEdge.name,
       'applePencilOnly': applePencilOnly,
+      'smartPdfDarkMode': smartPdfDarkMode,
       'customPaletteColors': customPaletteColors,
     };
   }
@@ -94,6 +100,7 @@ class AppSettings {
         other.oledTrueBlack == oledTrueBlack &&
         other.toolbarDockEdge == toolbarDockEdge &&
         other.applePencilOnly == applePencilOnly &&
+        other.smartPdfDarkMode == smartPdfDarkMode &&
         listEquals(other.customPaletteColors, customPaletteColors);
   }
 
@@ -103,6 +110,7 @@ class AppSettings {
         oledTrueBlack,
         toolbarDockEdge,
         applePencilOnly,
+        smartPdfDarkMode,
         Object.hashAll(customPaletteColors),
       );
 }
