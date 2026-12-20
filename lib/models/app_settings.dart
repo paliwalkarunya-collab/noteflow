@@ -1,8 +1,9 @@
 import 'package:flutter/foundation.dart';
 
 import '../core/theme/app_theme_tokens.dart';
+import 'brush_preset.dart';
 
-enum ToolbarDockEdge { top, bottom, left, right }
+enum ToolbarDockEdge { top, bottom, left, right, floating }
 
 ToolbarDockEdge _parseToolbarDockEdge(String? raw) {
   if (raw == null || raw.isEmpty) {
@@ -21,27 +22,42 @@ class AppSettings {
     this.themeMode = AppThemeMode.lightPaper,
     this.oledTrueBlack = false,
     this.toolbarDockEdge = ToolbarDockEdge.top,
+    this.floatingToolbarX,
+    this.floatingToolbarY,
     this.applePencilOnly = false,
     this.smartPdfDarkMode = false,
     List<int> customPaletteColors = defaultPaletteColors,
-  }) : customPaletteColors = List<int>.unmodifiable(
+    List<BrushPreset> brushPresets = BrushPreset.defaultPresets,
+  })  : customPaletteColors = List<int>.unmodifiable(
           customPaletteColors.isEmpty
               ? defaultPaletteColors
               : customPaletteColors,
-        );
+        ),
+        brushPresets = List<BrushPreset>.unmodifiable(brushPresets);
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
     final rawColors = json['customPaletteColors'] as List<dynamic>?;
     final parsedColors = rawColors == null || rawColors.isEmpty
         ? defaultPaletteColors
         : rawColors.map((dynamic e) => (e as num).toInt()).toList();
+    final rawPresets = json['brushPresets'] as List<dynamic>?;
+    final parsedPresets = rawPresets == null || rawPresets.isEmpty
+        ? BrushPreset.defaultPresets
+        : rawPresets
+            .map(
+              (dynamic e) => BrushPreset.fromJson(e as Map<String, dynamic>),
+            )
+            .toList();
     return AppSettings(
       themeMode: parseAppThemeMode(json['themeMode'] as String?),
       oledTrueBlack: json['oledTrueBlack'] as bool? ?? false,
       toolbarDockEdge: _parseToolbarDockEdge(json['toolbarDockEdge'] as String?),
+      floatingToolbarX: (json['floatingToolbarX'] as num?)?.toDouble(),
+      floatingToolbarY: (json['floatingToolbarY'] as num?)?.toDouble(),
       applePencilOnly: json['applePencilOnly'] as bool? ?? false,
       smartPdfDarkMode: json['smartPdfDarkMode'] as bool? ?? false,
       customPaletteColors: parsedColors,
+      brushPresets: parsedPresets,
     );
   }
 
@@ -57,25 +73,39 @@ class AppSettings {
   final AppThemeMode themeMode;
   final bool oledTrueBlack;
   final ToolbarDockEdge toolbarDockEdge;
+  final double? floatingToolbarX;
+  final double? floatingToolbarY;
   final bool applePencilOnly;
   final bool smartPdfDarkMode;
   final List<int> customPaletteColors;
+  final List<BrushPreset> brushPresets;
 
   AppSettings copyWith({
     AppThemeMode? themeMode,
     bool? oledTrueBlack,
     ToolbarDockEdge? toolbarDockEdge,
+    double? floatingToolbarX,
+    double? floatingToolbarY,
+    bool clearFloatingToolbarPosition = false,
     bool? applePencilOnly,
     bool? smartPdfDarkMode,
     List<int>? customPaletteColors,
+    List<BrushPreset>? brushPresets,
   }) {
     return AppSettings(
       themeMode: themeMode ?? this.themeMode,
       oledTrueBlack: oledTrueBlack ?? this.oledTrueBlack,
       toolbarDockEdge: toolbarDockEdge ?? this.toolbarDockEdge,
+      floatingToolbarX: clearFloatingToolbarPosition
+          ? null
+          : (floatingToolbarX ?? this.floatingToolbarX),
+      floatingToolbarY: clearFloatingToolbarPosition
+          ? null
+          : (floatingToolbarY ?? this.floatingToolbarY),
       applePencilOnly: applePencilOnly ?? this.applePencilOnly,
       smartPdfDarkMode: smartPdfDarkMode ?? this.smartPdfDarkMode,
       customPaletteColors: customPaletteColors ?? this.customPaletteColors,
+      brushPresets: brushPresets ?? this.brushPresets,
     );
   }
 
@@ -84,9 +114,13 @@ class AppSettings {
       'themeMode': themeMode.name,
       'oledTrueBlack': oledTrueBlack,
       'toolbarDockEdge': toolbarDockEdge.name,
+      if (floatingToolbarX != null) 'floatingToolbarX': floatingToolbarX,
+      if (floatingToolbarY != null) 'floatingToolbarY': floatingToolbarY,
       'applePencilOnly': applePencilOnly,
       'smartPdfDarkMode': smartPdfDarkMode,
       'customPaletteColors': customPaletteColors,
+      'brushPresets':
+          brushPresets.map((BrushPreset p) => p.toJson()).toList(),
     };
   }
 
@@ -99,9 +133,12 @@ class AppSettings {
         other.themeMode == themeMode &&
         other.oledTrueBlack == oledTrueBlack &&
         other.toolbarDockEdge == toolbarDockEdge &&
+        other.floatingToolbarX == floatingToolbarX &&
+        other.floatingToolbarY == floatingToolbarY &&
         other.applePencilOnly == applePencilOnly &&
         other.smartPdfDarkMode == smartPdfDarkMode &&
-        listEquals(other.customPaletteColors, customPaletteColors);
+        listEquals(other.customPaletteColors, customPaletteColors) &&
+        listEquals(other.brushPresets, brushPresets);
   }
 
   @override
@@ -109,8 +146,11 @@ class AppSettings {
         themeMode,
         oledTrueBlack,
         toolbarDockEdge,
+        floatingToolbarX,
+        floatingToolbarY,
         applePencilOnly,
         smartPdfDarkMode,
         Object.hashAll(customPaletteColors),
+        Object.hashAll(brushPresets),
       );
 }

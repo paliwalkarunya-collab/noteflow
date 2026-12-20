@@ -72,6 +72,10 @@ class NotePage {
     this.canvasMode = CanvasMode.fixedPage,
     this.pageSize = PageSize.a4,
     this.template = PaperTemplate.dotted,
+    this.templateSpacing,
+    this.templateLineOpacity = 1.0,
+    this.templateLineColorValue,
+    this.showMarginLine = true,
     this.paperColorValue = kThemePaperColorSentinel,
     this.pdfDocumentId,
     this.pdfPageNumber,
@@ -108,6 +112,13 @@ class NotePage {
       canvasMode: _parseCanvasMode(json['canvasMode'] as String?),
       pageSize: _parsePageSize(json['pageSize'] as String?),
       template: _parsePaperTemplate(json['template'] as String?),
+      templateSpacing: (json['templateSpacing'] as num?)?.toDouble(),
+      templateLineOpacity:
+          ((json['templateLineOpacity'] as num?)?.toDouble() ?? 1.0)
+              .clamp(0.1, 1.0)
+              .toDouble(),
+      templateLineColorValue: (json['templateLineColorValue'] as num?)?.toInt(),
+      showMarginLine: (json['showMarginLine'] as bool?) ?? true,
       paperColorValue:
           (json['paperColorValue'] as num?)?.toInt() ?? kThemePaperColorSentinel,
       pdfDocumentId: json['pdfDocumentId'] as String?,
@@ -121,11 +132,18 @@ class NotePage {
     );
   }
 
+  static const double minTemplateSpacing = 12.0;
+  static const double maxTemplateSpacing = 64.0;
+
   final String id;
   final int index;
   final CanvasMode canvasMode;
   final PageSize pageSize;
   final PaperTemplate template;
+  final double? templateSpacing;
+  final double templateLineOpacity;
+  final int? templateLineColorValue;
+  final bool showMarginLine;
   final int paperColorValue;
   final String? pdfDocumentId;
   final int? pdfPageNumber;
@@ -135,6 +153,13 @@ class NotePage {
   final List<StudyTape> tapes;
   final bool bookmarked;
   final String? bookmarkLabel;
+
+  double get effectiveTemplateSpacing {
+    final fallback = template == PaperTemplate.lined ? 28.0 : 24.0;
+    return (templateSpacing ?? fallback)
+        .clamp(minTemplateSpacing, maxTemplateSpacing)
+        .toDouble();
+  }
 
   bool get isPdfPage => pdfDocumentId != null && pdfPageNumber != null;
 
@@ -155,6 +180,12 @@ class NotePage {
     CanvasMode? canvasMode,
     PageSize? pageSize,
     PaperTemplate? template,
+    double? templateSpacing,
+    bool clearTemplateSpacing = false,
+    double? templateLineOpacity,
+    int? templateLineColorValue,
+    bool clearTemplateLineColor = false,
+    bool? showMarginLine,
     int? paperColorValue,
     String? pdfDocumentId,
     int? pdfPageNumber,
@@ -174,6 +205,14 @@ class NotePage {
       canvasMode: canvasMode ?? this.canvasMode,
       pageSize: pageSize ?? this.pageSize,
       template: template ?? this.template,
+      templateSpacing: clearTemplateSpacing
+          ? null
+          : (templateSpacing ?? this.templateSpacing),
+      templateLineOpacity: templateLineOpacity ?? this.templateLineOpacity,
+      templateLineColorValue: clearTemplateLineColor
+          ? null
+          : (templateLineColorValue ?? this.templateLineColorValue),
+      showMarginLine: showMarginLine ?? this.showMarginLine,
       paperColorValue: paperColorValue ?? this.paperColorValue,
       pdfDocumentId: clearPdf ? null : (pdfDocumentId ?? this.pdfDocumentId),
       pdfPageNumber: clearPdf ? null : (pdfPageNumber ?? this.pdfPageNumber),
@@ -194,6 +233,12 @@ class NotePage {
       'canvasMode': canvasMode.name,
       'pageSize': pageSize.name,
       'template': template.name,
+      if (templateSpacing != null) 'templateSpacing': templateSpacing,
+      if (templateLineOpacity != 1.0)
+        'templateLineOpacity': templateLineOpacity,
+      if (templateLineColorValue != null)
+        'templateLineColorValue': templateLineColorValue,
+      if (!showMarginLine) 'showMarginLine': showMarginLine,
       'paperColorValue': paperColorValue,
       if (pdfDocumentId != null) 'pdfDocumentId': pdfDocumentId,
       if (pdfPageNumber != null) 'pdfPageNumber': pdfPageNumber,
@@ -217,6 +262,10 @@ class NotePage {
         other.canvasMode == canvasMode &&
         other.pageSize == pageSize &&
         other.template == template &&
+        other.templateSpacing == templateSpacing &&
+        other.templateLineOpacity == templateLineOpacity &&
+        other.templateLineColorValue == templateLineColorValue &&
+        other.showMarginLine == showMarginLine &&
         other.paperColorValue == paperColorValue &&
         other.pdfDocumentId == pdfDocumentId &&
         other.pdfPageNumber == pdfPageNumber &&
@@ -235,6 +284,10 @@ class NotePage {
         canvasMode,
         pageSize,
         template,
+        templateSpacing,
+        templateLineOpacity,
+        templateLineColorValue,
+        showMarginLine,
         paperColorValue,
         pdfDocumentId,
         pdfPageNumber,

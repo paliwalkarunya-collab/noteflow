@@ -6,6 +6,7 @@ import '../../core/theme/app_theme_tokens.dart';
 import '../../models/models.dart';
 import '../../state/noteflow_controller.dart';
 import 'editor_controller.dart';
+import 'workspace/brush_presets_sheet.dart';
 
 enum _ToolPopoverKind { pen, highlighter, eraser, lasso, tape }
 
@@ -16,12 +17,22 @@ class DockableToolbar extends StatefulWidget {
     required this.editorController,
     required this.onBack,
     required this.onResetZoom,
+    this.dismissPopoverListenable,
+    this.onFloatDragStart,
+    this.onFloatDragUpdate,
+    this.onFloatDragEnd,
+    this.onFloatDragCancel,
   });
 
   final NoteflowController noteflowController;
   final EditorController editorController;
   final VoidCallback onBack;
   final VoidCallback onResetZoom;
+  final Listenable? dismissPopoverListenable;
+  final GestureDragStartCallback? onFloatDragStart;
+  final GestureDragUpdateCallback? onFloatDragUpdate;
+  final GestureDragEndCallback? onFloatDragEnd;
+  final GestureDragCancelCallback? onFloatDragCancel;
 
   @override
   State<DockableToolbar> createState() => _DockableToolbarState();
@@ -40,7 +51,29 @@ class _DockableToolbarState extends State<DockableToolbar> {
   Size? _lastViewportSize;
 
   @override
+  void initState() {
+    super.initState();
+    widget.dismissPopoverListenable?.addListener(_onExternalDismiss);
+  }
+
+  @override
+  void didUpdateWidget(covariant DockableToolbar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.dismissPopoverListenable != widget.dismissPopoverListenable) {
+      oldWidget.dismissPopoverListenable?.removeListener(_onExternalDismiss);
+      widget.dismissPopoverListenable?.addListener(_onExternalDismiss);
+    }
+  }
+
+  void _onExternalDismiss() {
+    if (_popoverEntry != null) {
+      _closePopover();
+    }
+  }
+
+  @override
   void dispose() {
+    widget.dismissPopoverListenable?.removeListener(_onExternalDismiss);
     _closePopover(notify: false);
     super.dispose();
   }
@@ -98,8 +131,20 @@ class _DockableToolbarState extends State<DockableToolbar> {
           anchorRect: anchorRect,
           dockEdge: dockEdge,
           kind: kind,
+          noteflowController: widget.noteflowController,
           editorController: widget.editorController,
           onDismiss: _closePopover,
+          onOpenBrushManager: () {
+            _closePopover();
+            if (!mounted) {
+              return;
+            }
+            showBrushPresetsSheet(
+              context,
+              noteflowController: widget.noteflowController,
+              editorController: widget.editorController,
+            );
+          },
         );
       },
     );
@@ -166,8 +211,10 @@ class _DockableToolbarState extends State<DockableToolbar> {
     _lastDockEdge = dockEdge;
     _lastViewportSize = viewportSize;
 
+    final isFloating = dockEdge == ToolbarDockEdge.floating;
     final isHorizontal = dockEdge == ToolbarDockEdge.top ||
-        dockEdge == ToolbarDockEdge.bottom;
+        dockEdge == ToolbarDockEdge.bottom ||
+        isFloating;
     final paletteColors = noteflowController.settings.customPaletteColors;
     final page = editorController.currentPage;
     final pencilOnly = noteflowController.settings.applePencilOnly;
@@ -265,6 +312,18 @@ class _DockableToolbarState extends State<DockableToolbar> {
         onPressed: _handleTapeTap,
       ),
       _ToolbarDivider(isHorizontal: isHorizontal),
+      _ToolbarIconButton(
+        icon: Icons.style_outlined,
+        tooltip: 'Brush Presets',
+        onPressed: () {
+          _closePopover(notify: false);
+          showBrushPresetsSheet(
+            context,
+            noteflowController: noteflowController,
+            editorController: editorController,
+          );
+        },
+      ),
       for (final colorValue in paletteColors)
         _ColorSwatchButton(
           colorValue: colorValue,
@@ -335,52 +394,126 @@ class _DockableToolbarState extends State<DockableToolbar> {
           editorController.toggleLayersDrawer();
         },
       ),
-      PopupMenuButton<ToolbarDockEdge>(
-        tooltip: 'Dock toolbar edge',
-        initialValue: dockEdge,
-        onSelected: (ToolbarDockEdge edge) {
-          _closePopover(notify: false);
-          noteflowController.setToolbarDockEdge(edge);
-        },
-        constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-        itemBuilder: (BuildContext context) {
-          return <PopupMenuEntry<ToolbarDockEdge>>[
-            for (final edge in ToolbarDockEdge.values)
-              PopupMenuItem<ToolbarDockEdge>(
-                value: edge,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Icon(
-                      edge == dockEdge ? Icons.check : _dockIcon(edge),
-                      size: 18,
-                      color: edge == dockEdge
-                          ? tokens.accent
-                          : tokens.secondaryText,
-                    ),
-                    const SizedBox(width: 10),
-                    Text('Dock ${_dockLabel(edge)}'),
-                  ],
-                ),
+    ];
+
+    final dockMenuButton = PopupMenuButton<ToolbarDockEdge>(
+      tooltip: 'Dock toolbar edge',
+      initialValue: dockEdge,
+      onSelected: (ToolbarDockEdge edge) {
+        _closePopover(notify: false);
+        noteflowController.setToolbarDockEdge(edge);
+      },
+      constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+      itemBuilder: (BuildContext context) {
+        const dockedEdges = <ToolbarDockEdge>[
+          ToolbarDockEdge.top,
+          ToolbarDockEdge.bottom,
+          ToolbarDockEdge.left,
+          ToolbarDockEdge.right,
+        ];
+        return <PopupMenuEntry<ToolbarDockEdge>>[
+          for (final edge in dockedEdges)
+            PopupMenuItem<ToolbarDockEdge>(
+              value: edge,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(
+                    edge == dockEdge ? Icons.check : _dockIcon(edge),
+                    size: 18,
+                    color: edge == dockEdge
+                        ? tokens.accent
+                        : tokens.secondaryText,
+                  ),
+                  const SizedBox(width: 10),
+                  Text('Dock ${_dockLabel(edge)}'),
+                ],
               ),
-          ];
-        },
-        child: SizedBox(
-          width: 44,
-          height: 44,
-          child: Icon(
-            Icons.view_quilt_outlined,
-            size: 20,
-            color: tokens.secondaryText,
+            ),
+          const PopupMenuDivider(),
+          PopupMenuItem<ToolbarDockEdge>(
+            value: ToolbarDockEdge.floating,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(
+                  dockEdge == ToolbarDockEdge.floating
+                      ? Icons.check
+                      : _dockIcon(ToolbarDockEdge.floating),
+                  size: 18,
+                  color: dockEdge == ToolbarDockEdge.floating
+                      ? tokens.accent
+                      : tokens.secondaryText,
+                ),
+                const SizedBox(width: 10),
+                const Text('Float over canvas'),
+              ],
+            ),
           ),
+        ];
+      },
+      child: SizedBox(
+        width: 44,
+        height: 44,
+        child: Icon(
+          Icons.view_quilt_outlined,
+          size: 20,
+          color: tokens.secondaryText,
         ),
       ),
-    ];
+    );
+
+    final scrollItems = SingleChildScrollView(
+      scrollDirection: isHorizontal ? Axis.horizontal : Axis.vertical,
+      child: Flex(
+        direction: isHorizontal ? Axis.horizontal : Axis.vertical,
+        mainAxisSize: MainAxisSize.min,
+        children: items,
+      ),
+    );
+
+    final toolbarContent = Flex(
+      direction: isHorizontal ? Axis.horizontal : Axis.vertical,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        if (isFloating) ...<Widget>[
+          Tooltip(
+            message: 'Drag toolbar',
+            child: MouseRegion(
+              cursor: SystemMouseCursors.grab,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onPanStart: (DragStartDetails details) {
+                  _closePopover(notify: false);
+                  widget.onFloatDragStart?.call(details);
+                },
+                onPanUpdate: widget.onFloatDragUpdate,
+                onPanEnd: widget.onFloatDragEnd,
+                onPanCancel: widget.onFloatDragCancel,
+                child: SizedBox(
+                  width: 44,
+                  height: 44,
+                  child: Icon(
+                    Icons.drag_indicator,
+                    size: 20,
+                    color: tokens.secondaryText,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const _ToolbarDivider(isHorizontal: true),
+        ],
+        Flexible(child: scrollItems),
+        _ToolbarDivider(isHorizontal: isHorizontal),
+        dockMenuButton,
+      ],
+    );
 
     return Container(
       decoration: BoxDecoration(
         color: tokens.floatingToolbarSurface,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(isFloating ? 24 : 14),
         border: Border.all(
           color: tokens.hairlineDivider,
           width: tokens.hairlineWidth,
@@ -388,20 +521,13 @@ class _DockableToolbarState extends State<DockableToolbar> {
         boxShadow: <BoxShadow>[
           BoxShadow(
             color: tokens.shadowColor,
-            blurRadius: 10,
-            offset: const Offset(0, 2),
+            blurRadius: isFloating ? 16 : 10,
+            offset: Offset(0, isFloating ? 4 : 2),
           ),
         ],
       ),
-      padding: const EdgeInsets.all(4),
-      child: SingleChildScrollView(
-        scrollDirection: isHorizontal ? Axis.horizontal : Axis.vertical,
-        child: Flex(
-          direction: isHorizontal ? Axis.horizontal : Axis.vertical,
-          mainAxisSize: MainAxisSize.min,
-          children: items,
-        ),
-      ),
+      padding: const EdgeInsets.all(2),
+      child: toolbarContent,
     );
   }
 
@@ -415,6 +541,8 @@ class _DockableToolbarState extends State<DockableToolbar> {
         return Icons.align_horizontal_left;
       case ToolbarDockEdge.right:
         return Icons.align_horizontal_right;
+      case ToolbarDockEdge.floating:
+        return Icons.open_with_outlined;
     }
   }
 
@@ -428,6 +556,8 @@ class _DockableToolbarState extends State<DockableToolbar> {
         return 'Left';
       case ToolbarDockEdge.right:
         return 'Right';
+      case ToolbarDockEdge.floating:
+        return 'Float';
     }
   }
 
@@ -782,15 +912,19 @@ class _AnchoredToolPopover extends StatelessWidget {
     required this.anchorRect,
     required this.dockEdge,
     required this.kind,
+    required this.noteflowController,
     required this.editorController,
     required this.onDismiss,
+    required this.onOpenBrushManager,
   });
 
   final Rect anchorRect;
   final ToolbarDockEdge dockEdge;
   final _ToolPopoverKind kind;
+  final NoteflowController noteflowController;
   final EditorController editorController;
   final VoidCallback onDismiss;
+  final VoidCallback onOpenBrushManager;
 
   @override
   Widget build(BuildContext context) {
@@ -858,6 +992,25 @@ class _AnchoredToolPopover extends StatelessWidget {
           pad.top + edgePad,
           math.max(pad.top + edgePad, screen.height - pad.bottom - estHeight - edgePad),
         );
+      case ToolbarDockEdge.floating:
+        final openAbove = anchorRect.top > screen.height * 0.55;
+        left = (anchorRect.center.dx - popoverWidth * 0.5).clamp(
+          pad.left + edgePad,
+          math.max(pad.left + edgePad, screen.width - pad.right - popoverWidth - edgePad),
+        );
+        if (openAbove) {
+          bottom = (screen.height - anchorRect.top + gap).clamp(
+            pad.bottom + edgePad,
+            math.max(pad.bottom + edgePad, screen.height - pad.top - 120.0),
+          );
+          availableHeight = screen.height - bottom - pad.top - edgePad;
+        } else {
+          top = (anchorRect.bottom + gap).clamp(
+            pad.top + edgePad,
+            math.max(pad.top + edgePad, screen.height - pad.bottom - 120.0),
+          );
+          availableHeight = screen.height - top - pad.bottom - edgePad;
+        }
     }
     final maxPopoverHeight =
         math.min(440.0, math.max(0.0, availableHeight));
@@ -914,9 +1067,17 @@ class _AnchoredToolPopover extends StatelessWidget {
   Widget _buildContent(BuildContext context, AppThemeTokens tokens) {
     switch (kind) {
       case _ToolPopoverKind.pen:
-        return _PenPopoverBody(editorController: editorController);
+        return _PenPopoverBody(
+          noteflowController: noteflowController,
+          editorController: editorController,
+          onOpenBrushManager: onOpenBrushManager,
+        );
       case _ToolPopoverKind.highlighter:
-        return _HighlighterPopoverBody(editorController: editorController);
+        return _HighlighterPopoverBody(
+          noteflowController: noteflowController,
+          editorController: editorController,
+          onOpenBrushManager: onOpenBrushManager,
+        );
       case _ToolPopoverKind.eraser:
         return _EraserPopoverBody(editorController: editorController);
       case _ToolPopoverKind.lasso:
@@ -928,9 +1089,15 @@ class _AnchoredToolPopover extends StatelessWidget {
 }
 
 class _PenPopoverBody extends StatelessWidget {
-  const _PenPopoverBody({required this.editorController});
+  const _PenPopoverBody({
+    required this.noteflowController,
+    required this.editorController,
+    required this.onOpenBrushManager,
+  });
 
+  final NoteflowController noteflowController;
   final EditorController editorController;
+  final VoidCallback onOpenBrushManager;
 
   @override
   Widget build(BuildContext context) {
@@ -942,6 +1109,13 @@ class _PenPopoverBody extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
+        BrushPresetStrip(
+          noteflowController: noteflowController,
+          editorController: editorController,
+          filterTool: StrokeToolType.pen,
+          onOpenManager: onOpenBrushManager,
+        ),
+        Divider(height: 16, color: tokens.hairlineDivider),
         Text('Pen Brush', style: Theme.of(context).textTheme.titleSmall),
         const SizedBox(height: 10),
         Wrap(
@@ -1057,9 +1231,15 @@ class _PenPopoverBody extends StatelessWidget {
 }
 
 class _HighlighterPopoverBody extends StatelessWidget {
-  const _HighlighterPopoverBody({required this.editorController});
+  const _HighlighterPopoverBody({
+    required this.noteflowController,
+    required this.editorController,
+    required this.onOpenBrushManager,
+  });
 
+  final NoteflowController noteflowController;
   final EditorController editorController;
+  final VoidCallback onOpenBrushManager;
 
   @override
   Widget build(BuildContext context) {
@@ -1068,6 +1248,13 @@ class _HighlighterPopoverBody extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
+        BrushPresetStrip(
+          noteflowController: noteflowController,
+          editorController: editorController,
+          filterTool: StrokeToolType.highlighter,
+          onOpenManager: onOpenBrushManager,
+        ),
+        Divider(height: 16, color: tokens.hairlineDivider),
         Text('Highlighter', style: Theme.of(context).textTheme.titleSmall),
         const SizedBox(height: 10),
         _PopoverSliderRow(
@@ -1584,8 +1771,8 @@ class _ToolbarDivider extends StatelessWidget {
       width: isHorizontal ? tokens.hairlineWidth : 24,
       height: isHorizontal ? 24 : tokens.hairlineWidth,
       margin: isHorizontal
-          ? const EdgeInsets.symmetric(horizontal: 2)
-          : const EdgeInsets.symmetric(vertical: 4),
+          ? const EdgeInsets.symmetric(horizontal: 1)
+          : const EdgeInsets.symmetric(vertical: 3),
       color: tokens.hairlineDivider,
     );
   }
@@ -1656,7 +1843,7 @@ class _StrokeWidthButton extends StatelessWidget {
         child: ConstrainedBox(
           constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 2),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               mainAxisAlignment: MainAxisAlignment.center,
@@ -1709,10 +1896,11 @@ class _ZoomResetBadge extends StatelessWidget {
           constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
           child: Container(
             alignment: Alignment.center,
-            padding: const EdgeInsets.symmetric(horizontal: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 2),
             child: Text(
               '$percent%',
-              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    fontSize: 10,
                     color: tokens.primaryText,
                     fontWeight: FontWeight.w600,
                   ),
@@ -1757,7 +1945,7 @@ class _ModeBadge extends StatelessWidget {
           vertical: 6,
         ),
         padding: EdgeInsets.symmetric(
-          horizontal: isHorizontal ? 7 : 4,
+          horizontal: isHorizontal ? 5 : 4,
           vertical: 6,
         ),
         decoration: BoxDecoration(
@@ -1773,6 +1961,7 @@ class _ModeBadge extends StatelessWidget {
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                fontSize: 10,
                 color: tokens.accent,
                 fontWeight: FontWeight.w600,
               ),

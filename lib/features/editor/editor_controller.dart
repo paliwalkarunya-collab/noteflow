@@ -61,6 +61,8 @@ class EditorController extends ChangeNotifier {
 
   // Pen brush profile + custom brush parameters.
   BrushProfile _activePenProfile = BrushProfile.ballpoint;
+  String? _activeBrushPresetId;
+  BrushPreset? _activePresetOverride;
   double _customSmoothing = BrushPresetDefaults.custom.smoothing;
   double _customPressureCurve = BrushPresetDefaults.custom.pressureCurve;
   double _customVelocityTaper = BrushPresetDefaults.custom.velocityTaper;
@@ -147,6 +149,7 @@ class EditorController extends ChangeNotifier {
 
   // Brush getters.
   BrushProfile get activePenProfile => _activePenProfile;
+  String? get activeBrushPresetId => _activeBrushPresetId;
   double get customSmoothing => _customSmoothing;
   double get customPressureCurve => _customPressureCurve;
   double get customVelocityTaper => _customVelocityTaper;
@@ -606,11 +609,82 @@ class EditorController extends ChangeNotifier {
     setStudyMode(!_isStudyMode);
   }
 
+  void applyBrushPreset(BrushPreset preset) {
+    final hadActive = _activeStrokeId != null ||
+        _activeLassoLoop.isNotEmpty ||
+        _activeEraserCursor != null ||
+        isDrawingTape;
+    _clearActiveStrokeState();
+    _clearEraseDragState(rollback: true);
+    _clearLassoDragState();
+    _clearTapeDragState();
+    final hadSelection = _lassoSelection != null;
+    _lassoSelection = null;
+    _isLassoMode = false;
+    _isTapeMode = false;
+    _isPanMode = false;
+
+    final nextTool = preset.toolType == StrokeToolType.highlighter
+        ? StrokeToolType.highlighter
+        : StrokeToolType.pen;
+    _activeTool = nextTool;
+    _activeColorValue = preset.colorValue;
+    _activeBrushPresetId = preset.id;
+    _activePresetOverride = preset;
+
+    if (nextTool == StrokeToolType.highlighter) {
+      _highlighterWidth = preset.baseWidth.clamp(1.0, 40.0).toDouble();
+      _highlighterOpacity = preset.opacity.clamp(0.15, 0.65).toDouble();
+    } else {
+      _penWidth = preset.baseWidth.clamp(1.0, 40.0).toDouble();
+      _activePenProfile = preset.brushProfile == BrushProfile.highlighter
+          ? BrushProfile.ballpoint
+          : preset.brushProfile;
+      _customSmoothing = preset.smoothing.clamp(0.0, 1.0).toDouble();
+      _customPressureCurve = preset.pressureCurve.clamp(0.3, 2.5).toDouble();
+      _customVelocityTaper = preset.velocityTaper.clamp(0.0, 1.0).toDouble();
+      _customTiltShading = preset.tiltShading.clamp(0.0, 1.0).toDouble();
+      _customStrokePattern = preset.strokePattern;
+    }
+
+    if (hadActive || hadSelection) {
+      _bumpActiveStroke();
+    }
+    notifyListeners();
+  }
+
+  BrushPreset saveCurrentBrushAsPreset(String name) {
+    final cfg = _activeBrushConfig();
+    final toolType = _activeTool == StrokeToolType.highlighter
+        ? StrokeToolType.highlighter
+        : StrokeToolType.pen;
+    final preset = _noteflowController.saveBrushPresetFromCurrent(
+      name: name,
+      toolType: toolType,
+      brushProfile: cfg.profile,
+      colorValue: _activeColorValue,
+      baseWidth: toolType == StrokeToolType.highlighter
+          ? _highlighterWidth
+          : _penWidth,
+      opacity: cfg.opacity,
+      smoothing: cfg.smoothing,
+      pressureCurve: cfg.pressureCurve,
+      velocityTaper: cfg.velocityTaper,
+      tiltShading: cfg.tiltShading,
+      strokePattern: cfg.pattern,
+    );
+    _activeBrushPresetId = preset.id;
+    _activePresetOverride = preset;
+    notifyListeners();
+    return preset;
+  }
+
   void setActiveColorValue(int colorValue) {
     if (_activeColorValue == colorValue) {
       return;
     }
     _activeColorValue = colorValue;
+    _activeBrushPresetId = null;
     notifyListeners();
   }
 
@@ -627,6 +701,7 @@ class EditorController extends ChangeNotifier {
       }
       _penWidth = clamped;
     }
+    _activeBrushPresetId = null;
     notifyListeners();
   }
 
@@ -638,6 +713,8 @@ class EditorController extends ChangeNotifier {
       return;
     }
     _activePenProfile = normalized;
+    _activeBrushPresetId = null;
+    _activePresetOverride = null;
     notifyListeners();
   }
 
@@ -647,6 +724,8 @@ class EditorController extends ChangeNotifier {
       return;
     }
     _customSmoothing = clamped;
+    _activeBrushPresetId = null;
+    _activePresetOverride = null;
     notifyListeners();
   }
 
@@ -656,6 +735,8 @@ class EditorController extends ChangeNotifier {
       return;
     }
     _customPressureCurve = clamped;
+    _activeBrushPresetId = null;
+    _activePresetOverride = null;
     notifyListeners();
   }
 
@@ -665,6 +746,8 @@ class EditorController extends ChangeNotifier {
       return;
     }
     _customVelocityTaper = clamped;
+    _activeBrushPresetId = null;
+    _activePresetOverride = null;
     notifyListeners();
   }
 
@@ -674,6 +757,8 @@ class EditorController extends ChangeNotifier {
       return;
     }
     _customTiltShading = clamped;
+    _activeBrushPresetId = null;
+    _activePresetOverride = null;
     notifyListeners();
   }
 
@@ -682,6 +767,8 @@ class EditorController extends ChangeNotifier {
       return;
     }
     _customStrokePattern = pattern;
+    _activeBrushPresetId = null;
+    _activePresetOverride = null;
     notifyListeners();
   }
 
@@ -691,6 +778,7 @@ class EditorController extends ChangeNotifier {
       return;
     }
     _highlighterOpacity = clamped;
+    _activeBrushPresetId = null;
     notifyListeners();
   }
 
@@ -841,7 +929,20 @@ class EditorController extends ChangeNotifier {
     StrokePattern pattern,
     double opacity,
   }) _activeBrushConfig() {
+    final override = _activePresetOverride;
     if (_activeTool == StrokeToolType.highlighter) {
+      if (override != null &&
+          override.toolType == StrokeToolType.highlighter) {
+        return (
+          profile: BrushProfile.highlighter,
+          smoothing: override.smoothing,
+          pressureCurve: override.pressureCurve,
+          velocityTaper: override.velocityTaper,
+          tiltShading: override.tiltShading,
+          pattern: override.strokePattern,
+          opacity: _highlighterOpacity,
+        );
+      }
       const defaults = BrushPresetDefaults.highlighter;
       return (
         profile: BrushProfile.highlighter,
@@ -851,6 +952,20 @@ class EditorController extends ChangeNotifier {
         tiltShading: defaults.tiltShading,
         pattern: defaults.strokePattern,
         opacity: _highlighterOpacity,
+      );
+    }
+
+    if (override != null &&
+        override.toolType == StrokeToolType.pen &&
+        override.brushProfile == _activePenProfile) {
+      return (
+        profile: override.brushProfile,
+        smoothing: override.smoothing,
+        pressureCurve: override.pressureCurve,
+        velocityTaper: override.velocityTaper,
+        tiltShading: override.tiltShading,
+        pattern: override.strokePattern,
+        opacity: override.opacity,
       );
     }
 
@@ -2134,6 +2249,10 @@ class EditorController extends ChangeNotifier {
       canvasMode: base?.canvasMode ?? CanvasMode.fixedPage,
       pageSize: base?.pageSize ?? PageSize.a4,
       template: base?.template ?? PaperTemplate.dotted,
+      templateSpacing: base?.templateSpacing,
+      templateLineOpacity: base?.templateLineOpacity ?? 1.0,
+      templateLineColorValue: base?.templateLineColorValue,
+      showMarginLine: base?.showMarginLine ?? true,
       paperColorValue: base?.paperColorValue ?? kThemePaperColorSentinel,
       layers: <NoteLayer>[
         NoteLayer(
@@ -2198,6 +2317,49 @@ class EditorController extends ChangeNotifier {
       return;
     }
     _persistPageUpdate(page.copyWith(template: template));
+    notifyListeners();
+  }
+
+  /// Updates paper styling, canvas mode, or page size on the current page
+  /// without touching strokes, layers, tapes, PDF links, or bookmarks.
+  void updateCurrentPagePaper({
+    PaperTemplate? template,
+    double? templateSpacing,
+    bool clearTemplateSpacing = false,
+    double? templateLineOpacity,
+    int? templateLineColorValue,
+    bool clearTemplateLineColor = false,
+    bool? showMarginLine,
+    int? paperColorValue,
+    CanvasMode? canvasMode,
+    PageSize? pageSize,
+    double? customWidth,
+    double? customHeight,
+    bool clearCustomSize = false,
+  }) {
+    final page = currentPage;
+    if (page == null) {
+      return;
+    }
+    final next = page.copyWith(
+      template: template,
+      templateSpacing: templateSpacing,
+      clearTemplateSpacing: clearTemplateSpacing,
+      templateLineOpacity: templateLineOpacity?.clamp(0.1, 1.0).toDouble(),
+      templateLineColorValue: templateLineColorValue,
+      clearTemplateLineColor: clearTemplateLineColor,
+      showMarginLine: showMarginLine,
+      paperColorValue: paperColorValue,
+      canvasMode: canvasMode,
+      pageSize: pageSize,
+      customWidth: customWidth,
+      customHeight: customHeight,
+      clearCustomSize: clearCustomSize,
+    );
+    if (next == page) {
+      return;
+    }
+    _persistPageUpdate(next);
     notifyListeners();
   }
 

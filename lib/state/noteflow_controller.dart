@@ -310,6 +310,132 @@ class NoteflowController extends ChangeNotifier {
     _persistAndNotify();
   }
 
+  void setFloatingToolbarPosition(double x, double y) {
+    final oldX = _settings.floatingToolbarX;
+    final oldY = _settings.floatingToolbarY;
+    if (oldX != null &&
+        oldY != null &&
+        (oldX - x).abs() <= 0.5 &&
+        (oldY - y).abs() <= 0.5) {
+      return;
+    }
+    _settings = _settings.copyWith(
+      floatingToolbarX: x,
+      floatingToolbarY: y,
+    );
+    _persistAndNotify();
+  }
+
+  void addBrushPreset(BrushPreset preset) {
+    final current = _settings.brushPresets;
+    if (current.any((BrushPreset p) => p.id == preset.id)) {
+      return;
+    }
+    _settings = _settings.copyWith(
+      brushPresets: <BrushPreset>[...current, preset],
+    );
+    _persistAndNotify();
+  }
+
+  BrushPreset saveBrushPresetFromCurrent({
+    required String name,
+    required StrokeToolType toolType,
+    required BrushProfile brushProfile,
+    required int colorValue,
+    required double baseWidth,
+    required double opacity,
+    required double smoothing,
+    required double pressureCurve,
+    required double velocityTaper,
+    required double tiltShading,
+    required StrokePattern strokePattern,
+  }) {
+    final trimmed = name.trim();
+    final safeName = trimmed.isEmpty
+        ? (toolType == StrokeToolType.highlighter
+            ? 'Custom Highlighter'
+            : 'Custom Brush')
+        : trimmed;
+    final preset = BrushPreset(
+      id: _uuid.v4(),
+      name: safeName,
+      toolType: toolType == StrokeToolType.highlighter
+          ? StrokeToolType.highlighter
+          : StrokeToolType.pen,
+      brushProfile: toolType == StrokeToolType.highlighter
+          ? BrushProfile.highlighter
+          : (brushProfile == BrushProfile.highlighter
+              ? BrushProfile.ballpoint
+              : brushProfile),
+      colorValue: colorValue,
+      baseWidth: baseWidth.clamp(1.0, 40.0).toDouble(),
+      opacity: opacity.clamp(0.15, 1.0).toDouble(),
+      smoothing: smoothing.clamp(0.0, 1.0).toDouble(),
+      pressureCurve: pressureCurve.clamp(0.3, 2.5).toDouble(),
+      velocityTaper: velocityTaper.clamp(0.0, 1.0).toDouble(),
+      tiltShading: tiltShading.clamp(0.0, 1.0).toDouble(),
+      strokePattern: strokePattern,
+    );
+    _settings = _settings.copyWith(
+      brushPresets: <BrushPreset>[..._settings.brushPresets, preset],
+    );
+    _persistAndNotify();
+    return preset;
+  }
+
+  void renameBrushPreset(String presetId, String newName) {
+    final trimmed = newName.trim();
+    if (trimmed.isEmpty) {
+      return;
+    }
+    var changed = false;
+    final next = _settings.brushPresets.map((BrushPreset p) {
+      if (p.id != presetId || p.name == trimmed) {
+        return p;
+      }
+      changed = true;
+      return p.copyWith(name: trimmed);
+    }).toList();
+    if (!changed) {
+      return;
+    }
+    _settings = _settings.copyWith(brushPresets: next);
+    _persistAndNotify();
+  }
+
+  void reorderBrushPreset(int oldIndex, int newIndex) {
+    final current = _settings.brushPresets;
+    if (oldIndex < 0 || oldIndex >= current.length) {
+      return;
+    }
+    var targetIndex = oldIndex < newIndex ? newIndex - 1 : newIndex;
+    targetIndex = targetIndex.clamp(0, current.length - 1);
+    if (targetIndex == oldIndex) {
+      return;
+    }
+    final next = List<BrushPreset>.from(current);
+    final moved = next.removeAt(oldIndex);
+    next.insert(targetIndex, moved);
+    _settings = _settings.copyWith(brushPresets: next);
+    _persistAndNotify();
+  }
+
+  void deleteBrushPreset(String presetId) {
+    final next = _settings.brushPresets
+        .where((BrushPreset p) => p.id != presetId)
+        .toList();
+    if (next.length == _settings.brushPresets.length) {
+      return;
+    }
+    _settings = _settings.copyWith(brushPresets: next);
+    _persistAndNotify();
+  }
+
+  void restoreDefaultBrushPresets() {
+    _settings = _settings.copyWith(brushPresets: BrushPreset.defaultPresets);
+    _persistAndNotify();
+  }
+
   void setApplePencilOnly(bool enabled) {
     if (_settings.applePencilOnly == enabled) {
       return;

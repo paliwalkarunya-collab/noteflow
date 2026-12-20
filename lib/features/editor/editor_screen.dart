@@ -21,6 +21,7 @@ import 'pdf/pdf_page_backdrop.dart';
 import 'study/outline_drawer.dart';
 import 'study/study_timer_pill.dart';
 import 'study/tape_painter.dart';
+import 'workspace/floating_toolbar_host.dart';
 
 class _StylusLockableTransformationController
     extends TransformationController {
@@ -532,7 +533,7 @@ class _EditorScreenState extends State<EditorScreen> {
 
         final dockEdge = widget.controller.settings.toolbarDockEdge;
         final toolbar = Padding(
-          padding: const EdgeInsets.all(10),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
           child: DockableToolbar(
             noteflowController: widget.controller,
             editorController: _editorController,
@@ -587,6 +588,14 @@ class _EditorScreenState extends State<EditorScreen> {
                       ),
                     ),
                   ),
+                  if (dockEdge == ToolbarDockEdge.floating)
+                    FloatingToolbarHost(
+                      stageSize: stageSize,
+                      noteflowController: widget.controller,
+                      editorController: _editorController,
+                      onBack: _handleBack,
+                      onResetZoom: _resetZoom,
+                    ),
                   if (_editorController.isLayersDrawerOpen)
                     Positioned(
                       top: 0,
@@ -649,6 +658,12 @@ class _EditorScreenState extends State<EditorScreen> {
                 Center(child: toolbar),
               ],
             );
+          case ToolbarDockEdge.floating:
+            layoutBody = Column(
+              children: <Widget>[
+                canvasStage,
+              ],
+            );
         }
 
         return Scaffold(
@@ -672,6 +687,9 @@ class _EditorScreenState extends State<EditorScreen> {
     final paperColor = page.paperColorValue == kThemePaperColorSentinel
         ? tokens.paperSurface
         : Color(page.paperColorValue);
+    final templateLineColor = page.templateLineColorValue == null
+        ? tokens.templateLineColor
+        : Color(page.templateLineColorValue!);
     final invertPdf = shouldApplySmartPdfDarkMode(
       smartPdfDarkMode: widget.controller.settings.smartPdfDarkMode,
       themeMode: tokens.mode,
@@ -757,8 +775,11 @@ class _EditorScreenState extends State<EditorScreen> {
                               painter: PaperTemplatePainter(
                                 template: page.template,
                                 paperColor: paperColor,
-                                lineColor: tokens.templateLineColor,
-                                showMarginLine: !isInfinite,
+                                lineColor: templateLineColor,
+                                spacing: page.templateSpacing,
+                                lineOpacity: page.templateLineOpacity,
+                                showMarginLine:
+                                    !isInfinite && page.showMarginLine,
                               ),
                             ),
                           ),

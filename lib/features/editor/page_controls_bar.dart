@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_theme_tokens.dart';
 import '../../models/note_page.dart';
 import 'editor_controller.dart';
+import 'workspace/paper_customizer_dialog.dart';
 
 class PageControlsBar extends StatelessWidget {
   const PageControlsBar({
@@ -176,6 +177,22 @@ class PageControlsBar extends StatelessWidget {
               height: 22,
               margin: const EdgeInsets.symmetric(horizontal: 6),
               color: tokens.hairlineDivider,
+            ),
+            Tooltip(
+              message: 'Customize paper',
+              child: IconButton(
+                onPressed: () => showPaperCustomizerDialog(
+                  context,
+                  editorController: editorController,
+                ),
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                icon: Icon(
+                  Icons.tune_outlined,
+                  size: 19,
+                  color: tokens.secondaryText,
+                ),
+              ),
             ),
             PopupMenuButton<PaperTemplate>(
               tooltip: 'Change paper template',
