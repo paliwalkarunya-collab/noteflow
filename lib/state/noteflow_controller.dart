@@ -75,6 +75,7 @@ class NoteflowController extends ChangeNotifier {
     String? folderId,
     List<String> tags = const <String>[],
     int coverColorValue = 0xFF2F5D8C,
+    NotebookCoverStyle coverStyle = NotebookCoverStyle.minimalSolid,
     CanvasMode canvasMode = CanvasMode.fixedPage,
     PageSize pageSize = PageSize.a4,
     PaperTemplate template = PaperTemplate.dotted,
@@ -89,6 +90,7 @@ class NoteflowController extends ChangeNotifier {
       tags: tags,
       pinned: false,
       coverColorValue: coverColorValue,
+      coverStyle: coverStyle,
       createdAt: now,
       updatedAt: now,
       pages: <NotePage>[
@@ -118,6 +120,7 @@ class NoteflowController extends ChangeNotifier {
     String? folderId,
     List<String> tags = const <String>[],
     int coverColorValue = 0xFF2F5D8C,
+    NotebookCoverStyle coverStyle = NotebookCoverStyle.minimalSolid,
   }) {
     final trimmedTitle = title.trim();
     final safeTitle = trimmedTitle.isEmpty ? 'Imported PDF' : trimmedTitle;
@@ -132,6 +135,7 @@ class NoteflowController extends ChangeNotifier {
       tags: tags,
       pinned: false,
       coverColorValue: coverColorValue,
+      coverStyle: coverStyle,
       createdAt: now,
       updatedAt: now,
       pages: indexedPages,
@@ -141,6 +145,11 @@ class NoteflowController extends ChangeNotifier {
     return notebook;
   }
 
+  void importNotebook(Notebook notebook) {
+    _notebooks.add(notebook);
+    _persistAndNotify();
+  }
+
   void updateNotebook(Notebook updated) {
     final index = _notebooks.indexWhere((Notebook n) => n.id == updated.id);
     if (index == -1) {
@@ -148,6 +157,22 @@ class NoteflowController extends ChangeNotifier {
     }
     _notebooks[index] = updated.copyWith(updatedAt: DateTime.now());
     _persistAndNotify();
+  }
+
+  void _cleanupOrphanedPdfIds(Set<String> candidatePdfIds) {
+    if (candidatePdfIds.isEmpty) {
+      return;
+    }
+    final stillReferenced = <String>{
+      for (final nb in _notebooks)
+        for (final p in nb.pages)
+          if (p.pdfDocumentId != null) p.pdfDocumentId!,
+    };
+    for (final pdfId in candidatePdfIds) {
+      if (!stillReferenced.contains(pdfId)) {
+        unawaited(_pdfStorage.deletePdfBytes(pdfId));
+      }
+    }
   }
 
   void deleteNotebook(String notebookId) {
@@ -160,18 +185,158 @@ class NoteflowController extends ChangeNotifier {
         .map((NotePage p) => p.pdfDocumentId)
         .whereType<String>()
         .toSet();
-    if (candidatePdfIds.isNotEmpty) {
-      final stillReferenced = <String>{
-        for (final nb in _notebooks)
-          for (final p in nb.pages)
-            if (p.pdfDocumentId != null) p.pdfDocumentId!,
-      };
-      for (final pdfId in candidatePdfIds) {
-        if (!stillReferenced.contains(pdfId)) {
-          unawaited(_pdfStorage.deletePdfBytes(pdfId));
-        }
+    _cleanupOrphanedPdfIds(candidatePdfIds);
+    _persistAndNotify();
+  }
+
+  void bulkMoveToFolder(Set<String> notebookIds, String? folderId) {
+    if (notebookIds.isEmpty) {
+      return;
+    }
+    final safeFolderId = folderId != null &&
+            _folders.any((NoteFolder f) => f.id == folderId)
+        ? folderId
+        : null;
+    if (folderId != null && safeFolderId == null) {
+      return;
+    }
+    final now = DateTime.now();
+    var changed = false;
+    _notebooks = _notebooks.map((Notebook notebook) {
+      if (!notebookIds.contains(notebook.id) ||
+          notebook.folderId == safeFolderId) {
+        return notebook;
+      }
+      changed = true;
+      return safeFolderId == null
+          ? notebook.copyWith(clearFolderId: true, updatedAt: now)
+          : notebook.copyWith(folderId: safeFolderId, updatedAt: now);
+    }).toList();
+    if (changed) {
+      _persistAndNotify();
+    }
+  }
+
+  void bulkAddTags(Set<String> notebookIds, Iterable<String> rawTags) {
+    if (notebookIds.isEmpty) {
+      return;
+    }
+    final normalizedToAdd = <String>[];
+    final seenLower = <String>{};
+    for (final raw in rawTags) {
+      final normalized = Notebook.normalizeTag(raw);
+      if (normalized.isNotEmpty && seenLower.add(normalized.toLowerCase())) {
+        normalizedToAdd.add(normalized);
       }
     }
+    if (normalizedToAdd.isEmpty) {
+      return;
+    }
+    final now = DateTime.now();
+    var changed = false;
+    _notebooks = _notebooks.map((Notebook notebook) {
+      if (!notebookIds.contains(notebook.id)) {
+        return notebook;
+      }
+      final existingLower = <String>{
+        for (final t in notebook.tags) t.toLowerCase(),
+      };
+      final nextTags = <String>[...notebook.tags];
+      var nbChanged = false;
+      for (final tag in normalizedToAdd) {
+        if (existingLower.add(tag.toLowerCase())) {
+          nextTags.add(tag);
+          nbChanged = true;
+        }
+      }
+      if (!nbChanged) {
+        return notebook;
+      }
+      changed = true;
+      return notebook.copyWith(tags: nextTags, updatedAt: now);
+    }).toList();
+    if (changed) {
+      _persistAndNotify();
+    }
+  }
+
+  void bulkRemoveTags(Set<String> notebookIds, Iterable<String> rawTags) {
+    if (notebookIds.isEmpty) {
+      return;
+    }
+    final removeLower = <String>{};
+    for (final raw in rawTags) {
+      final normalized = Notebook.normalizeTag(raw);
+      if (normalized.isNotEmpty) {
+        removeLower.add(normalized.toLowerCase());
+      }
+    }
+    if (removeLower.isEmpty) {
+      return;
+    }
+    final now = DateTime.now();
+    var changed = false;
+    _notebooks = _notebooks.map((Notebook notebook) {
+      if (!notebookIds.contains(notebook.id)) {
+        return notebook;
+      }
+      final nextTags = notebook.tags
+          .where((String t) => !removeLower.contains(t.toLowerCase()))
+          .toList();
+      if (nextTags.length == notebook.tags.length) {
+        return notebook;
+      }
+      changed = true;
+      return notebook.copyWith(tags: nextTags, updatedAt: now);
+    }).toList();
+    if (changed) {
+      _persistAndNotify();
+    }
+  }
+
+  void bulkSetPinned(Set<String> notebookIds, bool pinned) {
+    if (notebookIds.isEmpty) {
+      return;
+    }
+    final now = DateTime.now();
+    var changed = false;
+    _notebooks = _notebooks.map((Notebook notebook) {
+      if (!notebookIds.contains(notebook.id) || notebook.pinned == pinned) {
+        return notebook;
+      }
+      changed = true;
+      return notebook.copyWith(pinned: pinned, updatedAt: now);
+    }).toList();
+    if (changed) {
+      _persistAndNotify();
+    }
+  }
+
+  void bulkDeleteNotebooks(Set<String> notebookIds) {
+    if (notebookIds.isEmpty) {
+      return;
+    }
+    final candidatePdfIds = <String>{};
+    final remaining = <Notebook>[];
+    var removedAny = false;
+    for (final notebook in _notebooks) {
+      if (notebookIds.contains(notebook.id)) {
+        removedAny = true;
+        for (final page in notebook.pages) {
+          final pdfId = page.pdfDocumentId;
+          if (pdfId != null) {
+            candidatePdfIds.add(pdfId);
+          }
+        }
+      } else {
+        remaining.add(notebook);
+      }
+    }
+    if (!removedAny) {
+      return;
+    }
+    _notebooks = remaining;
+    _cleanupOrphanedPdfIds(candidatePdfIds);
     _persistAndNotify();
   }
 

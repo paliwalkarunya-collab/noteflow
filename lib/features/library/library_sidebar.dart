@@ -4,8 +4,9 @@ import '../../core/theme/app_theme_tokens.dart';
 import '../../models/models.dart';
 import '../../state/noteflow_controller.dart';
 import 'folder_dialogs.dart';
+import 'tag_tree.dart';
 
-class LibrarySidebar extends StatelessWidget {
+class LibrarySidebar extends StatefulWidget {
   const LibrarySidebar({
     super.key,
     required this.controller,
@@ -16,13 +17,50 @@ class LibrarySidebar extends StatelessWidget {
   final VoidCallback? onFilterSelected;
 
   @override
+  State<LibrarySidebar> createState() => _LibrarySidebarState();
+}
+
+class _LibrarySidebarState extends State<LibrarySidebar> {
+  final Set<String> _collapsedTagKeys = <String>{};
+
+  void _toggleTagExpanded(String fullTag) {
+    final key = fullTag.toLowerCase();
+    setState(() {
+      if (!_collapsedTagKeys.remove(key)) {
+        _collapsedTagKeys.add(key);
+      }
+    });
+  }
+
+  List<TagTreeNode> _flattenVisibleTags(List<TagTreeNode> roots) {
+    final result = <TagTreeNode>[];
+    void visit(TagTreeNode node) {
+      result.add(node);
+      if (node.hasChildren &&
+          !_collapsedTagKeys.contains(node.fullTag.toLowerCase())) {
+        for (final child in node.children) {
+          visit(child);
+        }
+      }
+    }
+
+    for (final root in roots) {
+      visit(root);
+    }
+    return result;
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final controller = widget.controller;
+    final onFilterSelected = widget.onFilterSelected;
     final tokens = context.tokens;
     final textTheme = Theme.of(context).textTheme;
     final totalCount = controller.notebooks.length;
     final pinnedCount =
         controller.notebooks.where((Notebook n) => n.pinned).length;
-    final allTags = controller.allTags;
+    final tagTree = buildTagTree(controller.notebooks);
+    final visibleTagNodes = _flattenVisibleTags(tagTree);
     final folderItems = _buildFlattenedFolders(controller.folders);
 
     return ColoredBox(
@@ -184,7 +222,7 @@ class LibrarySidebar extends StatelessWidget {
                       ),
                     ),
                   ),
-                  if (allTags.isEmpty)
+                  if (visibleTagNodes.isEmpty)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(10, 4, 10, 12),
                       child: Text(
@@ -195,16 +233,22 @@ class LibrarySidebar extends StatelessWidget {
                       ),
                     )
                   else
-                    ...allTags.map((String tag) {
+                    ...visibleTagNodes.map((TagTreeNode node) {
                       final isSelected =
                           controller.filterType == LibraryFilterType.tag &&
-                              controller.selectedTag == tag;
-                      return _SidebarNavRow(
-                        icon: Icons.tag,
-                        label: tag,
+                              controller.selectedTag?.toLowerCase() ==
+                                  node.fullTag.toLowerCase();
+                      final isExpanded = !_collapsedTagKeys
+                          .contains(node.fullTag.toLowerCase());
+                      return _TagTreeRow(
+                        node: node,
                         isSelected: isSelected,
+                        isExpanded: isExpanded,
+                        onToggleExpand: node.hasChildren
+                            ? () => _toggleTagExpanded(node.fullTag)
+                            : null,
                         onTap: () {
-                          controller.setFilterTag(tag);
+                          controller.setFilterTag(node.fullTag);
                           onFilterSelected?.call();
                         },
                       );
@@ -330,6 +374,101 @@ class _SidebarNavRow extends StatelessWidget {
                       color: isSelected ? tokens.accent : tokens.mutedText,
                     ),
                   ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TagTreeRow extends StatelessWidget {
+  const _TagTreeRow({
+    required this.node,
+    required this.isSelected,
+    required this.isExpanded,
+    required this.onTap,
+    this.onToggleExpand,
+  });
+
+  final TagTreeNode node;
+  final bool isSelected;
+  final bool isExpanded;
+  final VoidCallback onTap;
+  final VoidCallback? onToggleExpand;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tokens;
+    final textTheme = Theme.of(context).textTheme;
+    final indent = (node.depth * 14.0).clamp(0.0, 84.0);
+
+    return Material(
+      color: isSelected ? tokens.accentSoft : Colors.transparent,
+      borderRadius: BorderRadius.circular(8),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(8),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: tokens.minHitTarget),
+          child: Padding(
+            padding: EdgeInsets.only(
+              left: node.hasChildren ? indent : 10 + indent,
+              right: 10,
+            ),
+            child: Row(
+              children: <Widget>[
+                if (node.hasChildren)
+                  SizedBox(
+                    width: tokens.minHitTarget,
+                    height: tokens.minHitTarget,
+                    child: IconButton(
+                      tooltip: isExpanded
+                          ? 'Collapse ${node.fullTag}'
+                          : 'Expand ${node.fullTag}',
+                      onPressed: onToggleExpand,
+                      padding: EdgeInsets.zero,
+                      constraints: BoxConstraints(
+                        minWidth: tokens.minHitTarget,
+                        minHeight: tokens.minHitTarget,
+                      ),
+                      icon: Icon(
+                        isExpanded
+                            ? Icons.keyboard_arrow_down
+                            : Icons.keyboard_arrow_right,
+                        size: 18,
+                        color: isSelected ? tokens.accent : tokens.mutedText,
+                      ),
+                    ),
+                  )
+                else ...<Widget>[
+                  Icon(
+                    Icons.tag,
+                    size: 17,
+                    color: isSelected ? tokens.accent : tokens.secondaryText,
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                Expanded(
+                  child: Text(
+                    node.hasChildren ? '#${node.segment}' : node.segment,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.bodyMedium?.copyWith(
+                      color: isSelected ? tokens.accent : tokens.primaryText,
+                      fontWeight:
+                          isSelected ? FontWeight.w600 : FontWeight.w400,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  '${node.notebookCount}',
+                  style: textTheme.labelMedium?.copyWith(
+                    color: isSelected ? tokens.accent : tokens.mutedText,
+                  ),
+                ),
               ],
             ),
           ),
