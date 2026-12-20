@@ -3,6 +3,23 @@ import 'package:flutter/foundation.dart';
 import 'note_layer.dart';
 import 'note_page.dart';
 
+enum NotebookCoverStyle {
+  minimalSolid,
+  subtleSpine,
+  cleanGridAccent,
+}
+
+NotebookCoverStyle parseNotebookCoverStyle(String? raw) {
+  if (raw == null || raw.isEmpty) {
+    return NotebookCoverStyle.minimalSolid;
+  }
+  try {
+    return NotebookCoverStyle.values.byName(raw);
+  } on ArgumentError {
+    return NotebookCoverStyle.minimalSolid;
+  }
+}
+
 @immutable
 class Notebook {
   Notebook({
@@ -12,6 +29,7 @@ class Notebook {
     List<String> tags = const <String>[],
     this.pinned = false,
     required this.coverColorValue,
+    this.coverStyle = NotebookCoverStyle.minimalSolid,
     required this.createdAt,
     required this.updatedAt,
     List<NotePage> pages = const <NotePage>[],
@@ -46,6 +64,7 @@ class Notebook {
       tags: rawTags.map((dynamic e) => e as String).toList(),
       pinned: json['pinned'] as bool? ?? false,
       coverColorValue: (json['coverColorValue'] as num).toInt(),
+      coverStyle: parseNotebookCoverStyle(json['coverStyle'] as String?),
       createdAt: DateTime.parse(json['createdAt'] as String),
       updatedAt: DateTime.parse(json['updatedAt'] as String),
       pages: safePages,
@@ -58,6 +77,7 @@ class Notebook {
   final List<String> tags;
   final bool pinned;
   final int coverColorValue;
+  final NotebookCoverStyle coverStyle;
   final DateTime createdAt;
   final DateTime updatedAt;
   final List<NotePage> pages;
@@ -101,6 +121,7 @@ class Notebook {
     List<String>? tags,
     bool? pinned,
     int? coverColorValue,
+    NotebookCoverStyle? coverStyle,
     DateTime? createdAt,
     DateTime? updatedAt,
     List<NotePage>? pages,
@@ -112,6 +133,7 @@ class Notebook {
       tags: tags ?? this.tags,
       pinned: pinned ?? this.pinned,
       coverColorValue: coverColorValue ?? this.coverColorValue,
+      coverStyle: coverStyle ?? this.coverStyle,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       pages: pages ?? this.pages,
@@ -126,6 +148,7 @@ class Notebook {
       'tags': tags,
       'pinned': pinned,
       'coverColorValue': coverColorValue,
+      'coverStyle': coverStyle.name,
       'createdAt': createdAt.toIso8601String(),
       'updatedAt': updatedAt.toIso8601String(),
       'pages': pages.map((NotePage p) => p.toJson()).toList(),
@@ -144,6 +167,7 @@ class Notebook {
         listEquals(other.tags, tags) &&
         other.pinned == pinned &&
         other.coverColorValue == coverColorValue &&
+        other.coverStyle == coverStyle &&
         other.createdAt == createdAt &&
         other.updatedAt == updatedAt &&
         listEquals(other.pages, pages);
@@ -157,6 +181,7 @@ class Notebook {
         Object.hashAll(tags),
         pinned,
         coverColorValue,
+        coverStyle,
         createdAt,
         updatedAt,
         Object.hashAll(pages),

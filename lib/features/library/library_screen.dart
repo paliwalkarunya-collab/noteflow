@@ -3,7 +3,9 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_theme_tokens.dart';
 import '../../models/models.dart';
 import '../../state/noteflow_controller.dart';
+import '../../storage/notebook_backup.dart';
 import '../editor/pdf/pdf_import_service.dart';
+import 'bulk_action_bar.dart';
 import 'library_sidebar.dart';
 import 'new_notebook_dialog.dart';
 import 'notebook_card.dart';
@@ -30,6 +32,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
   late final TextEditingController _searchController;
   bool _isSidebarOpen = true;
   bool _isImportingPdf = false;
+  bool _isImportingBackup = false;
+  bool _isSelectionMode = false;
+  final Set<String> _selectedIds = <String>{};
 
   @override
   void initState() {
@@ -73,6 +78,51 @@ class _LibraryScreenState extends State<LibraryScreen> {
       case AppThemeMode.oledDark:
         return Icons.dark_mode_outlined;
     }
+  }
+
+  void _toggleSelectionMode() {
+    setState(() {
+      _isSelectionMode = !_isSelectionMode;
+      if (!_isSelectionMode) {
+        _selectedIds.clear();
+      }
+    });
+  }
+
+  void _toggleNotebookSelection(String notebookId) {
+    setState(() {
+      if (!_selectedIds.remove(notebookId)) {
+        _selectedIds.add(notebookId);
+      }
+    });
+  }
+
+  void _enterSelectionWith(String notebookId) {
+    setState(() {
+      _isSelectionMode = true;
+      _selectedIds.add(notebookId);
+    });
+  }
+
+  void _selectAllVisible(List<Notebook> visibleNotebooks) {
+    setState(() {
+      for (final nb in visibleNotebooks) {
+        _selectedIds.add(nb.id);
+      }
+    });
+  }
+
+  void _clearSelection() {
+    setState(() {
+      _selectedIds.clear();
+    });
+  }
+
+  Set<String> _validSelectedIds() {
+    final existingIds = <String>{
+      for (final nb in widget.controller.notebooks) nb.id,
+    };
+    return _selectedIds.where(existingIds.contains).toSet();
   }
 
   void _openNewNotebookModal(BuildContext context) {
@@ -126,6 +176,77 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
+  Future<void> _importBackup(BuildContext context) async {
+    if (_isImportingBackup) {
+      return;
+    }
+    setState(() => _isImportingBackup = true);
+    try {
+      final imported = await pickAndImportNotebookBackup(
+        controller: widget.controller,
+      );
+      if (imported == null || !context.mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Imported "${imported.title}".'),
+        ),
+      );
+    } on NotebookBackupException catch (error) {
+      if (!context.mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(error.message),
+        ),
+      );
+    } catch (error) {
+      if (!context.mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not import backup: $error'),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isImportingBackup = false);
+      }
+    }
+  }
+
+  Future<void> _exportBackup(BuildContext context, Notebook notebook) async {
+    try {
+      final result = await exportNotebookBackup(
+        notebook,
+        pdfStorage: widget.controller.pdfStorage,
+      );
+      if (!context.mounted) {
+        return;
+      }
+      final message = result.savedPath != null
+          ? 'Exported ${result.fileName} to ${result.savedPath}'
+          : 'Downloaded ${result.fileName}';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(message),
+        ),
+      );
+    } catch (error) {
+      if (!context.mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not export backup: $error'),
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -138,6 +259,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
             isWide && _isSidebarOpen ? width - _sidebarWidth : width;
         final showTopBarImportLabel = contentWidth >= 680;
         final notebooks = widget.controller.filteredNotebooks;
+        final activeSelectedIds = _validSelectedIds();
+        final selectedNotebooks = widget.controller.notebooks
+            .where((Notebook nb) => activeSelectedIds.contains(nb.id))
+            .toList();
+        final allSelectedPinned = selectedNotebooks.isNotEmpty &&
+            selectedNotebooks.every((Notebook nb) => nb.pinned);
 
         return Scaffold(
           key: _scaffoldKey,
@@ -186,8 +313,45 @@ class _LibraryScreenState extends State<LibraryScreen> {
                         context,
                         notebooks,
                         showHeaderImportButton: !showTopBarImportLabel,
+                        activeSelectedIds: activeSelectedIds,
                       ),
                     ),
+                    if (_isSelectionMode)
+                      BulkActionBar(
+                        selectedCount: activeSelectedIds.length,
+                        allPinned: allSelectedPinned,
+                        onMoveToFolder: () => showBulkMoveToFolderDialog(
+                          context,
+                          controller: widget.controller,
+                          selectedIds: activeSelectedIds,
+                        ),
+                        onManageTags: () => showBulkTagsDialog(
+                          context,
+                          controller: widget.controller,
+                          selectedNotebooks: selectedNotebooks,
+                        ),
+                        onTogglePin: () {
+                          widget.controller.bulkSetPinned(
+                            activeSelectedIds,
+                            !allSelectedPinned,
+                          );
+                        },
+                        onDelete: () async {
+                          final deleted = await showBulkDeleteDialog(
+                            context,
+                            controller: widget.controller,
+                            selectedIds: activeSelectedIds,
+                          );
+                          if (deleted && mounted) {
+                            setState(() {
+                              _selectedIds.removeAll(activeSelectedIds);
+                              if (_selectedIds.isEmpty) {
+                                _isSelectionMode = false;
+                              }
+                            });
+                          }
+                        },
+                      ),
                   ],
                 ),
               ),
@@ -323,7 +487,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
                         checked: settings.themeMode == AppThemeMode.oledDark,
                         child: const Text('OLED Dark'),
                       ),
-                      if (settings.themeMode == AppThemeMode.oledDark) ...<PopupMenuEntry<String>>[
+                      if (settings.themeMode ==
+                          AppThemeMode.oledDark) ...<PopupMenuEntry<String>>[
                         const PopupMenuDivider(),
                         CheckedPopupMenuItem<String>(
                           value: 'toggleTrueBlack',
@@ -343,8 +508,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
               if (showImportButton) ...<Widget>[
                 const SizedBox(width: 6),
                 OutlinedButton.icon(
-                  onPressed:
-                      _isImportingPdf ? null : () => _importPdfAsNotebook(context),
+                  onPressed: _isImportingPdf
+                      ? null
+                      : () => _importPdfAsNotebook(context),
                   style: OutlinedButton.styleFrom(
                     minimumSize: Size(tokens.minHitTarget, tokens.minHitTarget),
                     padding: const EdgeInsets.symmetric(
@@ -386,12 +552,15 @@ class _LibraryScreenState extends State<LibraryScreen> {
     BuildContext context,
     List<Notebook> notebooks, {
     required bool showHeaderImportButton,
+    required Set<String> activeSelectedIds,
   }) {
     final tokens = context.tokens;
     final textTheme = Theme.of(context).textTheme;
     final hasActiveFilter =
         widget.controller.filterType != LibraryFilterType.all ||
             widget.controller.searchQuery.trim().isNotEmpty;
+    final allVisibleSelected = notebooks.isNotEmpty &&
+        notebooks.every((Notebook nb) => activeSelectedIds.contains(nb.id));
 
     if (widget.controller.isLoading && widget.controller.notebooks.isEmpty) {
       return Center(
@@ -400,7 +569,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 18, 20, 0),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -430,10 +599,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   ],
                 ),
               ),
-              if (showHeaderImportButton)
-                Tooltip(
-                  message: 'Import PDF',
-                  child: IconButton(
+              if (!_isSelectionMode) ...<Widget>[
+                if (showHeaderImportButton)
+                  IconButton(
+                    tooltip: 'Import PDF',
                     onPressed: _isImportingPdf
                         ? null
                         : () => _importPdfAsNotebook(context),
@@ -446,27 +615,112 @@ class _LibraryScreenState extends State<LibraryScreen> {
                       color: tokens.primaryText,
                     ),
                   ),
+                IconButton(
+                  tooltip: 'Import backup',
+                  onPressed: _isImportingBackup
+                      ? null
+                      : () => _importBackup(context),
+                  constraints: BoxConstraints(
+                    minWidth: tokens.minHitTarget,
+                    minHeight: tokens.minHitTarget,
+                  ),
+                  icon: Icon(
+                    Icons.upload_file_outlined,
+                    color: tokens.primaryText,
+                  ),
                 ),
-              if (hasActiveFilter)
+                if (notebooks.isNotEmpty)
+                  IconButton(
+                    tooltip: 'Select notebooks',
+                    onPressed: _toggleSelectionMode,
+                    constraints: BoxConstraints(
+                      minWidth: tokens.minHitTarget,
+                      minHeight: tokens.minHitTarget,
+                    ),
+                    icon: Icon(
+                      Icons.checklist_outlined,
+                      color: tokens.primaryText,
+                    ),
+                  ),
+              ] else
                 TextButton(
-                  onPressed: () {
-                    _searchController.clear();
-                    widget.controller.setSearchQuery('');
-                    widget.controller.setFilterAll();
-                  },
+                  onPressed: _toggleSelectionMode,
                   style: TextButton.styleFrom(
                     minimumSize: Size(tokens.minHitTarget, tokens.minHitTarget),
                   ),
-                  child: const Text('Clear filter'),
+                  child: const Text('Done'),
                 ),
             ],
           ),
-          const SizedBox(height: 16),
+          if (_isSelectionMode || hasActiveFilter) ...<Widget>[
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: <Widget>[
+                if (_isSelectionMode) ...<Widget>[
+                  TextButton.icon(
+                    onPressed: notebooks.isEmpty
+                        ? null
+                        : () {
+                            if (allVisibleSelected) {
+                              _clearSelection();
+                            } else {
+                              _selectAllVisible(notebooks);
+                            }
+                          },
+                    style: TextButton.styleFrom(
+                      minimumSize:
+                          Size(tokens.minHitTarget, tokens.minHitTarget),
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                    ),
+                    icon: Icon(
+                      allVisibleSelected
+                          ? Icons.deselect_outlined
+                          : Icons.select_all,
+                      size: 18,
+                    ),
+                    label: Text(
+                      allVisibleSelected ? 'Clear Selection' : 'Select All',
+                    ),
+                  ),
+                  if (activeSelectedIds.isNotEmpty && !allVisibleSelected)
+                    TextButton(
+                      onPressed: _clearSelection,
+                      style: TextButton.styleFrom(
+                        minimumSize:
+                            Size(tokens.minHitTarget, tokens.minHitTarget),
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                      ),
+                      child: const Text('Clear'),
+                    ),
+                ],
+                if (hasActiveFilter)
+                  TextButton(
+                    onPressed: () {
+                      _searchController.clear();
+                      widget.controller.setSearchQuery('');
+                      widget.controller.setFilterAll();
+                    },
+                    style: TextButton.styleFrom(
+                      minimumSize:
+                          Size(tokens.minHitTarget, tokens.minHitTarget),
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                    ),
+                    child: const Text('Clear filter'),
+                  ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 12),
           Expanded(
             child: notebooks.isEmpty
                 ? _buildEmptyState(context, hasActiveFilter: hasActiveFilter)
                 : GridView.builder(
-                    padding: const EdgeInsets.only(bottom: 24),
+                    padding: EdgeInsets.only(
+                      bottom: _isSelectionMode ? 12 : 24,
+                    ),
                     gridDelegate:
                         const SliverGridDelegateWithMaxCrossAxisExtent(
                       maxCrossAxisExtent: 340,
@@ -477,12 +731,30 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     itemCount: notebooks.length,
                     itemBuilder: (BuildContext context, int index) {
                       final notebook = notebooks[index];
+                      final isSelected =
+                          activeSelectedIds.contains(notebook.id);
                       return NotebookCard(
                         notebook: notebook,
-                        onTap: () =>
-                            widget.onOpenNotebook(context, notebook.id),
+                        isSelectionMode: _isSelectionMode,
+                        isSelected: isSelected,
+                        onTap: () {
+                          if (_isSelectionMode) {
+                            _toggleNotebookSelection(notebook.id);
+                          } else {
+                            widget.onOpenNotebook(context, notebook.id);
+                          }
+                        },
+                        onLongPress: _isSelectionMode
+                            ? null
+                            : () => _enterSelectionWith(notebook.id),
                         onTogglePin: () =>
                             widget.controller.togglePinNotebook(notebook.id),
+                        onEdit: () => showEditNotebookDialog(
+                          context,
+                          controller: widget.controller,
+                          notebook: notebook,
+                        ),
+                        onExport: () => _exportBackup(context, notebook),
                         onDelete: () =>
                             widget.controller.deleteNotebook(notebook.id),
                       );

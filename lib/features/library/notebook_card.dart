@@ -3,6 +3,39 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_theme_tokens.dart';
 import '../../models/models.dart';
 
+/// Renders a crisp miniature drafting-grid accent used by
+/// [NotebookCoverStyle.cleanGridAccent] on both cards and cover preview tiles.
+class CoverGridAccentPainter extends CustomPainter {
+  const CoverGridAccentPainter({
+    required this.lineColor,
+    this.spacing = 8.0,
+  });
+
+  final Color lineColor;
+  final double spacing;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = lineColor
+      ..strokeWidth = 0.75
+      ..style = PaintingStyle.stroke;
+
+    for (var x = spacing; x < size.width; x += spacing) {
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), paint);
+    }
+    for (var y = spacing; y < size.height; y += spacing) {
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CoverGridAccentPainter oldDelegate) {
+    return oldDelegate.lineColor != lineColor ||
+        oldDelegate.spacing != spacing;
+  }
+}
+
 class NotebookCard extends StatelessWidget {
   const NotebookCard({
     super.key,
@@ -10,12 +43,22 @@ class NotebookCard extends StatelessWidget {
     required this.onTap,
     required this.onTogglePin,
     required this.onDelete,
+    this.onEdit,
+    this.onExport,
+    this.onLongPress,
+    this.isSelectionMode = false,
+    this.isSelected = false,
   });
 
   final Notebook notebook;
   final VoidCallback onTap;
   final VoidCallback onTogglePin;
   final VoidCallback onDelete;
+  final VoidCallback? onEdit;
+  final VoidCallback? onExport;
+  final VoidCallback? onLongPress;
+  final bool isSelectionMode;
+  final bool isSelected;
 
   String _modeAndTemplateLabel() {
     if (notebook.pages.isEmpty) {
@@ -103,171 +146,337 @@ class NotebookCard extends StatelessWidget {
     final tokens = context.tokens;
     final textTheme = Theme.of(context).textTheme;
     final coverColor = Color(notebook.coverColorValue);
+    final borderColor =
+        isSelectionMode && isSelected ? tokens.accent : tokens.hairlineDivider;
+    final borderWidth =
+        isSelectionMode && isSelected ? 2.0 : tokens.hairlineWidth;
+
+    final bodyContent = Padding(
+      padding: EdgeInsets.fromLTRB(
+        notebook.coverStyle == NotebookCoverStyle.subtleSpine ? 14 : 16,
+        notebook.coverStyle == NotebookCoverStyle.cleanGridAccent ? 8 : 12,
+        8,
+        8,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    notebook.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.titleMedium?.copyWith(
+                      color: tokens.primaryText,
+                      height: 1.25,
+                    ),
+                  ),
+                ),
+              ),
+              if (isSelectionMode)
+                SizedBox(
+                  width: tokens.minHitTarget,
+                  height: tokens.minHitTarget,
+                  child: Center(
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 140),
+                      width: 24,
+                      height: 24,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: isSelected ? tokens.accent : Colors.transparent,
+                        border: Border.all(
+                          color: isSelected ? tokens.accent : tokens.mutedText,
+                          width: isSelected ? 0 : 1.5,
+                        ),
+                      ),
+                      child: isSelected
+                          ? const Icon(
+                              Icons.check,
+                              size: 16,
+                              color: Color(0xFFFFFFFF),
+                            )
+                          : null,
+                    ),
+                  ),
+                )
+              else
+                IconButton(
+                  tooltip: notebook.pinned ? 'Unpin notebook' : 'Pin notebook',
+                  onPressed: onTogglePin,
+                  constraints: BoxConstraints(
+                    minWidth: tokens.minHitTarget,
+                    minHeight: tokens.minHitTarget,
+                  ),
+                  icon: Icon(
+                    notebook.pinned ? Icons.push_pin : Icons.push_pin_outlined,
+                    size: 19,
+                    color: notebook.pinned ? tokens.accent : tokens.mutedText,
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: <Widget>[
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 4,
+                ),
+                decoration: BoxDecoration(
+                  color: tokens.sidebarSurface,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(
+                    color: tokens.hairlineDivider,
+                    width: tokens.hairlineWidth,
+                  ),
+                ),
+                child: Text(
+                  _modeAndTemplateLabel(),
+                  style: textTheme.labelSmall?.copyWith(
+                    color: tokens.secondaryText,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              Text(
+                _pageCountLabel(),
+                style: textTheme.labelMedium?.copyWith(
+                  color: tokens.secondaryText,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Expanded(
+            child: notebook.tags.isEmpty
+                ? const SizedBox.shrink()
+                : SingleChildScrollView(
+                    physics: const NeverScrollableScrollPhysics(),
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: notebook.tags.map((String tag) {
+                        return Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: tokens.accentSoft,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            tag,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: textTheme.labelSmall?.copyWith(
+                              color: tokens.accent,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ),
+          ),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  'Updated ${_formattedDate(notebook.updatedAt)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: textTheme.labelSmall?.copyWith(
+                    color: tokens.mutedText,
+                  ),
+                ),
+              ),
+              if (!isSelectionMode)
+                SizedBox(
+                  width: tokens.minHitTarget,
+                  height: tokens.minHitTarget,
+                  child: PopupMenuButton<String>(
+                    tooltip: 'Notebook options',
+                    padding: EdgeInsets.zero,
+                    icon: Icon(
+                      Icons.more_horiz,
+                      size: 19,
+                      color: tokens.mutedText,
+                    ),
+                    onSelected: (String value) {
+                      switch (value) {
+                        case 'edit':
+                          onEdit?.call();
+                        case 'export':
+                          onExport?.call();
+                        case 'delete':
+                          _confirmDelete(context);
+                      }
+                    },
+                    itemBuilder: (BuildContext context) {
+                      return <PopupMenuEntry<String>>[
+                        if (onEdit != null)
+                          const PopupMenuItem<String>(
+                            value: 'edit',
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                Icon(Icons.edit_outlined, size: 18),
+                                SizedBox(width: 10),
+                                Flexible(
+                                  child: Text(
+                                    'Edit cover & details',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        if (onExport != null)
+                          const PopupMenuItem<String>(
+                            value: 'export',
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                Icon(Icons.download_outlined, size: 18),
+                                SizedBox(width: 10),
+                                Flexible(
+                                  child: Text(
+                                    'Export .noteflow.json',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        if (onEdit != null || onExport != null)
+                          const PopupMenuDivider(),
+                        PopupMenuItem<String>(
+                          value: 'delete',
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              Icon(
+                                Icons.delete_outline,
+                                size: 18,
+                                color: tokens.destructive,
+                              ),
+                              const SizedBox(width: 10),
+                              Flexible(
+                                child: Text(
+                                  'Delete',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(color: tokens.destructive),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ];
+                    },
+                  ),
+                )
+              else
+                const SizedBox(height: 44),
+            ],
+          ),
+        ],
+      ),
+    );
+
+    final Widget innerLayout = switch (notebook.coverStyle) {
+      NotebookCoverStyle.minimalSolid => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Container(height: 5, color: coverColor),
+            Expanded(child: bodyContent),
+          ],
+        ),
+      NotebookCoverStyle.subtleSpine => Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            SizedBox(
+              width: 11,
+              child: DecoratedBox(
+                decoration: BoxDecoration(color: coverColor),
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: Container(
+                    width: 1.5,
+                    color: const Color(0x38FFFFFF),
+                  ),
+                ),
+              ),
+            ),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Container(
+                    height: 1,
+                    color: coverColor.withValues(alpha: 0.25),
+                  ),
+                  Expanded(child: bodyContent),
+                ],
+              ),
+            ),
+          ],
+        ),
+      NotebookCoverStyle.cleanGridAccent => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            SizedBox(
+              height: 18,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: coverColor.withValues(alpha: 0.14),
+                  border: Border(
+                    bottom: BorderSide(
+                      color: coverColor.withValues(alpha: 0.45),
+                      width: 1,
+                    ),
+                  ),
+                ),
+                child: CustomPaint(
+                  painter: CoverGridAccentPainter(
+                    lineColor: coverColor.withValues(alpha: 0.24),
+                    spacing: 9,
+                  ),
+                ),
+              ),
+            ),
+            Expanded(child: bodyContent),
+          ],
+        ),
+    };
 
     return Material(
-      color: tokens.cardSurface,
+      color: isSelectionMode && isSelected
+          ? tokens.accentSoft.withValues(alpha: 0.35)
+          : tokens.cardSurface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
         side: BorderSide(
-          color: tokens.hairlineDivider,
-          width: tokens.hairlineWidth,
+          color: borderColor,
+          width: borderWidth,
         ),
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
+        onLongPress: onLongPress,
         borderRadius: BorderRadius.circular(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            Container(
-              height: 5,
-              color: coverColor,
-            ),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Expanded(
-                          child: Padding(
-                            padding: const EdgeInsets.only(top: 6),
-                            child: Text(
-                              notebook.title,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: textTheme.titleMedium?.copyWith(
-                                color: tokens.primaryText,
-                                height: 1.25,
-                              ),
-                            ),
-                          ),
-                        ),
-                        IconButton(
-                          tooltip:
-                              notebook.pinned ? 'Unpin notebook' : 'Pin notebook',
-                          onPressed: onTogglePin,
-                          constraints: BoxConstraints(
-                            minWidth: tokens.minHitTarget,
-                            minHeight: tokens.minHitTarget,
-                          ),
-                          icon: Icon(
-                            notebook.pinned
-                                ? Icons.push_pin
-                                : Icons.push_pin_outlined,
-                            size: 19,
-                            color: notebook.pinned
-                                ? tokens.accent
-                                : tokens.mutedText,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: <Widget>[
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: tokens.sidebarSurface,
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(
-                              color: tokens.hairlineDivider,
-                              width: tokens.hairlineWidth,
-                            ),
-                          ),
-                          child: Text(
-                            _modeAndTemplateLabel(),
-                            style: textTheme.labelSmall?.copyWith(
-                              color: tokens.secondaryText,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ),
-                        Text(
-                          _pageCountLabel(),
-                          style: textTheme.labelMedium?.copyWith(
-                            color: tokens.secondaryText,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    Expanded(
-                      child: notebook.tags.isEmpty
-                          ? const SizedBox.shrink()
-                          : SingleChildScrollView(
-                              physics: const NeverScrollableScrollPhysics(),
-                              child: Wrap(
-                                spacing: 6,
-                                runSpacing: 6,
-                                children: notebook.tags.map((String tag) {
-                                  return Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 3,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: tokens.accentSoft,
-                                      borderRadius: BorderRadius.circular(6),
-                                    ),
-                                    child: Text(
-                                      tag,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: textTheme.labelSmall?.copyWith(
-                                        color: tokens.accent,
-                                        fontWeight: FontWeight.w500,
-                                      ),
-                                    ),
-                                  );
-                                }).toList(),
-                              ),
-                            ),
-                    ),
-                    Row(
-                      children: <Widget>[
-                        Expanded(
-                          child: Text(
-                            'Updated ${_formattedDate(notebook.updatedAt)}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: textTheme.labelSmall?.copyWith(
-                              color: tokens.mutedText,
-                            ),
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: 'Delete notebook',
-                          onPressed: () => _confirmDelete(context),
-                          constraints: BoxConstraints(
-                            minWidth: tokens.minHitTarget,
-                            minHeight: tokens.minHitTarget,
-                          ),
-                          icon: Icon(
-                            Icons.delete_outline,
-                            size: 19,
-                            color: tokens.mutedText,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
+        child: innerLayout,
       ),
     );
   }
