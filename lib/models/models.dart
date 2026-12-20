@@ -7,5 +7,6 @@ export 'note_page.dart';
 export 'notebook.dart';
 export 'page_image.dart';
 export 'page_text_box.dart';
+export 'saved_element.dart';
 export 'stroke.dart';
 export 'study_tape.dart';

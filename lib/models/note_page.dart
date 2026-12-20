@@ -90,7 +90,9 @@ class NotePage {
     List<PageTextBox> textBoxes = const <PageTextBox>[],
     this.bookmarked = false,
     this.bookmarkLabel,
-  })  : rotationQuarterTurns = ((rotationQuarterTurns % 4) + 4) % 4,
+    this.indexedOcrText,
+    this.indexedOcrSignature,
+  }) : rotationQuarterTurns = ((rotationQuarterTurns % 4) + 4) % 4,
         layers = List<NoteLayer>.unmodifiable(layers),
         tapes = List<StudyTape>.unmodifiable(tapes),
         images = List<PageImage>.unmodifiable(images),
@@ -126,6 +128,9 @@ class NotePage {
             .map((dynamic e) => PageTextBox.fromJson(e as Map<String, dynamic>))
             .toList();
 
+    final rawIndexedText = json['indexedOcrText'] as String?;
+    final rawIndexedSig = json['indexedOcrSignature'] as String?;
+
     return NotePage(
       id: id,
       index: (json['index'] as num).toInt(),
@@ -153,6 +158,14 @@ class NotePage {
       textBoxes: parsedTextBoxes,
       bookmarked: (json['bookmarked'] as bool?) ?? false,
       bookmarkLabel: json['bookmarkLabel'] as String?,
+      indexedOcrText:
+          (rawIndexedText == null || rawIndexedText.isEmpty)
+              ? null
+              : rawIndexedText,
+      indexedOcrSignature:
+          (rawIndexedSig == null || rawIndexedSig.isEmpty)
+              ? null
+              : rawIndexedSig,
     );
   }
 
@@ -180,6 +193,8 @@ class NotePage {
   final List<PageTextBox> textBoxes;
   final bool bookmarked;
   final String? bookmarkLabel;
+  final String? indexedOcrText;
+  final String? indexedOcrSignature;
 
   double get effectiveTemplateSpacing {
     final fallback = template == PaperTemplate.lined ? 28.0 : 24.0;
@@ -235,6 +250,10 @@ class NotePage {
     bool? bookmarked,
     String? bookmarkLabel,
     bool clearBookmarkLabel = false,
+    String? indexedOcrText,
+    bool clearIndexedOcrText = false,
+    String? indexedOcrSignature,
+    bool clearIndexedOcrSignature = false,
   }) {
     return NotePage(
       id: id ?? this.id,
@@ -263,6 +282,11 @@ class NotePage {
       bookmarked: bookmarked ?? this.bookmarked,
       bookmarkLabel:
           clearBookmarkLabel ? null : (bookmarkLabel ?? this.bookmarkLabel),
+      indexedOcrText:
+          clearIndexedOcrText ? null : (indexedOcrText ?? this.indexedOcrText),
+      indexedOcrSignature: clearIndexedOcrSignature
+          ? null
+          : (indexedOcrSignature ?? this.indexedOcrSignature),
     );
   }
 
@@ -294,6 +318,10 @@ class NotePage {
         'textBoxes': textBoxes.map((PageTextBox t) => t.toJson()).toList(),
       'bookmarked': bookmarked,
       'bookmarkLabel': bookmarkLabel,
+      if (indexedOcrText != null && indexedOcrText!.isNotEmpty)
+        'indexedOcrText': indexedOcrText,
+      if (indexedOcrSignature != null && indexedOcrSignature!.isNotEmpty)
+        'indexedOcrSignature': indexedOcrSignature,
     };
   }
 
@@ -323,7 +351,9 @@ class NotePage {
         listEquals(other.images, images) &&
         listEquals(other.textBoxes, textBoxes) &&
         other.bookmarked == bookmarked &&
-        other.bookmarkLabel == bookmarkLabel;
+        other.bookmarkLabel == bookmarkLabel &&
+        other.indexedOcrText == indexedOcrText &&
+        other.indexedOcrSignature == indexedOcrSignature;
   }
 
   @override
@@ -349,5 +379,7 @@ class NotePage {
         Object.hashAll(textBoxes),
         bookmarked,
         bookmarkLabel,
+        indexedOcrText,
+        indexedOcrSignature,
       ]);
 }

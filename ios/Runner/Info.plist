@@ -28,6 +28,8 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>NoteFlow uses the camera to scan whiteboards, printed sheets, and documents directly into your notebooks.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>NoteFlow uses the microphone to record synced audio notes inside your notebooks.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

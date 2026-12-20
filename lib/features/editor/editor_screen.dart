@@ -12,9 +12,12 @@ import '../../core/theme/app_theme_tokens.dart';
 import '../../models/models.dart';
 import '../../state/noteflow_controller.dart';
 import '../../storage/notebook_backup.dart';
+import '../search/global_search_dialog.dart';
+import '../search/page_search_indexer.dart';
 import 'audio/audio_bar.dart';
 import 'dockable_toolbar.dart';
 import 'editor_controller.dart';
+import 'elements/save_element_dialog.dart';
 import 'export/pdf_export_service.dart';
 import 'hardware/apple_pencil_service.dart';
 import 'hardware/apple_pencil_settings_dialog.dart';
@@ -22,6 +25,7 @@ import 'ink/lasso_engine.dart';
 import 'ink/layer_picture_cache.dart';
 import 'ink_canvas_painter.dart';
 import 'layers_drawer.dart';
+import 'media/document_scanner_service.dart';
 import 'media/image_crop_dialog.dart';
 import 'media/image_ocr_service.dart';
 import 'media/page_media_layers.dart';
@@ -110,18 +114,25 @@ class EditorScreen extends StatefulWidget {
     super.key,
     required this.controller,
     required this.notebookId,
+    this.initialPageIndex = 0,
     this.imageOcrService,
+    this.documentScannerService,
+    this.searchIndexer,
   });
 
   final NoteflowController controller;
   final String notebookId;
+  final int initialPageIndex;
   final ImageOcrService? imageOcrService;
+  final DocumentScannerService? documentScannerService;
+  final PageSearchIndexer? searchIndexer;
 
   @override
   State<EditorScreen> createState() => _EditorScreenState();
 }
 
-class _EditorScreenState extends State<EditorScreen> {
+class _EditorScreenState extends State<EditorScreen>
+    with SingleTickerProviderStateMixin {
   static const Size _infiniteCanvasSize = Size(4000, 4000);
   static const double _pageGap = 10.0;
   static const double _footerHeight = 64.0;
@@ -133,9 +144,16 @@ class _EditorScreenState extends State<EditorScreen> {
   late final StudyTimerController _studyTimerController;
   late final ApplePencilService _applePencilService;
   late final ImageOcrService _ocrService;
+  late final DocumentScannerService _scannerService;
+  late final PageSearchIndexer _searchIndexer;
+  late final bool _ownsSearchIndexer;
+  late final AnimationController _pageJumpAnimController;
+  Animation<Matrix4>? _pageJumpAnimation;
   final Uuid _uuid = const Uuid();
   final ValueNotifier<int> _toggleColorPaletteSignal = ValueNotifier<int>(0);
   final LayerPictureCache _pictureCache = LayerPictureCache();
+  String? _lastObservedPageId;
+  String? _lastObservedPageSignature;
 
   final Set<int> _viewportDownPointers = <int>{};
   final Set<int> _downPointers = <int>{};
@@ -154,6 +172,7 @@ class _EditorScreenState extends State<EditorScreen> {
   double _lastTotalStackHeight = 0.0;
   bool _isSyncingScrollPage = false;
   bool _isImportingPdf = false;
+  bool _isScanningDocument = false;
   bool _isPageGridOpen = false;
   final Set<int> _suppressedMediaPointers = <int>{};
   int? _pendingTextTapPointer;
@@ -168,41 +187,103 @@ class _EditorScreenState extends State<EditorScreen> {
     super.initState();
     _activeNotebookId = widget.notebookId;
     widget.controller.ensureOpenNotebookTab(_activeNotebookId, notify: false);
-    _editorController = _createEditorController(_activeNotebookId);
+    _ocrService = widget.imageOcrService ?? const MethodChannelImageOcrService();
+    _scannerService = widget.documentScannerService ??
+        const MethodChannelDocumentScannerService();
+    _ownsSearchIndexer = widget.searchIndexer == null;
+    _searchIndexer = widget.searchIndexer ??
+        PageSearchIndexer(
+          noteflowController: widget.controller,
+          ocrService: _ocrService,
+        );
+    _editorController = _createEditorController(
+      _activeNotebookId,
+      initialPageIndex: widget.initialPageIndex,
+    );
+    _syncObservedPageForSearch(scheduleIfDirty: false);
     _transformationController = _StylusLockableTransformationController()
       ..addListener(_onTransformChanged);
+    _pageJumpAnimController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 220),
+    )..addListener(_onPageJumpAnimationTick);
     _studyTimerController = StudyTimerController();
-    _ocrService = widget.imageOcrService ?? const MethodChannelImageOcrService();
     _applePencilService = ApplePencilService(
       onGesture: _handleApplePencilGesture,
     )..attach();
   }
 
-  EditorController _createEditorController(String notebookId) {
+  EditorController _createEditorController(
+    String notebookId, {
+    int initialPageIndex = 0,
+  }) {
     final controller = EditorController(
       noteflowController: widget.controller,
       notebookId: notebookId,
+      initialPageIndex: initialPageIndex,
     );
     controller.pageJumpRequestRevision.addListener(_onPageJumpRequested);
+    controller.addListener(_onEditorCommittedStateChanged);
     return controller;
   }
 
-  Future<void> _switchToNotebook(String notebookId) async {
-    if (notebookId == _activeNotebookId ||
-        widget.controller.findNotebook(notebookId) == null) {
+  void _onEditorCommittedStateChanged() {
+    _syncObservedPageForSearch(scheduleIfDirty: true);
+  }
+
+  void _syncObservedPageForSearch({required bool scheduleIfDirty}) {
+    final page = _editorController.currentPage;
+    if (page == null) {
       return;
+    }
+    final prevPageId = _lastObservedPageId;
+    if (prevPageId != null && prevPageId != page.id && scheduleIfDirty) {
+      // Index previous page off active drawing frame on page switch.
+      _searchIndexer.scheduleIndexPage(_activeNotebookId, prevPageId);
+    }
+    final sig = computePageSearchSignature(page);
+    if (_lastObservedPageId != page.id || _lastObservedPageSignature != sig) {
+      _lastObservedPageId = page.id;
+      _lastObservedPageSignature = sig;
+      if (scheduleIfDirty && PageSearchIndexer.needsIndexing(page)) {
+        _searchIndexer.scheduleIndexPage(_activeNotebookId, page.id);
+      }
+    }
+  }
+
+  Future<void> _switchToNotebook(
+    String notebookId, {
+    int initialPageIndex = 0,
+  }) async {
+    if (widget.controller.findNotebook(notebookId) == null) {
+      return;
+    }
+    if (notebookId == _activeNotebookId) {
+      _editorController.selectPage(initialPageIndex);
+      return;
+    }
+    final outgoingPageId = _editorController.currentPage?.id;
+    if (outgoingPageId != null) {
+      unawaited(_searchIndexer.indexPage(_activeNotebookId, outgoingPageId));
     }
     widget.controller.ensureOpenNotebookTab(notebookId, notify: false);
     await widget.controller.flush();
     if (!mounted) {
       return;
     }
+    _editorController.removeListener(_onEditorCommittedStateChanged);
     _editorController.pageJumpRequestRevision.removeListener(_onPageJumpRequested);
     _editorController.dispose();
     _pictureCache.clear();
+    _lastObservedPageId = null;
+    _lastObservedPageSignature = null;
     setState(() {
       _activeNotebookId = notebookId;
-      _editorController = _createEditorController(notebookId);
+      _editorController = _createEditorController(
+        notebookId,
+        initialPageIndex: initialPageIndex,
+      );
+      _syncObservedPageForSearch(scheduleIfDirty: false);
       _hasInitializedViewport = false;
       _lastViewportModeKey = null;
       _pageMetrics = const <_PageLayoutMetric>[];
@@ -361,6 +442,226 @@ class _EditorScreenState extends State<EditorScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Could not insert image: $error')),
       );
+    }
+  }
+
+  Future<void> _handleCameraScan() async {
+    if (_isScanningDocument) {
+      return;
+    }
+    final page = _editorController.currentPage;
+    if (page == null) {
+      return;
+    }
+    setState(() => _isScanningDocument = true);
+    try {
+      final batch = await _scannerService.scanDocuments();
+      if (batch.isEmpty || !mounted) {
+        return;
+      }
+
+      PageImage? lastPlaced;
+      Uint8List? lastPlacedBytes;
+      var placedCount = 0;
+      final targetPageIndex = _editorController.currentPageIndex;
+
+      for (final rawBytes in batch.pages) {
+        if (rawBytes.isEmpty || !mounted) {
+          continue;
+        }
+        final pixelSize =
+            await decodeImagePixelSize(rawBytes) ?? const Size(800, 600);
+        if (!mounted) {
+          return;
+        }
+        var crop = const Rect.fromLTRB(0, 0, 1, 1);
+        if (batch.requiresManualCrop) {
+          final editedCrop = await showImageCropDialog(
+            context,
+            imageBytes: rawBytes,
+            knownPixelSize: pixelSize,
+          );
+          if (editedCrop == null || !mounted) {
+            continue;
+          }
+          crop = editedCrop;
+        }
+
+        final imageRefId = _uuid.v4();
+        await widget.controller.imageStorage.saveImageBytes(
+          imageRefId,
+          rawBytes,
+        );
+        if (!mounted) {
+          return;
+        }
+
+        final croppedPixelW =
+            math.max(1.0, (crop.right - crop.left) * pixelSize.width);
+        final croppedPixelH =
+            math.max(1.0, (crop.bottom - crop.top) * pixelSize.height);
+        final aspect = croppedPixelW / croppedPixelH;
+
+        final latestPage = _editorController.currentPage ?? page;
+        final pageSize = latestPage.effectiveLogicalSize;
+        final placeW = math.min(320.0, pageSize.width * 0.72);
+        final placeH = (placeW / aspect)
+            .clamp(
+              PageImage.minSize,
+              math.max(PageImage.minSize, pageSize.height * 0.78),
+            )
+            .toDouble();
+        final stagger = (latestPage.images.length % 4) * 16.0;
+        final x = ((pageSize.width - placeW) / 2 + stagger)
+            .clamp(16.0, math.max(16.0, pageSize.width - placeW - 16.0))
+            .toDouble();
+        final y = ((pageSize.height - placeH) / 3 + stagger)
+            .clamp(16.0, math.max(16.0, pageSize.height - placeH - 16.0))
+            .toDouble();
+
+        final placed = _editorController.addPageImage(
+          imageRefId: imageRefId,
+          x: x,
+          y: y,
+          width: placeW,
+          height: placeH,
+          cropLeft: crop.left,
+          cropTop: crop.top,
+          cropRight: crop.right,
+          cropBottom: crop.bottom,
+          pageIndex: targetPageIndex,
+        );
+        if (placed != null) {
+          placedCount++;
+          lastPlaced = placed;
+          lastPlacedBytes = rawBytes;
+        }
+      }
+
+      if (!mounted || placedCount == 0) {
+        return;
+      }
+
+      if (!batch.requiresManualCrop && lastPlaced != null) {
+        final capturedPageIdx = targetPageIndex;
+        final capturedImage = lastPlaced;
+        final capturedBytes = lastPlacedBytes;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              placedCount == 1
+                  ? 'Scanned document added.'
+                  : 'Added $placedCount scanned pages.',
+            ),
+            action: SnackBarAction(
+              label: 'Adjust Crop',
+              onPressed: () {
+                if (!mounted) {
+                  return;
+                }
+                unawaited(
+                  _handleCropExistingImage(
+                    capturedPageIdx,
+                    capturedImage,
+                    capturedBytes,
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Scanned document added.')),
+        );
+      }
+    } on DocumentScannerUnsupportedException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(error.message)),
+      );
+    } catch (error) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not scan document: $error')),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isScanningDocument = false);
+      }
+    }
+  }
+
+  Future<void> _openGlobalSearch() async {
+    final activePage = _editorController.currentPage;
+    if (activePage != null && PageSearchIndexer.needsIndexing(activePage)) {
+      unawaited(_searchIndexer.indexPage(_activeNotebookId, activePage.id));
+    }
+    final target = await showGlobalSearchDialog(
+      context,
+      controller: widget.controller,
+      indexer: _searchIndexer,
+    );
+    if (target == null || !mounted) {
+      return;
+    }
+    await _switchToNotebook(
+      target.notebookId,
+      initialPageIndex: target.pageIndex,
+    );
+  }
+
+  Offset _resolveStampCenterForPage(NotePage page) {
+    final logicalSize = page.effectiveLogicalSize;
+    final viewportCenter = Offset(
+      _lastViewportSize.width * 0.5,
+      _lastViewportSize.height * 0.5,
+    );
+    final inverted = Matrix4.tryInvert(_transformationController.value);
+    if (inverted == null) {
+      return Offset(logicalSize.width * 0.5, logicalSize.height * 0.5);
+    }
+    final childCenter = MatrixUtils.transformPoint(inverted, viewportCenter);
+    if (page.canvasMode == CanvasMode.infiniteCanvas) {
+      return Offset(
+        childCenter.dx.clamp(40.0, math.max(40.0, logicalSize.width - 40.0)),
+        childCenter.dy.clamp(40.0, math.max(40.0, logicalSize.height - 40.0)),
+      );
+    }
+
+    _PageLayoutMetric? metric;
+    for (final m in _pageMetrics) {
+      if (m.page.id == page.id) {
+        metric = m;
+        break;
+      }
+    }
+    if (metric == null || metric.stageWidth <= 0 || metric.height <= 0) {
+      return Offset(logicalSize.width * 0.5, logicalSize.height * 0.5);
+    }
+
+    final displaySize = page.displayLogicalSize;
+    final dx = (childCenter.dx * (displaySize.width / metric.stageWidth))
+        .clamp(24.0, math.max(24.0, displaySize.width - 24.0))
+        .toDouble();
+    final dy = ((childCenter.dy - metric.top) *
+            (displaySize.height / metric.height))
+        .clamp(24.0, math.max(24.0, displaySize.height - 24.0))
+        .toDouble();
+
+    switch (page.rotationQuarterTurns) {
+      case 1:
+        return Offset(dy, logicalSize.height - dx);
+      case 2:
+        return Offset(logicalSize.width - dx, logicalSize.height - dy);
+      case 3:
+        return Offset(logicalSize.width - dy, dx);
+      default:
+        return Offset(dx, dy);
     }
   }
 
@@ -669,15 +970,21 @@ class _EditorScreenState extends State<EditorScreen> {
   void dispose() {
     _applePencilService.detach();
     _toggleColorPaletteSignal.dispose();
+    _pageJumpAnimController.removeListener(_onPageJumpAnimationTick);
+    _pageJumpAnimController.dispose();
     _transformationController.removeListener(_onTransformChanged);
     _transformationController.dispose();
     _viewportLockedNotifier.dispose();
     _pictureCache.dispose();
     _studyTimerController.dispose();
+    _editorController.removeListener(_onEditorCommittedStateChanged);
     _editorController.pageJumpRequestRevision.removeListener(
       _onPageJumpRequested,
     );
     _editorController.dispose();
+    if (_ownsSearchIndexer) {
+      _searchIndexer.dispose();
+    }
     unawaited(widget.controller.flush());
     super.dispose();
   }
@@ -687,17 +994,25 @@ class _EditorScreenState extends State<EditorScreen> {
         kind == PointerDeviceKind.invertedStylus;
   }
 
-  void _onPageJumpRequested() {
-    if (!mounted || _pageMetrics.isEmpty) {
+  void _onPageJumpAnimationTick() {
+    final anim = _pageJumpAnimation;
+    if (anim == null || !mounted) {
       return;
     }
-    final targetIndex = _editorController.currentPageIndex;
-    if (targetIndex < 0 || targetIndex >= _pageMetrics.length) {
-      return;
+    _isSyncingScrollPage = true;
+    _transformationController.value = anim.value;
+    _isSyncingScrollPage = false;
+  }
+
+  Matrix4? _targetMatrixForPageIndex(int targetIndex) {
+    if (_pageMetrics.isEmpty ||
+        targetIndex < 0 ||
+        targetIndex >= _pageMetrics.length) {
+      return null;
     }
     final pages = _editorController.pages;
     if (pages.length == 1 && pages.first.canvasMode == CanvasMode.infiniteCanvas) {
-      return;
+      return null;
     }
     final metric = _pageMetrics[targetIndex];
     final currentMatrix = _transformationController.value;
@@ -707,10 +1022,32 @@ class _EditorScreenState extends State<EditorScreen> {
       _lastTotalStackHeight * scale - _lastViewportSize.height,
     );
     final targetY = -(metric.top * scale).clamp(0.0, maxScrollY);
-    final nextMatrix = Matrix4.copy(currentMatrix)..storage[13] = targetY;
-    _isSyncingScrollPage = true;
-    _transformationController.value = nextMatrix;
-    _isSyncingScrollPage = false;
+    return Matrix4.copy(currentMatrix)..storage[13] = targetY;
+  }
+
+  void _onPageJumpRequested() {
+    if (!mounted) {
+      return;
+    }
+    final nextMatrix = _targetMatrixForPageIndex(
+      _editorController.currentPageIndex,
+    );
+    if (nextMatrix == null) {
+      return;
+    }
+    _pageJumpAnimController.stop();
+    _pageJumpAnimation = Matrix4Tween(
+      begin: Matrix4.copy(_transformationController.value),
+      end: nextMatrix,
+    ).animate(
+      CurvedAnimation(
+        parent: _pageJumpAnimController,
+        curve: Curves.easeOutCubic,
+      ),
+    );
+    _pageJumpAnimController
+      ..value = 0.0
+      ..forward();
   }
 
   void _onTransformChanged() {
@@ -838,7 +1175,15 @@ class _EditorScreenState extends State<EditorScreen> {
       if (!mounted) {
         return;
       }
+      _isSyncingScrollPage = true;
       _transformationController.value = Matrix4.copy(_initialTransform);
+      final targetMatrix = _editorController.currentPageIndex > 0
+          ? _targetMatrixForPageIndex(_editorController.currentPageIndex)
+          : null;
+      if (targetMatrix != null) {
+        _transformationController.value = targetMatrix;
+      }
+      _isSyncingScrollPage = false;
     });
   }
 
@@ -1267,6 +1612,8 @@ class _EditorScreenState extends State<EditorScreen> {
             onResetZoom: _resetZoom,
             onOpenPageGrid: () => setState(() => _isPageGridOpen = true),
             onInsertImage: () => unawaited(_handleInsertImage()),
+            onCameraScan: () => unawaited(_handleCameraScan()),
+            resolveStampCenter: _resolveStampCenterForPage,
             toggleColorPaletteListenable: _toggleColorPaletteSignal,
           ),
         );
@@ -1378,6 +1725,8 @@ class _EditorScreenState extends State<EditorScreen> {
                       onResetZoom: _resetZoom,
                       onOpenPageGrid: () => setState(() => _isPageGridOpen = true),
                       onInsertImage: () => unawaited(_handleInsertImage()),
+                      onCameraScan: () => unawaited(_handleCameraScan()),
+                      resolveStampCenter: _resolveStampCenterForPage,
                       toggleColorPaletteListenable: _toggleColorPaletteSignal,
                     ),
                   if (_editorController.isLayersDrawerOpen)
@@ -1483,6 +1832,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       onInsertPdf: _handleInsertPdfPages,
                       onInsertImage: () => unawaited(_handleInsertImage()),
                       onExportPdf: () => unawaited(_handleExportPdf()),
+                      onOpenGlobalSearch: () => unawaited(_openGlobalSearch()),
                     ),
                     Expanded(child: dockBody),
                   ],
@@ -1915,6 +2265,7 @@ class _OpenNotebookTabsStrip extends StatelessWidget {
     required this.onInsertPdf,
     required this.onInsertImage,
     required this.onExportPdf,
+    required this.onOpenGlobalSearch,
   });
 
   final List<Notebook> openNotebooks;
@@ -1933,6 +2284,7 @@ class _OpenNotebookTabsStrip extends StatelessWidget {
   final VoidCallback onInsertPdf;
   final VoidCallback onInsertImage;
   final VoidCallback onExportPdf;
+  final VoidCallback onOpenGlobalSearch;
 
   @override
   Widget build(BuildContext context) {
@@ -2009,6 +2361,20 @@ class _OpenNotebookTabsStrip extends StatelessWidget {
                   },
                 );
               },
+            ),
+          ),
+          Tooltip(
+            message: 'Global Search',
+            child: IconButton(
+              key: const ValueKey<String>('editor-global-search-button'),
+              onPressed: onOpenGlobalSearch,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+              icon: Icon(
+                Icons.manage_search_rounded,
+                size: 20,
+                color: tokens.secondaryText,
+              ),
             ),
           ),
           Tooltip(
@@ -2460,7 +2826,7 @@ class _LassoActionPillOverlay extends StatelessWidget {
         const pillHeight = 52.0;
         const margin = 10.0;
         final maxPillWidth = math.max(120.0, stageSize.width - 16.0);
-        final estimatedWidth = math.min(230.0, maxPillWidth);
+        final estimatedWidth = math.min(276.0, maxPillWidth);
 
         final rawLeft = viewportRect.center.dx - (estimatedWidth * 0.5);
         final left = rawLeft
@@ -2565,6 +2931,56 @@ class _LassoActionPillOverlay extends StatelessWidget {
                           ),
                           icon: Icon(
                             Icons.copy_outlined,
+                            size: 19,
+                            color: tokens.primaryText,
+                          ),
+                        ),
+                      ),
+                      Tooltip(
+                        message: 'Save Element',
+                        child: IconButton(
+                          key: const ValueKey<String>(
+                            'lasso-save-element-button',
+                          ),
+                          onPressed: () async {
+                            final strokes =
+                                editorController.getSelectedStrokes();
+                            if (strokes.isEmpty) {
+                              return;
+                            }
+                            final result = await showSaveElementDialog(
+                              context,
+                              defaultName:
+                                  'Element ${noteflowController.savedElements.length + 1}',
+                              existingCategories:
+                                  noteflowController.elementCategories,
+                            );
+                            if (result == null) {
+                              return;
+                            }
+                            final saved =
+                                noteflowController.saveElementFromStrokes(
+                              name: result.name,
+                              category: result.category,
+                              strokes: strokes,
+                            );
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'Saved "${saved.name}" to Elements.',
+                                  ),
+                                ),
+                              );
+                            }
+                          },
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 44,
+                            minHeight: 44,
+                          ),
+                          icon: Icon(
+                            Icons.bookmark_add_outlined,
                             size: 19,
                             color: tokens.primaryText,
                           ),

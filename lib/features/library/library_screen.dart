@@ -1,3 +1,5 @@
+import 'dart:async' show unawaited;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/theme/app_theme_tokens.dart';
@@ -6,6 +8,8 @@ import '../../state/noteflow_controller.dart';
 import '../../storage/notebook_backup.dart';
 import '../editor/export/pdf_export_service.dart';
 import '../editor/pdf/pdf_import_service.dart';
+import '../search/global_search_dialog.dart';
+import '../search/page_search_indexer.dart';
 import 'bulk_action_bar.dart';
 import 'library_settings_dialog.dart';
 import 'library_sidebar.dart';
@@ -17,10 +21,15 @@ class LibraryScreen extends StatefulWidget {
     super.key,
     required this.controller,
     required this.onOpenNotebook,
+    this.onOpenNotebookAtPage,
+    this.searchIndexer,
   });
 
   final NoteflowController controller;
   final void Function(BuildContext context, String notebookId) onOpenNotebook;
+  final void Function(BuildContext context, String notebookId, int pageIndex)?
+      onOpenNotebookAtPage;
+  final PageSearchIndexer? searchIndexer;
 
   @override
   State<LibraryScreen> createState() => _LibraryScreenState();
@@ -32,6 +41,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   late final TextEditingController _searchController;
+  late final PageSearchIndexer _searchIndexer;
+  late final bool _ownsSearchIndexer;
   bool _isSidebarOpen = true;
   bool _isImportingPdf = false;
   bool _isImportingBackup = false;
@@ -44,12 +55,40 @@ class _LibraryScreenState extends State<LibraryScreen> {
     _searchController = TextEditingController(
       text: widget.controller.searchQuery,
     );
+    _ownsSearchIndexer = widget.searchIndexer == null;
+    _searchIndexer = widget.searchIndexer ??
+        PageSearchIndexer(noteflowController: widget.controller);
   }
 
   @override
   void dispose() {
     _searchController.dispose();
+    if (_ownsSearchIndexer) {
+      _searchIndexer.dispose();
+    }
     super.dispose();
+  }
+
+  Future<void> _openGlobalSearch(BuildContext context) async {
+    final target = await showGlobalSearchDialog(
+      context,
+      controller: widget.controller,
+      indexer: _searchIndexer,
+      initialQuery: _searchController.text,
+    );
+    if (target == null || !context.mounted) {
+      return;
+    }
+    widget.controller.ensureOpenNotebookTab(target.notebookId, notify: false);
+    if (widget.onOpenNotebookAtPage != null) {
+      widget.onOpenNotebookAtPage!(
+        context,
+        target.notebookId,
+        target.pageIndex,
+      );
+    } else {
+      widget.onOpenNotebook(context, target.notebookId);
+    }
   }
 
   String _activeSectionTitle(NoteflowController controller) {
@@ -286,6 +325,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
         final contentWidth =
             isWide && _isSidebarOpen ? width - _sidebarWidth : width;
         final showTopBarImportLabel = contentWidth >= 680;
+        final showTopBarGlobalSearch = contentWidth >= 460;
         final notebooks = widget.controller.filteredNotebooks;
         final activeSelectedIds = _validSelectedIds();
         final selectedNotebooks = widget.controller.notebooks
@@ -330,6 +370,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                       context,
                       isWide: isWide,
                       showImportButton: showTopBarImportLabel,
+                      showGlobalSearchButton: showTopBarGlobalSearch,
                     ),
                     Divider(
                       height: tokens.hairlineWidth,
@@ -341,6 +382,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                         context,
                         notebooks,
                         showHeaderImportButton: !showTopBarImportLabel,
+                        showHeaderGlobalSearch: !showTopBarGlobalSearch,
                         activeSelectedIds: activeSelectedIds,
                       ),
                     ),
@@ -394,6 +436,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     BuildContext context, {
     required bool isWide,
     required bool showImportButton,
+    required bool showGlobalSearchButton,
   }) {
     final tokens = context.tokens;
     final settings = widget.controller.settings;
@@ -471,6 +514,22 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   ),
                 ),
               ),
+              if (showGlobalSearchButton) ...<Widget>[
+                const SizedBox(width: 6),
+                SizedBox(
+                  width: tokens.minHitTarget,
+                  height: tokens.minHitTarget,
+                  child: IconButton(
+                    key: const ValueKey<String>('library-global-search-button'),
+                    tooltip: 'Global Search',
+                    onPressed: () => unawaited(_openGlobalSearch(context)),
+                    icon: Icon(
+                      Icons.manage_search_rounded,
+                      color: tokens.primaryText,
+                    ),
+                  ),
+                ),
+              ],
               if (settings.driveSyncEnabled) ...<Widget>[
                 const SizedBox(width: 6),
                 DriveSyncStatusBadge(
@@ -603,6 +662,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     BuildContext context,
     List<Notebook> notebooks, {
     required bool showHeaderImportButton,
+    required bool showHeaderGlobalSearch,
     required Set<String> activeSelectedIds,
   }) {
     final tokens = context.tokens;
@@ -651,6 +711,20 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 ),
               ),
               if (!_isSelectionMode) ...<Widget>[
+                if (showHeaderGlobalSearch)
+                  IconButton(
+                    key: const ValueKey<String>('library-global-search-button'),
+                    tooltip: 'Global Search',
+                    onPressed: () => unawaited(_openGlobalSearch(context)),
+                    constraints: BoxConstraints(
+                      minWidth: tokens.minHitTarget,
+                      minHeight: tokens.minHitTarget,
+                    ),
+                    icon: Icon(
+                      Icons.manage_search_rounded,
+                      color: tokens.primaryText,
+                    ),
+                  ),
                 if (showHeaderImportButton)
                   IconButton(
                     tooltip: 'Import PDF',

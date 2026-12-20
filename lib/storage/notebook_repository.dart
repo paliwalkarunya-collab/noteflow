@@ -14,14 +14,19 @@ class WorkspaceSnapshot {
     List<Notebook> notebooks = const <Notebook>[],
     List<NoteFolder> folders = const <NoteFolder>[],
     AppSettings? settings,
+    List<SavedElement>? savedElements,
   })  : notebooks = List<Notebook>.unmodifiable(notebooks),
         folders = List<NoteFolder>.unmodifiable(folders),
-        settings = settings ?? AppSettings();
+        settings = settings ?? AppSettings(),
+        savedElements = savedElements == null
+            ? null
+            : List<SavedElement>.unmodifiable(savedElements);
 
   factory WorkspaceSnapshot.fromJson(Map<String, dynamic> json) {
     final rawNotebooks = json['notebooks'] as List<dynamic>? ?? const <dynamic>[];
     final rawFolders = json['folders'] as List<dynamic>? ?? const <dynamic>[];
     final rawSettings = json['settings'];
+    final rawElements = json['savedElements'] as List<dynamic>?;
 
     return WorkspaceSnapshot(
       schemaVersion: (json['schemaVersion'] as num?)?.toInt() ?? 1,
@@ -34,6 +39,11 @@ class WorkspaceSnapshot {
       settings: rawSettings == null
           ? AppSettings()
           : AppSettings.fromJson(rawSettings as Map<String, dynamic>),
+      savedElements: rawElements
+          ?.map(
+            (dynamic e) => SavedElement.fromJson(e as Map<String, dynamic>),
+          )
+          .toList(),
     );
   }
 
@@ -41,18 +51,24 @@ class WorkspaceSnapshot {
   final List<Notebook> notebooks;
   final List<NoteFolder> folders;
   final AppSettings settings;
+  final List<SavedElement>? savedElements;
 
   WorkspaceSnapshot copyWith({
     int? schemaVersion,
     List<Notebook>? notebooks,
     List<NoteFolder>? folders,
     AppSettings? settings,
+    List<SavedElement>? savedElements,
+    bool clearSavedElements = false,
   }) {
     return WorkspaceSnapshot(
       schemaVersion: schemaVersion ?? this.schemaVersion,
       notebooks: notebooks ?? this.notebooks,
       folders: folders ?? this.folders,
       settings: settings ?? this.settings,
+      savedElements: clearSavedElements
+          ? null
+          : (savedElements ?? this.savedElements),
     );
   }
 
@@ -62,6 +78,9 @@ class WorkspaceSnapshot {
       'notebooks': notebooks.map((Notebook n) => n.toJson()).toList(),
       'folders': folders.map((NoteFolder f) => f.toJson()).toList(),
       'settings': settings.toJson(),
+      if (savedElements != null)
+        'savedElements':
+            savedElements!.map((SavedElement e) => e.toJson()).toList(),
     };
   }
 
@@ -74,7 +93,8 @@ class WorkspaceSnapshot {
         other.schemaVersion == schemaVersion &&
         listEquals(other.notebooks, notebooks) &&
         listEquals(other.folders, folders) &&
-        other.settings == settings;
+        other.settings == settings &&
+        listEquals(other.savedElements, savedElements);
   }
 
   @override
@@ -83,6 +103,7 @@ class WorkspaceSnapshot {
         Object.hashAll(notebooks),
         Object.hashAll(folders),
         settings,
+        savedElements == null ? null : Object.hashAll(savedElements!),
       );
 }
 
@@ -147,6 +168,7 @@ class LocalNotebookRepository implements NotebookRepository {
       ],
       folders: const <NoteFolder>[],
       settings: AppSettings(),
+      savedElements: SavedElement.starterElements,
     );
   }
 

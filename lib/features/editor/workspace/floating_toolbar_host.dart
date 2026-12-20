@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../models/models.dart';
 import '../../../state/noteflow_controller.dart';
 import '../dockable_toolbar.dart';
 import '../editor_controller.dart';
@@ -55,6 +56,8 @@ class FloatingToolbarHost extends StatefulWidget {
     required this.onResetZoom,
     this.onOpenPageGrid,
     this.onInsertImage,
+    this.onCameraScan,
+    this.resolveStampCenter,
     this.toggleColorPaletteListenable,
   });
 
@@ -65,6 +68,8 @@ class FloatingToolbarHost extends StatefulWidget {
   final VoidCallback onResetZoom;
   final VoidCallback? onOpenPageGrid;
   final VoidCallback? onInsertImage;
+  final VoidCallback? onCameraScan;
+  final Offset? Function(NotePage page)? resolveStampCenter;
   final Listenable? toggleColorPaletteListenable;
 
   @override
@@ -239,6 +244,8 @@ class _FloatingToolbarHostState extends State<FloatingToolbarHost> {
             onResetZoom: widget.onResetZoom,
             onOpenPageGrid: widget.onOpenPageGrid,
             onInsertImage: widget.onInsertImage,
+            onCameraScan: widget.onCameraScan,
+            resolveStampCenter: widget.resolveStampCenter,
             dismissPopoverListenable: _dismissPopoverSignal,
             toggleColorPaletteListenable: widget.toggleColorPaletteListenable,
             onFloatDragStart: _handleDragStart,

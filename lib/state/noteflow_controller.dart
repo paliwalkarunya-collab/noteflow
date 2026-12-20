@@ -47,9 +47,11 @@ class NoteflowController extends ChangeNotifier {
 
   List<Notebook> _notebooks = <Notebook>[];
   List<NoteFolder> _folders = <NoteFolder>[];
+  List<SavedElement> _savedElements = <SavedElement>[];
   final List<String> _openNotebookIds = <String>[];
   AppSettings _settings = AppSettings();
   bool _isLoading = false;
+  bool _disposed = false;
   LibraryFilterType _filterType = LibraryFilterType.all;
   String? _selectedFolderId;
   String? _selectedTag;
@@ -57,6 +59,16 @@ class NoteflowController extends ChangeNotifier {
 
   List<Notebook> get notebooks => List<Notebook>.unmodifiable(_notebooks);
   List<NoteFolder> get folders => List<NoteFolder>.unmodifiable(_folders);
+  List<SavedElement> get savedElements =>
+      List<SavedElement>.unmodifiable(_savedElements);
+  List<String> get elementCategories {
+    final cats = <String>{};
+    for (final el in _savedElements) {
+      cats.add(el.category);
+    }
+    final sorted = cats.toList()..sort();
+    return List<String>.unmodifiable(sorted);
+  }
   List<String> get openNotebookIds => List<String>.unmodifiable(_openNotebookIds);
   List<Notebook> get openNotebooks => <Notebook>[
         for (final id in _openNotebookIds)
@@ -64,6 +76,7 @@ class NoteflowController extends ChangeNotifier {
       ];
   AppSettings get settings => _settings;
   bool get isLoading => _isLoading;
+  bool get isDisposed => _disposed;
   LibraryFilterType get filterType => _filterType;
   String? get selectedFolderId => _selectedFolderId;
   String? get selectedTag => _selectedTag;
@@ -75,6 +88,9 @@ class NoteflowController extends ChangeNotifier {
       final snapshot = await repository.loadWorkspace();
       _notebooks = List<Notebook>.from(snapshot.notebooks);
       _folders = List<NoteFolder>.from(snapshot.folders);
+      _savedElements = snapshot.savedElements != null
+          ? List<SavedElement>.from(snapshot.savedElements!)
+          : List<SavedElement>.from(SavedElement.starterElements);
       final validIds = _notebooks.map((Notebook n) => n.id).toSet();
       final validTabs = <String>[
         for (final id in snapshot.settings.openNotebookIds)
@@ -88,7 +104,9 @@ class NoteflowController extends ChangeNotifier {
           : snapshot.settings.copyWith(openNotebookIds: validTabs);
     } finally {
       _isLoading = false;
-      notifyListeners();
+      if (!_disposed) {
+        notifyListeners();
+      }
     }
   }
 
@@ -98,6 +116,7 @@ class NoteflowController extends ChangeNotifier {
       notebooks: _notebooks,
       folders: _folders,
       settings: _settings,
+      savedElements: _savedElements,
     );
   }
 
@@ -996,6 +1015,90 @@ class NoteflowController extends ChangeNotifier {
     return null;
   }
 
+  SavedElement saveElementFromStrokes({
+    required String name,
+    String category = 'Custom',
+    required List<Stroke> strokes,
+    List<PageTextBox> textBoxes = const <PageTextBox>[],
+  }) {
+    final trimmedName = name.trim();
+    final safeName =
+        trimmedName.isEmpty ? 'Element ${_savedElements.length + 1}' : trimmedName;
+    final element = SavedElement.fromSelection(
+      id: _uuid.v4(),
+      name: safeName,
+      category: category,
+      strokes: strokes,
+      textBoxes: textBoxes,
+    );
+    _savedElements.add(element);
+    _persistAndNotify();
+    return element;
+  }
+
+  void addSavedElement(SavedElement element) {
+    if (_savedElements.any((SavedElement e) => e.id == element.id)) {
+      return;
+    }
+    _savedElements.add(element);
+    _persistAndNotify();
+  }
+
+  bool deleteSavedElement(String elementId) {
+    final next = _savedElements
+        .where((SavedElement e) => e.id != elementId)
+        .toList();
+    if (next.length == _savedElements.length) {
+      return false;
+    }
+    _savedElements = next;
+    _persistAndNotify();
+    return true;
+  }
+
+  bool updatePageSearchIndex({
+    required String notebookId,
+    required String pageId,
+    String? indexedOcrText,
+    String? indexedOcrSignature,
+  }) {
+    if (_disposed) {
+      return false;
+    }
+    final nbIdx = _notebooks.indexWhere((Notebook n) => n.id == notebookId);
+    if (nbIdx == -1) {
+      return false;
+    }
+    final nb = _notebooks[nbIdx];
+    final pageIdx = nb.pages.indexWhere((NotePage p) => p.id == pageId);
+    if (pageIdx == -1) {
+      return false;
+    }
+    final page = nb.pages[pageIdx];
+    final nextText =
+        (indexedOcrText == null || indexedOcrText.isEmpty) ? null : indexedOcrText;
+    final nextSig =
+        (indexedOcrSignature == null || indexedOcrSignature.isEmpty)
+            ? null
+            : indexedOcrSignature;
+    if (page.indexedOcrText == nextText &&
+        page.indexedOcrSignature == nextSig) {
+      return false;
+    }
+    final updatedPage = page.copyWith(
+      indexedOcrText: nextText,
+      clearIndexedOcrText: nextText == null,
+      indexedOcrSignature: nextSig,
+      clearIndexedOcrSignature: nextSig == null,
+    );
+    final updatedPages = List<NotePage>.from(nb.pages);
+    updatedPages[pageIdx] = updatedPage;
+    _notebooks[nbIdx] = nb.copyWith(pages: updatedPages);
+    repository.scheduleSave(_currentSnapshot());
+    notifyListeners();
+    return true;
+  }
+
   Future<void> flush() async {
     await repository.flush();
     if (DriveSyncService.isConfigured(_settings) &&
@@ -1011,6 +1114,7 @@ class NoteflowController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _driveSyncService.removeListener(_onDriveSyncChanged);
     _driveSyncService.dispose();
     repository.dispose();

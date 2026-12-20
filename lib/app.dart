@@ -43,6 +43,21 @@ class NoteFlowApp extends StatelessWidget {
                       ),
                     );
                   },
+                  onOpenNotebookAtPage: (
+                    BuildContext navContext,
+                    String notebookId,
+                    int pageIndex,
+                  ) {
+                    Navigator.of(navContext).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => EditorScreen(
+                          controller: controller,
+                          notebookId: notebookId,
+                          initialPageIndex: pageIndex,
+                        ),
+                      ),
+                    );
+                  },
                 ),
         );
       },

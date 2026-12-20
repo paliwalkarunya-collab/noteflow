@@ -6,11 +6,21 @@ import '../../core/theme/app_theme_tokens.dart';
 import '../../models/models.dart';
 import '../../state/noteflow_controller.dart';
 import 'editor_controller.dart';
+import 'elements/elements_tray_popover.dart';
 import 'hardware/apple_pencil_settings_dialog.dart';
 import 'workspace/brush_presets_sheet.dart';
 import 'workspace/hsv_color_picker.dart';
 
-enum _ToolPopoverKind { pen, highlighter, eraser, lasso, tape, text, color }
+enum _ToolPopoverKind {
+  pen,
+  highlighter,
+  eraser,
+  lasso,
+  tape,
+  text,
+  elements,
+  color,
+}
 
 class DockableToolbar extends StatefulWidget {
   const DockableToolbar({
@@ -21,6 +31,8 @@ class DockableToolbar extends StatefulWidget {
     required this.onResetZoom,
     this.onOpenPageGrid,
     this.onInsertImage,
+    this.onCameraScan,
+    this.resolveStampCenter,
     this.dismissPopoverListenable,
     this.toggleColorPaletteListenable,
     this.onFloatDragStart,
@@ -35,6 +47,8 @@ class DockableToolbar extends StatefulWidget {
   final VoidCallback onResetZoom;
   final VoidCallback? onOpenPageGrid;
   final VoidCallback? onInsertImage;
+  final VoidCallback? onCameraScan;
+  final Offset? Function(NotePage page)? resolveStampCenter;
   final Listenable? dismissPopoverListenable;
   final Listenable? toggleColorPaletteListenable;
   final GestureDragStartCallback? onFloatDragStart;
@@ -53,6 +67,7 @@ class _DockableToolbarState extends State<DockableToolbar> {
   final GlobalKey _lassoKey = GlobalKey();
   final GlobalKey _tapeKey = GlobalKey();
   final GlobalKey _textKey = GlobalKey();
+  final GlobalKey _elementsKey = GlobalKey();
   final GlobalKey _addColorKey = GlobalKey();
 
   OverlayEntry? _popoverEntry;
@@ -135,6 +150,8 @@ class _DockableToolbarState extends State<DockableToolbar> {
         return _tapeKey;
       case _ToolPopoverKind.text:
         return _textKey;
+      case _ToolPopoverKind.elements:
+        return _elementsKey;
       case _ToolPopoverKind.color:
         return _addColorKey;
     }
@@ -171,6 +188,7 @@ class _DockableToolbarState extends State<DockableToolbar> {
           noteflowController: widget.noteflowController,
           editorController: widget.editorController,
           onDismiss: _closePopover,
+          resolveStampCenter: widget.resolveStampCenter,
           onInsertImage: widget.onInsertImage == null
               ? null
               : () {
@@ -377,6 +395,13 @@ class _DockableToolbarState extends State<DockableToolbar> {
             !editorController.isPanMode && editorController.isTextMode,
         onPressed: _handleTextTap,
       ),
+      _ToolbarIconButton(
+        key: _elementsKey,
+        icon: Icons.widgets_outlined,
+        tooltip: 'Elements & Stickers',
+        isSelected: _openPopover == _ToolPopoverKind.elements,
+        onPressed: () => _togglePopover(_ToolPopoverKind.elements),
+      ),
       if (widget.onInsertImage != null)
         _ToolbarIconButton(
           key: const ValueKey<String>('toolbar-insert-image'),
@@ -385,6 +410,16 @@ class _DockableToolbarState extends State<DockableToolbar> {
           onPressed: () {
             _closePopover(notify: false);
             widget.onInsertImage?.call();
+          },
+        ),
+      if (widget.onCameraScan != null)
+        _ToolbarIconButton(
+          key: const ValueKey<String>('toolbar-camera-scan'),
+          icon: Icons.document_scanner_outlined,
+          tooltip: 'Scan Document',
+          onPressed: () {
+            _closePopover(notify: false);
+            widget.onCameraScan?.call();
           },
         ),
       _ToolbarDivider(isHorizontal: isHorizontal),
@@ -772,6 +807,7 @@ class _AnchoredToolPopover extends StatelessWidget {
     required this.onDismiss,
     required this.onOpenBrushManager,
     this.onInsertImage,
+    this.resolveStampCenter,
   });
 
   final Rect anchorRect;
@@ -782,6 +818,7 @@ class _AnchoredToolPopover extends StatelessWidget {
   final VoidCallback onDismiss;
   final VoidCallback onOpenBrushManager;
   final VoidCallback? onInsertImage;
+  final Offset? Function(NotePage page)? resolveStampCenter;
 
   @override
   Widget build(BuildContext context) {
@@ -953,6 +990,17 @@ class _AnchoredToolPopover extends StatelessWidget {
           editorController: editorController,
           onDismiss: onDismiss,
           onInsertImage: onInsertImage,
+        );
+      case _ToolPopoverKind.elements:
+        return ElementsTrayBody(
+          noteflowController: noteflowController,
+          onStampElement: (SavedElement element) {
+            onDismiss();
+            final page = editorController.currentPage;
+            final center =
+                page != null ? resolveStampCenter?.call(page) : null;
+            editorController.stampSavedElement(element, center: center);
+          },
         );
       case _ToolPopoverKind.color:
         return _ColorPopoverBody(

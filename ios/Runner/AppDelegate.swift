@@ -1,15 +1,19 @@
 import Flutter
 import UIKit
 import Vision
+import VisionKit
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private static let pencilChannelName = "com.noteflow/apple_pencil"
   private static let visionOcrChannelName = "com.noteflow/vision_ocr"
   private static let nativeShareChannelName = "com.noteflow/native_share"
+  private static let documentScannerChannelName = "com.noteflow/document_scanner"
   private var pencilChannel: FlutterMethodChannel?
   private var visionOcrChannel: FlutterMethodChannel?
   private var nativeShareChannel: FlutterMethodChannel?
+  private var documentScannerChannel: FlutterMethodChannel?
+  private var pendingScanResult: FlutterResult?
   private weak var attachedPencilView: UIView?
 
   override func application(
@@ -67,6 +71,25 @@ import Vision
       self?.handleNativeShare(arguments: call.arguments, result: result)
     }
     nativeShareChannel = shareChannel
+
+    let scannerChannel = FlutterMethodChannel(
+      name: AppDelegate.documentScannerChannelName,
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    )
+    scannerChannel.setMethodCallHandler { [weak self] call, result in
+      if call.method == "isSupported" {
+        if #available(iOS 13.0, *) {
+          result(VNDocumentCameraViewController.isSupported)
+        } else {
+          result(false)
+        }
+      } else if call.method == "scanDocument" {
+        self?.handleDocumentScan(result: result)
+      } else {
+        result(FlutterMethodNotImplemented)
+      }
+    }
+    documentScannerChannel = scannerChannel
   }
 
   @objc func attachPencilInteraction(to view: UIView) {
@@ -181,6 +204,51 @@ import Vision
     }
   }
 
+  private func handleDocumentScan(result: @escaping FlutterResult) {
+    guard #available(iOS 13.0, *) else {
+      result(FlutterError(
+        code: "UNSUPPORTED_IOS",
+        message: "Document scanning requires iOS 13 or later.",
+        details: nil
+      ))
+      return
+    }
+    guard VNDocumentCameraViewController.isSupported else {
+      result(FlutterError(
+        code: "SCANNER_UNAVAILABLE",
+        message: "Document camera scanning is not supported on this device.",
+        details: nil
+      ))
+      return
+    }
+
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self else {
+        return
+      }
+      if self.pendingScanResult != nil {
+        result(FlutterError(
+          code: "SCAN_IN_PROGRESS",
+          message: "A document scan is already in progress.",
+          details: nil
+        ))
+        return
+      }
+      guard let presenter = self.activeViewController() else {
+        result(FlutterError(
+          code: "NO_PRESENTER",
+          message: "Unable to find a view controller to present the scanner.",
+          details: nil
+        ))
+        return
+      }
+      self.pendingScanResult = result
+      let scannerVC = VNDocumentCameraViewController()
+      scannerVC.delegate = self
+      presenter.present(scannerVC, animated: true, completion: nil)
+    }
+  }
+
   private func activeViewController() -> UIViewController? {
     if let controller = attachedPencilView?.next as? UIViewController {
       return controller
@@ -223,5 +291,54 @@ extension AppDelegate: UIPencilInteractionDelegate {
       return
     }
     emitPencilGesture("squeeze")
+  }
+}
+
+@available(iOS 13.0, *)
+extension AppDelegate: VNDocumentCameraViewControllerDelegate {
+  func documentCameraViewController(
+    _ controller: VNDocumentCameraViewController,
+    didFinishWith scan: VNDocumentCameraScan
+  ) {
+    var images: [UIImage] = []
+    for pageIndex in 0..<scan.pageCount {
+      images.append(scan.imageOfPage(at: pageIndex))
+    }
+    controller.dismiss(animated: true) { [weak self] in
+      DispatchQueue.global(qos: .userInitiated).async {
+        var encodedPages: [FlutterStandardTypedData] = []
+        encodedPages.reserveCapacity(images.count)
+        for image in images {
+          if let jpegData = image.jpegData(compressionQuality: 0.9) {
+            encodedPages.append(FlutterStandardTypedData(bytes: jpegData))
+          }
+        }
+        DispatchQueue.main.async {
+          self?.pendingScanResult?(encodedPages)
+          self?.pendingScanResult = nil
+        }
+      }
+    }
+  }
+
+  func documentCameraViewControllerDidCancel(_ controller: VNDocumentCameraViewController) {
+    controller.dismiss(animated: true) { [weak self] in
+      self?.pendingScanResult?(nil)
+      self?.pendingScanResult = nil
+    }
+  }
+
+  func documentCameraViewController(
+    _ controller: VNDocumentCameraViewController,
+    didFailWithError error: Error
+  ) {
+    controller.dismiss(animated: true) { [weak self] in
+      self?.pendingScanResult?(FlutterError(
+        code: "SCAN_FAILED",
+        message: error.localizedDescription,
+        details: nil
+      ))
+      self?.pendingScanResult = nil
+    }
   }
 }

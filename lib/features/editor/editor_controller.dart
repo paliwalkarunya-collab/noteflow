@@ -24,6 +24,7 @@ class EditorController extends ChangeNotifier {
   EditorController({
     required NoteflowController noteflowController,
     required this.notebookId,
+    int initialPageIndex = 0,
     Uuid? uuid,
     this.holdToShapeDelay = const Duration(milliseconds: 450),
   })  : _noteflowController = noteflowController,
@@ -32,6 +33,8 @@ class EditorController extends ChangeNotifier {
                 .settings.customPaletteColors.isNotEmpty
             ? noteflowController.settings.customPaletteColors.first
             : AppSettings.defaultPaletteColors.first {
+    final total = pages.length;
+    _currentPageIndex = total == 0 ? 0 : initialPageIndex.clamp(0, total - 1);
     _normalizeActiveLayer();
   }
 
@@ -2140,6 +2143,119 @@ class EditorController extends ChangeNotifier {
       bounds: nextBounds,
       loopPoints: nextLoop,
     );
+    _bumpActiveStroke();
+    notifyListeners();
+    return true;
+  }
+
+  /// Stamps a fresh-ID copy of [element] onto [pageIndex] (or the current page)
+  /// centered around [center] (or page center), and auto-selects the stamped
+  /// strokes with Lasso so the user can immediately drag or scale them.
+  bool stampSavedElement(
+    SavedElement element, {
+    Offset? center,
+    int? pageIndex,
+  }) {
+    final page = _resolveTargetPage(pageIndex);
+    if (page == null) {
+      return false;
+    }
+    NoteLayer? targetLayer;
+    final active = activeLayer;
+    if (active != null && active.visible && !active.locked) {
+      targetLayer = active;
+    } else {
+      for (final candidate in page.layers) {
+        if (candidate.visible && !candidate.locked) {
+          targetLayer = candidate;
+          break;
+        }
+      }
+    }
+    if (targetLayer == null) {
+      return false;
+    }
+
+    final logicalSize = page.effectiveLogicalSize;
+    final targetCenter = center ??
+        Offset(logicalSize.width * 0.5, logicalSize.height * 0.5);
+    final rawOriginX = targetCenter.dx - element.width * 0.5;
+    final rawOriginY = targetCenter.dy - element.height * 0.5;
+    final maxOriginX = math.max(0.0, logicalSize.width - element.width);
+    final maxOriginY = math.max(0.0, logicalSize.height - element.height);
+    final originX = rawOriginX.clamp(0.0, maxOriginX).toDouble();
+    final originY = rawOriginY.clamp(0.0, maxOriginY).toDouble();
+    final delta = Offset(originX, originY);
+
+    final stampedStrokes = <Stroke>[];
+    final newIds = <String>{};
+    final newLayerMap = <String, String>{};
+    for (final stroke in element.strokes) {
+      final cloned = transformStroke(stroke, delta: delta).copyWith(
+        id: _uuid.v4(),
+      );
+      stampedStrokes.add(cloned);
+      newIds.add(cloned.id);
+      newLayerMap[cloned.id] = targetLayer.id;
+    }
+
+    final stampedBoxes = <PageTextBox>[
+      for (final box in element.textBoxes)
+        box.copyWith(
+          id: _uuid.v4(),
+          x: box.x + delta.dx,
+          y: box.y + delta.dy,
+        ),
+    ];
+
+    if (stampedStrokes.isEmpty && stampedBoxes.isEmpty) {
+      return false;
+    }
+
+    final nextPage = _historyForPage(page).apply(
+      page,
+      StampElementCommand(
+        layerId: targetLayer.id,
+        addedStrokes: stampedStrokes,
+        addedTextBoxes: stampedBoxes,
+        label: 'Stamp ${element.name}',
+      ),
+    );
+    if (!identical(nextPage, page)) {
+      _persistPageUpdate(nextPage);
+    }
+
+    _clearActiveStrokeState();
+    _clearEraseDragState(rollback: true);
+    _clearLassoDragState();
+    _clearTapeDragState();
+    _isPanMode = false;
+    _isTapeMode = false;
+    _isTextMode = false;
+    _selectedImageId = null;
+    _selectedTextBoxId = null;
+    _activeLayerId = targetLayer.id;
+
+    if (stampedStrokes.isNotEmpty) {
+      _isLassoMode = true;
+      final bounds = computeStrokesBounds(stampedStrokes) ??
+          Rect.fromLTWH(originX, originY, element.width, element.height);
+      _lassoSelection = LassoSelection(
+        strokeIds: newIds,
+        strokeLayerIds: newLayerMap,
+        bounds: bounds,
+        loopPoints: <Offset>[
+          bounds.topLeft,
+          bounds.topRight,
+          bounds.bottomRight,
+          bounds.bottomLeft,
+        ],
+      );
+    } else {
+      _isLassoMode = false;
+      _lassoSelection = null;
+    }
+
     _bumpActiveStroke();
     notifyListeners();
     return true;

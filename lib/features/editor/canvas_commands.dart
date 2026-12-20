@@ -252,6 +252,104 @@ class TextBoxChangeCommand implements CanvasCommand {
   }
 }
 
+class StampElementCommand implements CanvasCommand {
+  StampElementCommand({
+    required this.layerId,
+    required List<Stroke> addedStrokes,
+    List<PageTextBox> addedTextBoxes = const <PageTextBox>[],
+    this.label = 'Stamp element',
+  })  : addedStrokes = List<Stroke>.unmodifiable(addedStrokes),
+        addedTextBoxes = List<PageTextBox>.unmodifiable(addedTextBoxes);
+
+  final String layerId;
+  final List<Stroke> addedStrokes;
+  final List<PageTextBox> addedTextBoxes;
+
+  @override
+  final String label;
+
+  @override
+  NotePage execute(NotePage page) {
+    if (addedStrokes.isEmpty && addedTextBoxes.isEmpty) {
+      return page;
+    }
+    var changed = false;
+    var nextLayers = page.layers;
+    if (addedStrokes.isNotEmpty) {
+      nextLayers = page.layers.map((NoteLayer layer) {
+        if (layer.id != layerId || layer.locked) {
+          return layer;
+        }
+        final existingIds = layer.strokes.map((Stroke s) => s.id).toSet();
+        final toAdd = addedStrokes
+            .where((Stroke s) => !existingIds.contains(s.id))
+            .toList();
+        if (toAdd.isEmpty) {
+          return layer;
+        }
+        changed = true;
+        return layer.copyWith(strokes: <Stroke>[...layer.strokes, ...toAdd]);
+      }).toList();
+    }
+
+    var nextBoxes = page.textBoxes;
+    if (addedTextBoxes.isNotEmpty) {
+      final existingIds = page.textBoxes.map((PageTextBox b) => b.id).toSet();
+      final toAdd = addedTextBoxes
+          .where((PageTextBox b) => !existingIds.contains(b.id))
+          .toList();
+      if (toAdd.isNotEmpty) {
+        changed = true;
+        nextBoxes = <PageTextBox>[...page.textBoxes, ...toAdd];
+      }
+    }
+
+    if (!changed) {
+      return page;
+    }
+    return page.copyWith(layers: nextLayers, textBoxes: nextBoxes);
+  }
+
+  @override
+  NotePage undo(NotePage page) {
+    var changed = false;
+    var nextLayers = page.layers;
+    if (addedStrokes.isNotEmpty) {
+      final removeIds = addedStrokes.map((Stroke s) => s.id).toSet();
+      nextLayers = page.layers.map((NoteLayer layer) {
+        if (layer.id != layerId) {
+          return layer;
+        }
+        final filtered = layer.strokes
+            .where((Stroke s) => !removeIds.contains(s.id))
+            .toList();
+        if (filtered.length == layer.strokes.length) {
+          return layer;
+        }
+        changed = true;
+        return layer.copyWith(strokes: filtered);
+      }).toList();
+    }
+
+    var nextBoxes = page.textBoxes;
+    if (addedTextBoxes.isNotEmpty) {
+      final removeBoxIds = addedTextBoxes.map((PageTextBox b) => b.id).toSet();
+      final filtered = page.textBoxes
+          .where((PageTextBox b) => !removeBoxIds.contains(b.id))
+          .toList();
+      if (filtered.length != page.textBoxes.length) {
+        changed = true;
+        nextBoxes = filtered;
+      }
+    }
+
+    if (!changed) {
+      return page;
+    }
+    return page.copyWith(layers: nextLayers, textBoxes: nextBoxes);
+  }
+}
+
 class EditorCommandHistory {
   final List<CanvasCommand> _undoStack = <CanvasCommand>[];
   final List<CanvasCommand> _redoStack = <CanvasCommand>[];
