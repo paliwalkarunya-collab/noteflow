@@ -8,6 +8,7 @@ import 'package:noteflow/features/editor/editor_controller.dart';
 import 'package:noteflow/features/editor/editor_screen.dart';
 import 'package:noteflow/features/editor/layers_drawer.dart';
 import 'package:noteflow/features/editor/page_controls_bar.dart';
+import 'package:noteflow/features/editor/workspace/hsv_color_picker.dart';
 import 'package:noteflow/features/library/library_sidebar.dart';
 import 'package:noteflow/models/models.dart';
 import 'package:noteflow/state/noteflow_controller.dart';
@@ -71,11 +72,13 @@ void main() {
           .firstWhere((Notebook n) => n.title == 'Probe Notebook')
           .id;
 
-      final canvasFinder = find.descendant(
-        of: find.byType(InteractiveViewer),
-        matching: find.byType(Listener),
-      ).last;
-      final center = tester.getCenter(canvasFinder);
+      final pageId = controller.findNotebook(nbId)!.pages.first.id;
+      final canvasFinder = find.byKey(
+        ValueKey<String>('page-surface-$pageId'),
+      );
+      expect(canvasFinder, findsOneWidget);
+      final ivRect = tester.getRect(find.byType(InteractiveViewer));
+      final center = Offset(ivRect.center.dx, ivRect.top + 180.0);
 
       final g1 = await tester.startGesture(center, pointer: 1);
       await tester.pump();
@@ -119,27 +122,29 @@ void main() {
           .firstWhere((Notebook n) => n.title == 'Probe Notebook')
           .id;
 
-      final canvasFinder = find.descendant(
-        of: find.byType(InteractiveViewer),
-        matching: find.byType(Listener),
-      ).last;
+      final pageId = controller.findNotebook(nbId)!.pages.first.id;
+      final canvasFinder = find.byKey(
+        ValueKey<String>('page-surface-$pageId'),
+      );
       final pageRect = tester.getRect(canvasFinder);
       final viewportRect = tester.getRect(find.byType(InteractiveViewer));
 
-      // Verify there is outer margin to the left of the A4 page inside InteractiveViewer.
-      expect(pageRect.left - viewportRect.left, greaterThan(40));
+      // Fixed page scales edge-to-edge across the available stage width.
+      expect(pageRect.left, closeTo(viewportRect.left, 1.0));
+      expect(pageRect.width, closeTo(viewportRect.width, 1.0));
 
-      final g1 = await tester.startGesture(pageRect.center, pointer: 11);
+      final touchCenter = Offset(viewportRect.center.dx, viewportRect.top + 180.0);
+      final g1 = await tester.startGesture(touchCenter, pointer: 11);
       await tester.pump();
       await g1.moveBy(const Offset(25, 0));
       await tester.pump();
 
-      // Second finger touches in the grey margin outside the A4 page!
-      final outsidePoint = Offset(viewportRect.left + 20, viewportRect.center.dy);
-      final g2 = await tester.startGesture(outsidePoint, pointer: 12);
+      // Second finger touches near the viewport edge -> must cancel active stroke.
+      final edgePoint = Offset(viewportRect.left + 12, viewportRect.top + 180.0);
+      final g2 = await tester.startGesture(edgePoint, pointer: 12);
       await tester.pump();
       await g1.moveBy(const Offset(20, 20));
-      await g2.moveBy(const Offset(-20, -20));
+      await g2.moveBy(const Offset(-8, -20));
       await tester.pump();
       await g1.up();
       await g2.up();
@@ -149,14 +154,14 @@ void main() {
         controller.findNotebook(nbId)!.pages.single.layers.single.strokes,
         isEmpty,
         reason:
-            'Two-finger pinch with second finger in outer margin must not commit a stray stroke',
+            'Two-finger pinch near viewport edge must not commit a stray stroke',
       );
 
-      // Reverse order: 1st finger in outer margin, 2nd finger on page, then lift 1st and drag 2nd -> still 0 strokes;
+      // Reverse order: 1st finger near edge, 2nd finger at center, then lift 1st and drag 2nd -> still 0 strokes;
       // after all pointers lift, a fresh single-pointer stroke draws normally.
-      final gMarginFirst = await tester.startGesture(outsidePoint, pointer: 13);
+      final gMarginFirst = await tester.startGesture(edgePoint, pointer: 13);
       await tester.pump();
-      final gPageSecond = await tester.startGesture(pageRect.center, pointer: 14);
+      final gPageSecond = await tester.startGesture(touchCenter, pointer: 14);
       await tester.pump();
       await gMarginFirst.up();
       await gPageSecond.moveBy(const Offset(30, 0));
@@ -169,7 +174,7 @@ void main() {
             'Pointer down on page while another finger is held in margin must not draw even after margin finger lifts',
       );
 
-      final gClean = await tester.startGesture(pageRect.center, pointer: 15);
+      final gClean = await tester.startGesture(touchCenter, pointer: 15);
       await gClean.moveBy(const Offset(40, 0));
       await gClean.up();
       await tester.pumpAndSettle();
@@ -187,11 +192,13 @@ void main() {
           .firstWhere((Notebook n) => n.title == 'Probe Notebook')
           .id;
 
-      final canvasFinder = find.descendant(
-        of: find.byType(InteractiveViewer),
-        matching: find.byType(Listener),
-      ).last;
-      final center = tester.getCenter(canvasFinder);
+      final pageId = controller.findNotebook(nbId)!.pages.first.id;
+      final canvasFinder = find.byKey(
+        ValueKey<String>('page-surface-$pageId'),
+      );
+      expect(canvasFinder, findsOneWidget);
+      final ivRect = tester.getRect(find.byType(InteractiveViewer));
+      final center = Offset(ivRect.center.dx, ivRect.top + 180.0);
 
       final g = await tester.startGesture(center, pointer: 21);
       await g.moveBy(const Offset(40, 15));
@@ -332,6 +339,7 @@ void main() {
       expect(find.text('200%'), findsOneWidget);
 
       // Tap zoom reset badge -> resets back to 100% and centers (2000, 2000).
+      await tester.ensureVisible(find.text('200%'));
       await tester.tap(find.text('200%'));
       await tester.pumpAndSettle();
       expect(find.text('100%'), findsOneWidget);
@@ -628,23 +636,25 @@ void main() {
       await tester.ensureVisible(find.byTooltip('Custom color'));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull,
-          reason: 'Before opening CustomColorDialog at 420x800');
+          reason: 'Before opening HSV color popover at 420x800');
       await tester.tap(find.byTooltip('Custom color'));
       await tester.pumpAndSettle();
       expect(find.text('Custom Ink Color'), findsOneWidget);
+      expect(find.byType(HsvColorPickerPanel), findsOneWidget);
       expect(tester.takeException(), isNull,
-          reason: 'CustomColorDialog must not overflow at 420x800');
+          reason: 'HSV color popover must not overflow at 420x800');
 
-      // Tap a palette slot inside the AlertDialog so Replace Swatch action also renders at 420x800.
+      // Tap a saved swatch inside the popover so Replace Swatch action also renders at 420x800.
       final dialogSwatch = find.descendant(
-        of: find.byType(AlertDialog),
+        of: find.byType(HsvColorPickerPanel),
         matching: find.byType(InkWell),
       ).first;
+      await tester.ensureVisible(dialogSwatch);
       await tester.tap(dialogSwatch);
       await tester.pumpAndSettle();
       expect(find.text('Replace Swatch'), findsOneWidget);
       expect(tester.takeException(), isNull,
-          reason: 'CustomColorDialog editing mode must not overflow at 420x800');
+          reason: 'HSV color popover editing mode must not overflow at 420x800');
     });
 
     testWidgets(
@@ -656,11 +666,13 @@ void main() {
           .firstWhere((Notebook n) => n.title == 'Probe Notebook')
           .id;
 
-      final canvasFinder = find.descendant(
-        of: find.byType(InteractiveViewer),
-        matching: find.byType(Listener),
-      ).last;
-      final center = tester.getCenter(canvasFinder);
+      final pageId = controller.findNotebook(nbId)!.pages.first.id;
+      final canvasFinder = find.byKey(
+        ValueKey<String>('page-surface-$pageId'),
+      );
+      expect(canvasFinder, findsOneWidget);
+      final ivRect = tester.getRect(find.byType(InteractiveViewer));
+      final center = Offset(ivRect.center.dx, ivRect.top + 180.0);
 
       // Draw a stroke on canvas via pointer drag.
       final drawGesture = await tester.startGesture(
@@ -676,6 +688,7 @@ void main() {
       );
 
       // Open LayersDrawer and lock active layer -> pointer drag must NOT add stroke.
+      await tester.ensureVisible(find.byTooltip('Layers'));
       await tester.tap(find.byTooltip('Layers'));
       await tester.pumpAndSettle();
       expect(find.byType(LayersDrawer), findsOneWidget);
@@ -705,6 +718,7 @@ void main() {
       await tester.tap(find.byTooltip('Close Layers'));
       await tester.pumpAndSettle();
 
+      await tester.ensureVisible(find.byTooltip('Stroke Eraser'));
       await tester.tap(find.byTooltip('Stroke Eraser'));
       await tester.pumpAndSettle();
 
@@ -724,6 +738,7 @@ void main() {
       );
 
       // Undo restores erased stroke.
+      await tester.ensureVisible(find.byTooltip('Undo'));
       await tester.tap(find.byTooltip('Undo'));
       await tester.pumpAndSettle();
       expect(

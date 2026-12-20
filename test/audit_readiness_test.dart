@@ -135,13 +135,13 @@ void main() {
 
       final toolbarElement = tester.element(find.byType(DockableToolbar));
       final pageControlsElement = tester.element(find.byType(PageControlsBar));
-      final canvasListener = find
-          .descendant(
-            of: find.byType(InteractiveViewer),
-            matching: find.byType(Listener),
-          )
-          .last;
-      final center = tester.getCenter(canvasListener);
+      final page = nf.notebooks.single.pages.single;
+      expect(
+        find.byKey(ValueKey<String>('page-surface-${page.id}')),
+        findsOneWidget,
+      );
+      final ivRect = tester.getRect(find.byType(InteractiveViewer));
+      final center = Offset(ivRect.center.dx, ivRect.top + 180.0);
 
       final gesture = await tester.startGesture(center, pointer: 101);
       await tester.pump();

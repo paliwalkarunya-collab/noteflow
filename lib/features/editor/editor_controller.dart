@@ -43,10 +43,16 @@ class EditorController extends ChangeNotifier {
 
   final Map<String, EditorCommandHistory> _pageHistories =
       <String, EditorCommandHistory>{};
+  final List<({List<NotePage> pages, int currentIndex})> _pageListUndoStack =
+      <({List<NotePage> pages, int currentIndex})>[];
+  final List<({List<NotePage> pages, int currentIndex})> _pageListRedoStack =
+      <({List<NotePage> pages, int currentIndex})>[];
+  List<NotePage> _copiedPages = const <NotePage>[];
   final Set<String> _erasedStrokeIdsInDrag = <String>{};
 
   final ValueNotifier<int> _activeStrokeRevision = ValueNotifier<int>(0);
   final ValueNotifier<double> zoomScaleNotifier = ValueNotifier<double>(1.0);
+  final ValueNotifier<int> pageJumpRequestRevision = ValueNotifier<int>(0);
   final List<StrokePoint> _activePoints = <StrokePoint>[];
   final List<Offset> _activeLassoLoop = <Offset>[];
 
@@ -2375,18 +2381,33 @@ class EditorController extends ChangeNotifier {
     cancelStroke();
     _lassoSelection = null;
 
-    final base = currentPage;
-    final newPage = NotePage(
+    final base = nb.pages.isNotEmpty ? nb.pages.last : currentPage;
+    final newPage = _newBlankPage(index: nb.pages.length, templateSource: base);
+
+    final updatedPages = <NotePage>[...nb.pages, newPage];
+    _applyPageListChange(
+      updatedPages,
+      nextCurrentIndex: updatedPages.length - 1,
+      recordUndo: true,
+    );
+    pageJumpRequestRevision.value++;
+  }
+
+  NotePage _newBlankPage({required int index, NotePage? templateSource}) {
+    return NotePage(
       id: _uuid.v4(),
-      index: nb.pages.length,
-      canvasMode: base?.canvasMode ?? CanvasMode.fixedPage,
-      pageSize: base?.pageSize ?? PageSize.a4,
-      template: base?.template ?? PaperTemplate.dotted,
-      templateSpacing: base?.templateSpacing,
-      templateLineOpacity: base?.templateLineOpacity ?? 1.0,
-      templateLineColorValue: base?.templateLineColorValue,
-      showMarginLine: base?.showMarginLine ?? true,
-      paperColorValue: base?.paperColorValue ?? kThemePaperColorSentinel,
+      index: index,
+      canvasMode: templateSource?.canvasMode ?? CanvasMode.fixedPage,
+      pageSize: templateSource?.pageSize ?? PageSize.a4,
+      template: templateSource?.template ?? PaperTemplate.dotted,
+      templateSpacing: templateSource?.templateSpacing,
+      templateLineOpacity: templateSource?.templateLineOpacity ?? 1.0,
+      templateLineColorValue: templateSource?.templateLineColorValue,
+      showMarginLine: templateSource?.showMarginLine ?? true,
+      paperColorValue:
+          templateSource?.paperColorValue ?? kThemePaperColorSentinel,
+      customWidth: templateSource?.customWidth,
+      customHeight: templateSource?.customHeight,
       layers: <NoteLayer>[
         NoteLayer(
           id: _uuid.v4(),
@@ -2394,12 +2415,303 @@ class EditorController extends ChangeNotifier {
         ),
       ],
     );
+  }
 
-    final updatedPages = <NotePage>[...nb.pages, newPage];
-    _noteflowController.updateNotebook(nb.copyWith(pages: updatedPages));
-    _currentPageIndex = updatedPages.length - 1;
+  NotePage _clonePageWithFreshIds(NotePage source, {required int index}) {
+    final clonedLayers = <NoteLayer>[
+      for (final layer in source.layers)
+        layer.copyWith(
+          id: _uuid.v4(),
+          strokes: <Stroke>[
+            for (final stroke in layer.strokes)
+              stroke.copyWith(id: _uuid.v4()),
+          ],
+        ),
+    ];
+    final clonedTapes = <StudyTape>[
+      for (final tape in source.tapes) tape.copyWith(id: _uuid.v4()),
+    ];
+    return source.copyWith(
+      id: _uuid.v4(),
+      index: index,
+      layers: clonedLayers,
+      tapes: clonedTapes,
+    );
+  }
+
+  bool get canUndoPageList => _pageListUndoStack.isNotEmpty;
+  bool get canRedoPageList => _pageListRedoStack.isNotEmpty;
+  bool get hasCopiedPages => _copiedPages.isNotEmpty;
+  int get copiedPageCount => _copiedPages.length;
+
+  void _applyPageListChange(
+    List<NotePage> nextPages, {
+    required int nextCurrentIndex,
+    bool recordUndo = true,
+  }) {
+    final nb = notebook;
+    if (nb == null || nextPages.isEmpty) {
+      return;
+    }
+    if (recordUndo) {
+      _pageListUndoStack.add((
+        pages: List<NotePage>.unmodifiable(nb.pages),
+        currentIndex: currentPageIndex,
+      ));
+      _pageListRedoStack.clear();
+    }
+    final reindexed = <NotePage>[
+      for (var i = 0; i < nextPages.length; i++) nextPages[i].copyWith(index: i),
+    ];
+    _noteflowController.updateNotebook(nb.copyWith(pages: reindexed));
+    _currentPageIndex = nextCurrentIndex.clamp(0, reindexed.length - 1);
     _normalizeActiveLayer();
     notifyListeners();
+  }
+
+  void undoPageList() {
+    final nb = notebook;
+    if (nb == null || _pageListUndoStack.isEmpty) {
+      return;
+    }
+    cancelStroke();
+    _lassoSelection = null;
+    _pageListRedoStack.add((
+      pages: List<NotePage>.unmodifiable(nb.pages),
+      currentIndex: currentPageIndex,
+    ));
+    final previous = _pageListUndoStack.removeLast();
+    _applyPageListChange(
+      previous.pages,
+      nextCurrentIndex: previous.currentIndex,
+      recordUndo: false,
+    );
+  }
+
+  void redoPageList() {
+    final nb = notebook;
+    if (nb == null || _pageListRedoStack.isEmpty) {
+      return;
+    }
+    cancelStroke();
+    _lassoSelection = null;
+    _pageListUndoStack.add((
+      pages: List<NotePage>.unmodifiable(nb.pages),
+      currentIndex: currentPageIndex,
+    ));
+    final next = _pageListRedoStack.removeLast();
+    _applyPageListChange(
+      next.pages,
+      nextCurrentIndex: next.currentIndex,
+      recordUndo: false,
+    );
+  }
+
+  int insertBlankPageAfter(int afterIndex) {
+    final nb = notebook;
+    if (nb == null) {
+      return -1;
+    }
+    cancelStroke();
+    _lassoSelection = null;
+    final safeAfter = afterIndex.clamp(-1, nb.pages.length - 1);
+    final insertAt = safeAfter + 1;
+    final templateSource = safeAfter >= 0
+        ? nb.pages[safeAfter]
+        : (nb.pages.isNotEmpty ? nb.pages.last : null);
+    final newPage = _newBlankPage(
+      index: insertAt,
+      templateSource: templateSource,
+    );
+    final merged = <NotePage>[
+      ...nb.pages.sublist(0, insertAt),
+      newPage,
+      ...nb.pages.sublist(insertAt),
+    ];
+    _applyPageListChange(merged, nextCurrentIndex: insertAt);
+    pageJumpRequestRevision.value++;
+    return insertAt;
+  }
+
+  void copyPages(Iterable<int> indices) {
+    final pageList = pages;
+    final sorted = indices
+        .where((int i) => i >= 0 && i < pageList.length)
+        .toSet()
+        .toList()
+      ..sort();
+    if (sorted.isEmpty) {
+      return;
+    }
+    _copiedPages = List<NotePage>.unmodifiable(<NotePage>[
+      for (final idx in sorted) pageList[idx],
+    ]);
+    notifyListeners();
+  }
+
+  bool cutPages(Iterable<int> indices) {
+    final pageList = pages;
+    final sorted = indices
+        .where((int i) => i >= 0 && i < pageList.length)
+        .toSet()
+        .toList()
+      ..sort();
+    if (sorted.isEmpty || pageList.length - sorted.length < 1) {
+      return false;
+    }
+    _copiedPages = List<NotePage>.unmodifiable(<NotePage>[
+      for (final idx in sorted) pageList[idx],
+    ]);
+    return deletePages(sorted);
+  }
+
+  int pastePages({int? afterIndex}) {
+    final nb = notebook;
+    if (nb == null || _copiedPages.isEmpty) {
+      return -1;
+    }
+    cancelStroke();
+    _lassoSelection = null;
+    final insertAt = nb.pages.isEmpty
+        ? 0
+        : ((afterIndex ?? currentPageIndex) + 1).clamp(0, nb.pages.length);
+    final clones = <NotePage>[
+      for (var i = 0; i < _copiedPages.length; i++)
+        _clonePageWithFreshIds(_copiedPages[i], index: insertAt + i),
+    ];
+    final merged = <NotePage>[
+      ...nb.pages.sublist(0, insertAt),
+      ...clones,
+      ...nb.pages.sublist(insertAt),
+    ];
+    _applyPageListChange(merged, nextCurrentIndex: insertAt);
+    pageJumpRequestRevision.value++;
+    return insertAt;
+  }
+
+  void rotatePages(Iterable<int> indices, {int quarterTurnsDelta = 1}) {
+    final nb = notebook;
+    if (nb == null) {
+      return;
+    }
+    final targetSet = indices
+        .where((int i) => i >= 0 && i < nb.pages.length)
+        .toSet();
+    if (targetSet.isEmpty) {
+      return;
+    }
+    final nextPages = <NotePage>[
+      for (var i = 0; i < nb.pages.length; i++)
+        if (targetSet.contains(i))
+          nb.pages[i].copyWith(
+            rotationQuarterTurns:
+                (nb.pages[i].rotationQuarterTurns + quarterTurnsDelta) % 4,
+          )
+        else
+          nb.pages[i],
+    ];
+    _applyPageListChange(nextPages, nextCurrentIndex: currentPageIndex);
+  }
+
+  bool deletePages(Iterable<int> indices) {
+    final nb = notebook;
+    if (nb == null) {
+      return false;
+    }
+    final targetSet = indices
+        .where((int i) => i >= 0 && i < nb.pages.length)
+        .toSet();
+    if (targetSet.isEmpty || nb.pages.length - targetSet.length < 1) {
+      return false;
+    }
+    cancelStroke();
+    _lassoSelection = null;
+    final remaining = <NotePage>[
+      for (var i = 0; i < nb.pages.length; i++)
+        if (!targetSet.contains(i)) nb.pages[i],
+    ];
+    if (remaining.isEmpty) {
+      return false;
+    }
+    final nextIndex = currentPageIndex.clamp(0, remaining.length - 1);
+    _applyPageListChange(remaining, nextCurrentIndex: nextIndex);
+    return true;
+  }
+
+  bool reorderPage(int oldIndex, int newIndex) {
+    final nb = notebook;
+    if (nb == null ||
+        oldIndex < 0 ||
+        oldIndex >= nb.pages.length ||
+        newIndex < 0 ||
+        newIndex >= nb.pages.length ||
+        oldIndex == newIndex) {
+      return false;
+    }
+    cancelStroke();
+    _lassoSelection = null;
+    final currentId = currentPage?.id;
+    final nextPages = List<NotePage>.from(nb.pages);
+    final moved = nextPages.removeAt(oldIndex);
+    nextPages.insert(newIndex, moved);
+    var nextCurrent = currentPageIndex;
+    if (currentId != null) {
+      final found = nextPages.indexWhere((NotePage p) => p.id == currentId);
+      if (found >= 0) {
+        nextCurrent = found;
+      }
+    }
+    _applyPageListChange(nextPages, nextCurrentIndex: nextCurrent);
+    return true;
+  }
+
+  void setPageTag(
+    int pageIndex, {
+    required bool bookmarked,
+    String? label,
+  }) {
+    final pageList = pages;
+    if (pageIndex < 0 || pageIndex >= pageList.length) {
+      return;
+    }
+    final page = pageList[pageIndex];
+    final trimmed = label?.trim();
+    final normalized = (trimmed == null || trimmed.isEmpty) ? null : trimmed;
+    final updated = normalized == null
+        ? page.copyWith(bookmarked: bookmarked, clearBookmarkLabel: true)
+        : page.copyWith(bookmarked: bookmarked, bookmarkLabel: normalized);
+    if (updated == page) {
+      return;
+    }
+    _persistPageUpdate(updated);
+    notifyListeners();
+  }
+
+  Notebook? extractPagesToNotebook(Iterable<int> indices, {String? title}) {
+    final nb = notebook;
+    if (nb == null) {
+      return null;
+    }
+    final sorted = indices
+        .where((int i) => i >= 0 && i < nb.pages.length)
+        .toSet()
+        .toList()
+      ..sort();
+    if (sorted.isEmpty) {
+      return null;
+    }
+    final extractedPages = <NotePage>[
+      for (var i = 0; i < sorted.length; i++)
+        _clonePageWithFreshIds(nb.pages[sorted[i]], index: i),
+    ];
+    return _noteflowController.createExtractedNotebook(
+      title: title ?? '${nb.title} (Extract)',
+      pages: extractedPages,
+      folderId: nb.folderId,
+      tags: nb.tags,
+      coverColorValue: nb.coverColorValue,
+      coverStyle: nb.coverStyle,
+    );
   }
 
   /// Inserts imported PDF pages right after [afterIndex] (defaults to the
@@ -2428,8 +2740,30 @@ class EditorController extends ChangeNotifier {
     _noteflowController.updateNotebook(nb.copyWith(pages: reindexed));
     _currentPageIndex = insertAt;
     _normalizeActiveLayer();
+    pageJumpRequestRevision.value++;
     notifyListeners();
     return insertAt;
+  }
+
+  void setCurrentPageIndexFromScroll(int index) {
+    final pageList = pages;
+    if (index < 0 || index >= pageList.length || index == _currentPageIndex) {
+      return;
+    }
+    _currentPageIndex = index;
+    _normalizeActiveLayer();
+    notifyListeners();
+  }
+
+  void selectPageForStroke(int index) {
+    final pageList = pages;
+    if (index < 0 || index >= pageList.length || index == _currentPageIndex) {
+      return;
+    }
+    _lassoSelection = null;
+    _currentPageIndex = index;
+    _normalizeActiveLayer();
+    notifyListeners();
   }
 
   void selectPage(int index) {
@@ -2441,6 +2775,7 @@ class EditorController extends ChangeNotifier {
     _lassoSelection = null;
     _currentPageIndex = index;
     _normalizeActiveLayer();
+    pageJumpRequestRevision.value++;
     notifyListeners();
   }
 
@@ -2729,6 +3064,7 @@ class EditorController extends ChangeNotifier {
     _clearTapeDragState();
     _activeStrokeRevision.dispose();
     zoomScaleNotifier.dispose();
+    pageJumpRequestRevision.dispose();
     super.dispose();
   }
 }

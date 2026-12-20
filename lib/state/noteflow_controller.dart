@@ -33,6 +33,7 @@ class NoteflowController extends ChangeNotifier {
 
   List<Notebook> _notebooks = <Notebook>[];
   List<NoteFolder> _folders = <NoteFolder>[];
+  final List<String> _openNotebookIds = <String>[];
   AppSettings _settings = AppSettings();
   bool _isLoading = false;
   LibraryFilterType _filterType = LibraryFilterType.all;
@@ -42,6 +43,11 @@ class NoteflowController extends ChangeNotifier {
 
   List<Notebook> get notebooks => List<Notebook>.unmodifiable(_notebooks);
   List<NoteFolder> get folders => List<NoteFolder>.unmodifiable(_folders);
+  List<String> get openNotebookIds => List<String>.unmodifiable(_openNotebookIds);
+  List<Notebook> get openNotebooks => <Notebook>[
+        for (final id in _openNotebookIds)
+          if (findNotebook(id) != null) findNotebook(id)!,
+      ];
   AppSettings get settings => _settings;
   bool get isLoading => _isLoading;
   LibraryFilterType get filterType => _filterType;
@@ -156,6 +162,57 @@ class NoteflowController extends ChangeNotifier {
     _persistAndNotify();
   }
 
+  void ensureOpenNotebookTab(String notebookId, {bool notify = true}) {
+    if (findNotebook(notebookId) == null) {
+      return;
+    }
+    if (_openNotebookIds.contains(notebookId)) {
+      return;
+    }
+    _openNotebookIds.add(notebookId);
+    if (notify) {
+      notifyListeners();
+    }
+  }
+
+  void closeOpenNotebookTab(String notebookId) {
+    if (_openNotebookIds.remove(notebookId)) {
+      notifyListeners();
+    }
+  }
+
+  Notebook createExtractedNotebook({
+    required String title,
+    required List<NotePage> pages,
+    String? folderId,
+    List<String> tags = const <String>[],
+    int coverColorValue = 0xFF2F5D8C,
+    NotebookCoverStyle coverStyle = NotebookCoverStyle.minimalSolid,
+  }) {
+    final trimmedTitle = title.trim();
+    final safeTitle = trimmedTitle.isEmpty ? 'Extracted Notebook' : trimmedTitle;
+    final now = DateTime.now();
+    final indexedPages = <NotePage>[
+      for (var i = 0; i < pages.length; i++) pages[i].copyWith(index: i),
+    ];
+    final notebook = Notebook(
+      id: _uuid.v4(),
+      title: safeTitle,
+      folderId: folderId,
+      tags: tags,
+      pinned: false,
+      coverColorValue: coverColorValue,
+      coverStyle: coverStyle,
+      createdAt: now,
+      updatedAt: now,
+      pages: indexedPages,
+    );
+    _notebooks.add(notebook);
+    _openNotebookIds.add(notebook.id);
+    _persistAndNotify();
+    return notebook;
+  }
+
   void updateNotebook(Notebook updated) {
     final index = _notebooks.indexWhere((Notebook n) => n.id == updated.id);
     if (index == -1) {
@@ -202,6 +259,7 @@ class NoteflowController extends ChangeNotifier {
       return;
     }
     final removed = _notebooks.removeAt(targetIndex);
+    _openNotebookIds.remove(notebookId);
     final candidatePdfIds = removed.pages
         .map((NotePage p) => p.pdfDocumentId)
         .whereType<String>()
@@ -364,6 +422,7 @@ class NoteflowController extends ChangeNotifier {
       return;
     }
     _notebooks = remaining;
+    _openNotebookIds.removeWhere((String id) => notebookIds.contains(id));
     _cleanupOrphanedPdfIds(candidatePdfIds);
     _cleanupOrphanedAudioIds(candidateAudioIds);
     _persistAndNotify();

@@ -11,11 +11,13 @@ import 'audio/audio_bar.dart';
 import 'dockable_toolbar.dart';
 import 'editor_controller.dart';
 import 'hardware/apple_pencil_service.dart';
+import 'hardware/apple_pencil_settings_dialog.dart';
 import 'ink/lasso_engine.dart';
 import 'ink/layer_picture_cache.dart';
 import 'ink_canvas_painter.dart';
 import 'layers_drawer.dart';
 import 'page_controls_bar.dart';
+import 'page_grid_overlay.dart';
 import 'paper_template_painter.dart';
 import 'pdf/pdf_color_filter.dart';
 import 'pdf/pdf_import_service.dart';
@@ -24,17 +26,26 @@ import 'study/outline_drawer.dart';
 import 'study/study_timer_pill.dart';
 import 'study/tape_painter.dart';
 import 'workspace/floating_toolbar_host.dart';
+import 'workspace/paper_customizer_dialog.dart';
 
 class _StylusLockableTransformationController
     extends TransformationController {
   bool isLocked = false;
+  bool lockHorizontalAtOneX = false;
 
   @override
   set value(Matrix4 newValue) {
     if (isLocked) {
       return;
     }
-    super.value = newValue;
+    var effective = newValue;
+    if (lockHorizontalAtOneX) {
+      final scale = newValue.getMaxScaleOnAxis();
+      if (scale <= 1.001 && newValue.storage[12] != 0.0) {
+        effective = Matrix4.copy(newValue)..storage[12] = 0.0;
+      }
+    }
+    super.value = effective;
   }
 }
 
@@ -69,6 +80,22 @@ class _StylusCaptureRecognizer extends OneSequenceGestureRecognizer {
   void didStopTrackingLastPointer(int pointer) {}
 }
 
+class _PageLayoutMetric {
+  const _PageLayoutMetric({
+    required this.index,
+    required this.top,
+    required this.height,
+    required this.stageWidth,
+    required this.page,
+  });
+
+  final int index;
+  final double top;
+  final double height;
+  final double stageWidth;
+  final NotePage page;
+}
+
 class EditorScreen extends StatefulWidget {
   const EditorScreen({
     super.key,
@@ -85,8 +112,12 @@ class EditorScreen extends StatefulWidget {
 
 class _EditorScreenState extends State<EditorScreen> {
   static const Size _infiniteCanvasSize = Size(4000, 4000);
+  static const double _pageGap = 10.0;
+  static const double _footerHeight = 64.0;
+  static const double _bottomControlsClearance = 76.0;
 
-  late final EditorController _editorController;
+  late String _activeNotebookId;
+  late EditorController _editorController;
   late final _StylusLockableTransformationController _transformationController;
   late final StudyTimerController _studyTimerController;
   late final ApplePencilService _applePencilService;
@@ -104,9 +135,13 @@ class _EditorScreenState extends State<EditorScreen> {
 
   Matrix4 _initialTransform = Matrix4.identity();
   bool _hasInitializedViewport = false;
-  String? _lastPageLayoutKey;
+  String? _lastViewportModeKey;
+  List<_PageLayoutMetric> _pageMetrics = const <_PageLayoutMetric>[];
+  Size _lastViewportSize = const Size(800, 600);
+  double _lastTotalStackHeight = 0.0;
+  bool _isSyncingScrollPage = false;
   bool _isImportingPdf = false;
-  bool _isDarkPaper = false;
+  bool _isPageGridOpen = false;
   Color _accentColor = const Color(0xFF2F5D8C);
   Color _neutralColor = const Color(0xFF48484A);
   Color _handleFillColor = const Color(0xFFFFFFFF);
@@ -114,16 +149,61 @@ class _EditorScreenState extends State<EditorScreen> {
   @override
   void initState() {
     super.initState();
-    _editorController = EditorController(
-      noteflowController: widget.controller,
-      notebookId: widget.notebookId,
-    );
+    _activeNotebookId = widget.notebookId;
+    widget.controller.ensureOpenNotebookTab(_activeNotebookId, notify: false);
+    _editorController = _createEditorController(_activeNotebookId);
     _transformationController = _StylusLockableTransformationController()
       ..addListener(_onTransformChanged);
     _studyTimerController = StudyTimerController();
     _applePencilService = ApplePencilService(
       onGesture: _handleApplePencilGesture,
     )..attach();
+  }
+
+  EditorController _createEditorController(String notebookId) {
+    final controller = EditorController(
+      noteflowController: widget.controller,
+      notebookId: notebookId,
+    );
+    controller.pageJumpRequestRevision.addListener(_onPageJumpRequested);
+    return controller;
+  }
+
+  void _switchToNotebook(String notebookId) {
+    if (notebookId == _activeNotebookId ||
+        widget.controller.findNotebook(notebookId) == null) {
+      return;
+    }
+    widget.controller.ensureOpenNotebookTab(notebookId, notify: false);
+    unawaited(widget.controller.flush());
+    _editorController.pageJumpRequestRevision.removeListener(_onPageJumpRequested);
+    _editorController.dispose();
+    _pictureCache.clear();
+    setState(() {
+      _activeNotebookId = notebookId;
+      _editorController = _createEditorController(notebookId);
+      _hasInitializedViewport = false;
+      _lastViewportModeKey = null;
+      _pageMetrics = const <_PageLayoutMetric>[];
+      _isPageGridOpen = false;
+    });
+  }
+
+  void _closeTab(String notebookId) {
+    final currentTabs = widget.controller.openNotebookIds;
+    final closingIdx = currentTabs.indexOf(notebookId);
+    widget.controller.closeOpenNotebookTab(notebookId);
+    final remaining = widget.controller.openNotebookIds;
+    if (notebookId != _activeNotebookId) {
+      return;
+    }
+    if (remaining.isEmpty) {
+      _handleBack();
+      return;
+    }
+    final nextIdx =
+        closingIdx <= 0 ? 0 : math.min(closingIdx - 1, remaining.length - 1);
+    _switchToNotebook(remaining[nextIdx]);
   }
 
   void _handleApplePencilGesture(ApplePencilGesture gesture) {
@@ -152,6 +232,9 @@ class _EditorScreenState extends State<EditorScreen> {
     _viewportLockedNotifier.dispose();
     _pictureCache.dispose();
     _studyTimerController.dispose();
+    _editorController.pageJumpRequestRevision.removeListener(
+      _onPageJumpRequested,
+    );
     _editorController.dispose();
     unawaited(widget.controller.flush());
     super.dispose();
@@ -162,9 +245,66 @@ class _EditorScreenState extends State<EditorScreen> {
         kind == PointerDeviceKind.invertedStylus;
   }
 
+  void _onPageJumpRequested() {
+    if (!mounted || _pageMetrics.isEmpty) {
+      return;
+    }
+    final targetIndex = _editorController.currentPageIndex;
+    if (targetIndex < 0 || targetIndex >= _pageMetrics.length) {
+      return;
+    }
+    final pages = _editorController.pages;
+    if (pages.length == 1 && pages.first.canvasMode == CanvasMode.infiniteCanvas) {
+      return;
+    }
+    final metric = _pageMetrics[targetIndex];
+    final currentMatrix = _transformationController.value;
+    final scale = currentMatrix.getMaxScaleOnAxis().clamp(1.0, 4.0);
+    final maxScrollY = math.max(
+      0.0,
+      _lastTotalStackHeight * scale - _lastViewportSize.height,
+    );
+    final targetY = -(metric.top * scale).clamp(0.0, maxScrollY);
+    final nextMatrix = Matrix4.copy(currentMatrix)..storage[13] = targetY;
+    _isSyncingScrollPage = true;
+    _transformationController.value = nextMatrix;
+    _isSyncingScrollPage = false;
+  }
+
   void _onTransformChanged() {
-    final scale = _transformationController.value.getMaxScaleOnAxis();
+    final matrix = _transformationController.value;
+    final scale = matrix.getMaxScaleOnAxis();
     _editorController.setZoomScale(scale);
+
+    if (_isSyncingScrollPage || _pageMetrics.isEmpty) {
+      return;
+    }
+    final pages = _editorController.pages;
+    if (pages.length == 1 && pages.first.canvasMode == CanvasMode.infiniteCanvas) {
+      return;
+    }
+    final viewportCenterY =
+        (-matrix.storage[13] + _lastViewportSize.height * 0.45) /
+            math.max(0.1, scale);
+    var bestIndex = _editorController.currentPageIndex;
+    var bestDistance = double.infinity;
+    for (final metric in _pageMetrics) {
+      final bottom = metric.top + metric.height;
+      if (viewportCenterY >= metric.top && viewportCenterY <= bottom) {
+        bestIndex = metric.index;
+        break;
+      }
+      final dist = viewportCenterY < metric.top
+          ? metric.top - viewportCenterY
+          : viewportCenterY - bottom;
+      if (dist < bestDistance) {
+        bestDistance = dist;
+        bestIndex = metric.index;
+      }
+    }
+    if (bestIndex != _editorController.currentPageIndex) {
+      _editorController.setCurrentPageIndexFromScroll(bestIndex);
+    }
   }
 
   void _handleBack() {
@@ -173,7 +313,21 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   void _resetZoom() {
-    _transformationController.value = Matrix4.copy(_initialTransform);
+    final pages = _editorController.pages;
+    final isSingleInfinite =
+        pages.length == 1 && pages.first.canvasMode == CanvasMode.infiniteCanvas;
+    if (isSingleInfinite) {
+      _transformationController.value = Matrix4.copy(_initialTransform);
+      _editorController.setZoomScale(1.0);
+      return;
+    }
+    final current = _transformationController.value;
+    final currentScale = math.max(1.0, current.getMaxScaleOnAxis());
+    final currentContentY = -current.storage[13] / currentScale;
+    final maxScrollY =
+        math.max(0.0, _lastTotalStackHeight - _lastViewportSize.height);
+    final nextTy = -currentContentY.clamp(0.0, maxScrollY);
+    _transformationController.value = Matrix4.translationValues(0.0, nextTy, 0.0);
     _editorController.setZoomScale(1.0);
   }
 
@@ -219,35 +373,25 @@ class _EditorScreenState extends State<EditorScreen> {
     }
   }
 
-  Matrix4 _computeInitialTransform(Size viewportSize, NotePage page) {
-    final canvasSize = page.canvasMode == CanvasMode.infiniteCanvas
-        ? _infiniteCanvasSize
-        : page.effectiveLogicalSize;
-    if (page.canvasMode == CanvasMode.infiniteCanvas) {
-      final dx = (viewportSize.width * 0.5) - (canvasSize.width * 0.5);
-      final dy = (viewportSize.height * 0.5) - (canvasSize.height * 0.5);
-      return Matrix4.translationValues(dx, dy, 0.0);
-    }
-
-    final dx = viewportSize.width > canvasSize.width
-        ? (viewportSize.width - canvasSize.width) * 0.5
-        : 24.0;
-    final dy = viewportSize.height > canvasSize.height
-        ? math.max(24.0, (viewportSize.height - canvasSize.height) * 0.35)
-        : 24.0;
+  Matrix4 _computeInitialInfiniteTransform(Size viewportSize) {
+    final dx = (viewportSize.width * 0.5) - (_infiniteCanvasSize.width * 0.5);
+    final dy = (viewportSize.height * 0.5) - (_infiniteCanvasSize.height * 0.5);
     return Matrix4.translationValues(dx, dy, 0.0);
   }
 
-  void _scheduleViewportTransform(Size viewportSize, NotePage page) {
-    final size = page.effectiveLogicalSize;
-    final layoutKey =
-        '${page.id}:${page.canvasMode.name}:${page.pageSize.name}:${size.width}x${size.height}';
-    if (_hasInitializedViewport && _lastPageLayoutKey == layoutKey) {
+  void _scheduleViewportTransform({
+    required Size viewportSize,
+    required bool isSingleInfinite,
+    required String modeKey,
+  }) {
+    if (_hasInitializedViewport && _lastViewportModeKey == modeKey) {
       return;
     }
     _hasInitializedViewport = true;
-    _lastPageLayoutKey = layoutKey;
-    _initialTransform = _computeInitialTransform(viewportSize, page);
+    _lastViewportModeKey = modeKey;
+    _initialTransform = isSingleInfinite
+        ? _computeInitialInfiniteTransform(viewportSize)
+        : Matrix4.identity();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) {
         return;
@@ -332,7 +476,7 @@ class _EditorScreenState extends State<EditorScreen> {
     }
   }
 
-  void _onPointerDown(PointerDownEvent event) {
+  void _onPagePointerDown(int pageIndex, PointerDownEvent event) {
     final pencilOnly = widget.controller.settings.applePencilOnly;
     final stylus = _isStylus(event.kind);
     if (pencilOnly && !stylus) {
@@ -352,13 +496,14 @@ class _EditorScreenState extends State<EditorScreen> {
         (event.buttons & kPrimaryMouseButton) == 0) {
       return;
     }
+    _editorController.selectPageForStroke(pageIndex);
     _activePointerId = event.pointer;
     _activePointerIsStylus = stylus;
     _setStylusViewportLocked(pencilOnly && stylus);
     _editorController.startStroke(
       event.localPosition,
       event,
-      bypassPanMode: pencilOnly && stylus,
+      bypassPanMode: stylus,
     );
   }
 
@@ -368,11 +513,10 @@ class _EditorScreenState extends State<EditorScreen> {
         _downPointers.length != 1) {
       return;
     }
-    final pencilOnly = widget.controller.settings.applePencilOnly;
     _editorController.updateStroke(
       event.localPosition,
       event,
-      bypassPanMode: pencilOnly && _activePointerIsStylus,
+      bypassPanMode: _activePointerIsStylus,
     );
   }
 
@@ -398,16 +542,40 @@ class _EditorScreenState extends State<EditorScreen> {
     }
   }
 
-  void _paintActiveStroke(Canvas canvas, Size size) {
+  static bool _isDarkPaperForPage(
+    NotePage page,
+    AppThemeTokens tokens,
+    bool smartPdfDarkMode,
+  ) {
+    final paperColor = page.paperColorValue == kThemePaperColorSentinel
+        ? tokens.paperSurface
+        : Color(page.paperColorValue);
+    final invertPdf = shouldApplySmartPdfDarkMode(
+      smartPdfDarkMode: smartPdfDarkMode,
+      themeMode: tokens.mode,
+    );
+    return page.isPdfPage
+        ? invertPdf
+        : paperColor.computeLuminance() < 0.35;
+  }
+
+  void _paintActiveStrokeForPage(
+    NotePage page,
+    bool isDarkPaper,
+    Canvas canvas,
+    Size size,
+  ) {
+    final isCurrentPage = _editorController.currentPage?.id == page.id;
+
     // 0. Live study tape drag preview.
     final previewTape = _editorController.activePreviewTape;
-    if (previewTape != null) {
+    if (previewTape != null && isCurrentPage) {
       drawStudyTape(canvas, previewTape, isPreview: true);
       return;
     }
 
     // 1. Live lasso freehand loop.
-    if (_editorController.isDrawingLassoLoop) {
+    if (_editorController.isDrawingLassoLoop && isCurrentPage) {
       final loop = _editorController.activeLassoLoop;
       if (loop.length >= 2) {
         final invScale = (1.0 / _editorController.zoomScale).clamp(0.25, 2.5);
@@ -431,6 +599,7 @@ class _EditorScreenState extends State<EditorScreen> {
     // 2. Live eraser ring cursor.
     final eraserPos = _editorController.activeEraserCursor;
     if (eraserPos != null &&
+        isCurrentPage &&
         _editorController.activeTool == StrokeToolType.eraser &&
         !_editorController.isLassoMode) {
       drawEraserCursor(
@@ -447,7 +616,7 @@ class _EditorScreenState extends State<EditorScreen> {
 
     // 3. Live lasso selection marquee + transformed preview strokes during move/resize.
     final selection = _editorController.lassoSelection;
-    if (selection != null && _editorController.isLassoMode) {
+    if (selection != null && isCurrentPage && _editorController.isLassoMode) {
       final previewToBounds = _editorController.lassoPreviewToBounds;
       final previewDelta = _editorController.lassoPreviewDelta;
       if (_editorController.isTransformingSelection) {
@@ -458,7 +627,7 @@ class _EditorScreenState extends State<EditorScreen> {
             fromBounds: previewToBounds == null ? null : selection.bounds,
             toBounds: previewToBounds,
           );
-          drawStroke(canvas, preview, isDarkPaper: _isDarkPaper);
+          drawStroke(canvas, preview, isDarkPaper: isDarkPaper);
         }
       }
       drawLassoSelectionOverlay(
@@ -474,7 +643,8 @@ class _EditorScreenState extends State<EditorScreen> {
     }
 
     // 4. Live active pen/highlighter/snapped shape stroke.
-    if (!_editorController.hasActiveStroke) {
+    if (!_editorController.hasActiveStroke ||
+        _editorController.activeStrokePageId != page.id) {
       return;
     }
     final layerId = _editorController.activeStrokeLayerId;
@@ -489,7 +659,13 @@ class _EditorScreenState extends State<EditorScreen> {
         opacity == null) {
       return;
     }
-    final layer = _editorController.findLayerOnCurrentPage(layerId);
+    NoteLayer? layer;
+    for (final candidate in page.layers) {
+      if (candidate.id == layerId) {
+        layer = candidate;
+        break;
+      }
+    }
     if (layer == null || layer.locked || !layer.visible) {
       return;
     }
@@ -509,7 +685,7 @@ class _EditorScreenState extends State<EditorScreen> {
       shapeKind: _editorController.activeStrokeShapeKind,
       layerOpacity: layer.opacity,
       bounds: Offset.zero & size,
-      isDarkPaper: _isDarkPaper,
+      isDarkPaper: isDarkPaper,
     );
   }
 
@@ -527,6 +703,7 @@ class _EditorScreenState extends State<EditorScreen> {
       ]),
       builder: (BuildContext context, _) {
         final notebook = _editorController.notebook;
+        final pages = _editorController.pages;
         final page = _editorController.currentPage;
 
         if (notebook == null || page == null) {
@@ -553,18 +730,25 @@ class _EditorScreenState extends State<EditorScreen> {
           );
         }
 
-        _pictureCache.retainLayerIds(
-          page.layers.map((NoteLayer l) => l.id).toSet(),
-        );
+        // Keep cached baked pictures across all pages of this notebook.
+        _pictureCache.retainLayerIds(<String>{
+          for (final p in pages)
+            for (final l in p.layers) l.id,
+        });
 
         final dockEdge = widget.controller.settings.toolbarDockEdge;
+        final isVerticalRail = dockEdge == ToolbarDockEdge.left ||
+            dockEdge == ToolbarDockEdge.right;
         final toolbar = Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+          padding: isVerticalRail
+              ? const EdgeInsets.symmetric(horizontal: 4, vertical: 6)
+              : const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
           child: DockableToolbar(
             noteflowController: widget.controller,
             editorController: _editorController,
             onBack: _handleBack,
             onResetZoom: _resetZoom,
+            onOpenPageGrid: () => setState(() => _isPageGridOpen = true),
             toggleColorPaletteListenable: _toggleColorPaletteSignal,
           ),
         );
@@ -586,7 +770,12 @@ class _EditorScreenState extends State<EditorScreen> {
               return Stack(
                 children: <Widget>[
                   Positioned.fill(
-                    child: _buildCanvasViewport(context, page, tokens),
+                    child: _buildCanvasViewport(
+                      context,
+                      pages,
+                      page,
+                      tokens,
+                    ),
                   ),
                   if (_editorController.lassoSelection != null &&
                       _editorController.isLassoMode)
@@ -595,7 +784,41 @@ class _EditorScreenState extends State<EditorScreen> {
                       transformationController: _transformationController,
                       editorController: _editorController,
                       noteflowController: widget.controller,
+                      pageMetrics: _pageMetrics,
                     ),
+                  // Subtle corner page counter badge (tappable to open Page Grid).
+                  Positioned(
+                    top: dockEdge == ToolbarDockEdge.floating ? 68.0 : 10.0,
+                    right: 12,
+                    child: GestureDetector(
+                      onTap: () => setState(() => _isPageGridOpen = true),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: tokens.floatingToolbarSurface
+                              .withValues(alpha: 0.92),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: tokens.hairlineDivider,
+                            width: tokens.hairlineWidth,
+                          ),
+                        ),
+                        child: Text(
+                          '${_editorController.currentPageIndex + 1} / ${pages.length}',
+                          style: Theme.of(context)
+                              .textTheme
+                              .labelSmall
+                              ?.copyWith(
+                                color: tokens.secondaryText,
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                      ),
+                    ),
+                  ),
                   Positioned(
                     left: 16,
                     right: 16,
@@ -635,6 +858,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       editorController: _editorController,
                       onBack: _handleBack,
                       onResetZoom: _resetZoom,
+                      onOpenPageGrid: () => setState(() => _isPageGridOpen = true),
                       toggleColorPaletteListenable: _toggleColorPaletteSignal,
                     ),
                   if (_editorController.isLayersDrawerOpen)
@@ -671,75 +895,227 @@ class _EditorScreenState extends State<EditorScreen> {
           ),
         );
 
-        final Widget layoutBody;
+        final Widget dockBody;
         switch (dockEdge) {
           case ToolbarDockEdge.top:
-            layoutBody = Column(
+            dockBody = Column(
               children: <Widget>[
                 Center(child: toolbar),
                 canvasStage,
               ],
             );
           case ToolbarDockEdge.bottom:
-            layoutBody = Column(
+            dockBody = Column(
               children: <Widget>[
                 canvasStage,
                 Center(child: toolbar),
               ],
             );
           case ToolbarDockEdge.left:
-            layoutBody = Row(
+            dockBody = Row(
               children: <Widget>[
-                Center(child: toolbar),
+                toolbar,
                 canvasStage,
               ],
             );
           case ToolbarDockEdge.right:
-            layoutBody = Row(
+            dockBody = Row(
               children: <Widget>[
                 canvasStage,
-                Center(child: toolbar),
+                toolbar,
               ],
             );
           case ToolbarDockEdge.floating:
-            layoutBody = Column(
+            dockBody = Column(
               children: <Widget>[
                 canvasStage,
               ],
             );
         }
 
+        final openTabs = widget.controller.openNotebooks.isNotEmpty
+            ? widget.controller.openNotebooks
+            : <Notebook>[notebook];
+
         return Scaffold(
           backgroundColor: tokens.canvasBackground,
           body: SafeArea(
-            child: layoutBody,
+            child: Stack(
+              children: <Widget>[
+                Column(
+                  children: <Widget>[
+                    _OpenNotebookTabsStrip(
+                      openNotebooks: openTabs,
+                      activeNotebookId: _activeNotebookId,
+                      editorController: _editorController,
+                      noteflowController: widget.controller,
+                      onBack: _handleBack,
+                      onSelectTab: _switchToNotebook,
+                      onCloseTab: _closeTab,
+                      onOpenPageGrid: () =>
+                          setState(() => _isPageGridOpen = true),
+                      onInsertPdf: _handleInsertPdfPages,
+                    ),
+                    Expanded(child: dockBody),
+                  ],
+                ),
+                if (_isPageGridOpen)
+                  Positioned.fill(
+                    child: PageGridOverlay(
+                      noteflowController: widget.controller,
+                      editorController: _editorController,
+                      onClose: () => setState(() => _isPageGridOpen = false),
+                      onOpenNotebook: _switchToNotebook,
+                    ),
+                  ),
+              ],
+            ),
           ),
         );
       },
     );
   }
 
-  Widget _buildCanvasViewport(
+  Widget _buildPageSurface(
     BuildContext context,
     NotePage page,
+    int pageIndex,
+    Size logicalSize,
     AppThemeTokens tokens,
+    bool isInfinite,
   ) {
-    final isInfinite = page.canvasMode == CanvasMode.infiniteCanvas;
-    final canvasSize =
-        isInfinite ? _infiniteCanvasSize : page.effectiveLogicalSize;
     final paperColor = page.paperColorValue == kThemePaperColorSentinel
         ? tokens.paperSurface
         : Color(page.paperColorValue);
     final templateLineColor = page.templateLineColorValue == null
         ? tokens.templateLineColor
         : Color(page.templateLineColorValue!);
+    final smartDark = widget.controller.settings.smartPdfDarkMode;
     final invertPdf = shouldApplySmartPdfDarkMode(
-      smartPdfDarkMode: widget.controller.settings.smartPdfDarkMode,
+      smartPdfDarkMode: smartDark,
       themeMode: tokens.mode,
     );
-    _isDarkPaper = page.isPdfPage
-        ? invertPdf
-        : paperColor.computeLuminance() < 0.35;
+    final isDarkPaper = _isDarkPaperForPage(page, tokens, smartDark);
+
+    return Listener(
+      key: ValueKey<String>('page-surface-${page.id}'),
+      behavior: HitTestBehavior.opaque,
+      onPointerDown: (PointerDownEvent e) => _onPagePointerDown(pageIndex, e),
+      onPointerMove: _onPointerMove,
+      onPointerUp: _onPointerUp,
+      onPointerCancel: _onPointerCancel,
+      child: SizedBox(
+        width: logicalSize.width,
+        height: logicalSize.height,
+        child: RepaintBoundary(
+          child: Builder(
+            builder: (BuildContext context) {
+              final activeLayerIndex = page.layers.indexWhere(
+                (NoteLayer l) => l.id == _editorController.activeLayerId,
+              );
+              final hasAboveVisibleLayers = activeLayerIndex >= 0 &&
+                  activeLayerIndex < page.layers.length - 1 &&
+                  page.layers
+                      .sublist(activeLayerIndex + 1)
+                      .any((NoteLayer l) => l.visible);
+              final belowLayers = hasAboveVisibleLayers
+                  ? page.layers.sublist(0, activeLayerIndex + 1)
+                  : page.layers;
+              final aboveLayers = hasAboveVisibleLayers
+                  ? page.layers.sublist(activeLayerIndex + 1)
+                  : const <NoteLayer>[];
+
+              final hiddenIds =
+                  _editorController.currentPage?.id == page.id &&
+                          _editorController.isTransformingSelection &&
+                          _editorController.lassoSelection != null
+                      ? _editorController.lassoSelection!.strokeIds
+                      : const <String>{};
+              return Stack(
+                children: <Widget>[
+                  RepaintBoundary(
+                    child: CustomPaint(
+                      size: logicalSize,
+                      painter: PaperTemplatePainter(
+                        template: page.template,
+                        paperColor: paperColor,
+                        lineColor: templateLineColor,
+                        spacing: page.templateSpacing,
+                        lineOpacity: page.templateLineOpacity,
+                        showMarginLine: !isInfinite && page.showMarginLine,
+                      ),
+                    ),
+                  ),
+                  if (page.isPdfPage)
+                    RepaintBoundary(
+                      child: PdfPageBackdrop(
+                        pdfStorage: widget.controller.pdfStorage,
+                        pdfDocumentId: page.pdfDocumentId!,
+                        pdfPageNumber: page.pdfPageNumber!,
+                        size: logicalSize,
+                        invertColors: invertPdf,
+                        fallbackPaperColor: paperColor,
+                      ),
+                    ),
+                  RepaintBoundary(
+                    child: CustomPaint(
+                      size: logicalSize,
+                      painter: InkCanvasPainter(
+                        layers: belowLayers,
+                        pictureCache: _pictureCache,
+                        isDarkPaper: isDarkPaper,
+                        hiddenStrokeIds: hiddenIds,
+                      ),
+                    ),
+                  ),
+                  RepaintBoundary(
+                    child: CustomPaint(
+                      size: logicalSize,
+                      painter: ActiveStrokePainter(
+                        repaint: _editorController.activeStrokeListenable,
+                        paintActiveStroke: (Canvas canvas, Size size) =>
+                            _paintActiveStrokeForPage(
+                          page,
+                          isDarkPaper,
+                          canvas,
+                          size,
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (aboveLayers.isNotEmpty)
+                    RepaintBoundary(
+                      child: CustomPaint(
+                        size: logicalSize,
+                        painter: InkCanvasPainter(
+                          layers: aboveLayers,
+                          pictureCache: _pictureCache,
+                          isDarkPaper: isDarkPaper,
+                          hiddenStrokeIds: hiddenIds,
+                        ),
+                      ),
+                    ),
+                  StudyTapesOverlay(
+                    tapes: page.tapes,
+                    canvasSize: logicalSize,
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCanvasViewport(
+    BuildContext context,
+    List<NotePage> pages,
+    NotePage currentPage,
+    AppThemeTokens tokens,
+  ) {
+    final isSingleInfinite =
+        pages.length == 1 && currentPage.canvasMode == CanvasMode.infiniteCanvas;
     final pencilOnly = widget.controller.settings.applePencilOnly;
     if (!pencilOnly &&
         (_transformationController.isLocked ||
@@ -755,131 +1131,146 @@ class _EditorScreenState extends State<EditorScreen> {
       }
     }
 
+    _transformationController.lockHorizontalAtOneX = !isSingleInfinite;
+
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         final viewportSize = Size(
           constraints.maxWidth.isFinite ? constraints.maxWidth : 800,
           constraints.maxHeight.isFinite ? constraints.maxHeight : 600,
         );
-        _scheduleViewportTransform(viewportSize, page);
+        _lastViewportSize = viewportSize;
 
-        Widget canvasInteractiveChild = Listener(
-          behavior: HitTestBehavior.opaque,
-          onPointerDown: _onPointerDown,
-          onPointerMove: _onPointerMove,
-          onPointerUp: _onPointerUp,
-          onPointerCancel: _onPointerCancel,
-          child: Container(
-            width: canvasSize.width,
-            height: canvasSize.height,
+        final modeKey = isSingleInfinite
+            ? 'inf:${currentPage.id}'
+            : 'fixed:$_activeNotebookId';
+        _scheduleViewportTransform(
+          viewportSize: viewportSize,
+          isSingleInfinite: isSingleInfinite,
+          modeKey: modeKey,
+        );
+
+        Widget canvasInteractiveChild;
+        if (isSingleInfinite) {
+          _pageMetrics = <_PageLayoutMetric>[
+            _PageLayoutMetric(
+              index: 0,
+              top: 0,
+              height: _infiniteCanvasSize.height,
+              stageWidth: _infiniteCanvasSize.width,
+              page: currentPage,
+            ),
+          ];
+          _lastTotalStackHeight = _infiniteCanvasSize.height;
+          canvasInteractiveChild = Container(
+            width: _infiniteCanvasSize.width,
+            height: _infiniteCanvasSize.height,
             decoration: BoxDecoration(
-              boxShadow: isInfinite
-                  ? null
-                  : <BoxShadow>[
-                      BoxShadow(
-                        color: tokens.shadowColor,
-                        blurRadius: 18,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
               border: Border.all(
                 color: tokens.hairlineDivider,
                 width: tokens.hairlineWidth,
               ),
             ),
-            child: RepaintBoundary(
-              child: Builder(
-                builder: (BuildContext context) {
-                  final activeLayerIndex = page.layers.indexWhere(
-                    (NoteLayer l) => l.id == _editorController.activeLayerId,
-                  );
-                  final hasAboveVisibleLayers = activeLayerIndex >= 0 &&
-                      activeLayerIndex < page.layers.length - 1 &&
-                      page.layers
-                          .sublist(activeLayerIndex + 1)
-                          .any((NoteLayer l) => l.visible);
-                  final belowLayers = hasAboveVisibleLayers
-                      ? page.layers.sublist(0, activeLayerIndex + 1)
-                      : page.layers;
-                  final aboveLayers = hasAboveVisibleLayers
-                      ? page.layers.sublist(activeLayerIndex + 1)
-                      : const <NoteLayer>[];
-
-                      final hiddenIds =
-                          _editorController.isTransformingSelection &&
-                                  _editorController.lassoSelection != null
-                              ? _editorController.lassoSelection!.strokeIds
-                              : const <String>{};
-                      return Stack(
-                        children: <Widget>[
-                          RepaintBoundary(
-                            child: CustomPaint(
-                              size: canvasSize,
-                              painter: PaperTemplatePainter(
-                                template: page.template,
-                                paperColor: paperColor,
-                                lineColor: templateLineColor,
-                                spacing: page.templateSpacing,
-                                lineOpacity: page.templateLineOpacity,
-                                showMarginLine:
-                                    !isInfinite && page.showMarginLine,
-                              ),
-                            ),
-                          ),
-                          if (page.isPdfPage)
-                            RepaintBoundary(
-                              child: PdfPageBackdrop(
-                                pdfStorage: widget.controller.pdfStorage,
-                                pdfDocumentId: page.pdfDocumentId!,
-                                pdfPageNumber: page.pdfPageNumber!,
-                                size: canvasSize,
-                                invertColors: invertPdf,
-                                fallbackPaperColor: paperColor,
-                              ),
-                            ),
-                          RepaintBoundary(
-                            child: CustomPaint(
-                              size: canvasSize,
-                              painter: InkCanvasPainter(
-                                layers: belowLayers,
-                                pictureCache: _pictureCache,
-                                isDarkPaper: _isDarkPaper,
-                                hiddenStrokeIds: hiddenIds,
-                              ),
-                            ),
-                          ),
-                          RepaintBoundary(
-                            child: CustomPaint(
-                              size: canvasSize,
-                              painter: ActiveStrokePainter(
-                                repaint: _editorController.activeStrokeListenable,
-                                paintActiveStroke: _paintActiveStroke,
-                              ),
-                            ),
-                          ),
-                          if (aboveLayers.isNotEmpty)
-                            RepaintBoundary(
-                              child: CustomPaint(
-                                size: canvasSize,
-                                painter: InkCanvasPainter(
-                                  layers: aboveLayers,
-                                  pictureCache: _pictureCache,
-                                  isDarkPaper: _isDarkPaper,
-                                  hiddenStrokeIds: hiddenIds,
-                                ),
-                              ),
-                            ),
-                          StudyTapesOverlay(
-                            tapes: page.tapes,
-                            canvasSize: canvasSize,
-                          ),
-                        ],
-                      );
-                },
-              ),
+            child: _buildPageSurface(
+              context,
+              currentPage,
+              0,
+              _infiniteCanvasSize,
+              tokens,
+              true,
             ),
-          ),
-        );
+          );
+        } else {
+          final stageWidth = viewportSize.width;
+          final metrics = <_PageLayoutMetric>[];
+          var cursorY = 0.0;
+          for (var i = 0; i < pages.length; i++) {
+            final p = pages[i];
+            final displaySize = p.displayLogicalSize;
+            final aspect = displaySize.height / math.max(1.0, displaySize.width);
+            final renderedHeight = stageWidth * aspect;
+            metrics.add(
+              _PageLayoutMetric(
+                index: i,
+                top: cursorY,
+                height: renderedHeight,
+                stageWidth: stageWidth,
+                page: p,
+              ),
+            );
+            cursorY += renderedHeight;
+            if (i < pages.length - 1) {
+              cursorY += _pageGap;
+            }
+          }
+          _pageMetrics = metrics;
+          _lastTotalStackHeight =
+              cursorY + _pageGap + _footerHeight + _bottomControlsClearance;
+
+          canvasInteractiveChild = SizedBox(
+            width: stageWidth,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                for (var i = 0; i < metrics.length; i++) ...<Widget>[
+                  SizedBox(
+                    width: stageWidth,
+                    height: metrics[i].height,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        border: Border(
+                          bottom: BorderSide(
+                            color: tokens.hairlineDivider,
+                            width: tokens.hairlineWidth,
+                          ),
+                        ),
+                      ),
+                      child: FittedBox(
+                        fit: BoxFit.fill,
+                        child: RotatedBox(
+                          quarterTurns: metrics[i].page.rotationQuarterTurns,
+                          child: _buildPageSurface(
+                            context,
+                            metrics[i].page,
+                            i,
+                            metrics[i].page.effectiveLogicalSize,
+                            tokens,
+                            false,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (i < metrics.length - 1) const SizedBox(height: _pageGap),
+                ],
+                const SizedBox(height: _pageGap),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: SizedBox(
+                    height: _footerHeight,
+                    child: Center(
+                      child: OutlinedButton.icon(
+                        onPressed: _editorController.addPage,
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(180, 44),
+                          side: BorderSide(
+                            color: tokens.hairlineDivider,
+                            width: tokens.hairlineWidth,
+                          ),
+                          backgroundColor: tokens.cardSurface,
+                        ),
+                        icon: const Icon(Icons.add, size: 18),
+                        label: const Text('+ Add Next Page'),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: _bottomControlsClearance),
+              ],
+            ),
+          );
+        }
 
         if (pencilOnly) {
           canvasInteractiveChild = RawGestureDetector(
@@ -910,15 +1301,12 @@ class _EditorScreenState extends State<EditorScreen> {
                 panEnabled:
                     !lockViewport && (_editorController.isPanMode || pencilOnly),
                 scaleEnabled: !lockViewport,
-                minScale: 0.4,
+                minScale: isSingleInfinite ? 0.4 : 1.0,
                 maxScale: 4.0,
                 constrained: false,
-                boundaryMargin: isInfinite
+                boundaryMargin: isSingleInfinite
                     ? const EdgeInsets.all(2000)
-                    : EdgeInsets.symmetric(
-                        horizontal: math.max(240.0, viewportSize.width * 0.6),
-                        vertical: math.max(240.0, viewportSize.height * 0.6),
-                      ),
+                    : EdgeInsets.zero,
                 child: child!,
               );
             },
@@ -929,18 +1317,344 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 }
 
+class _OpenNotebookTabsStrip extends StatelessWidget {
+  const _OpenNotebookTabsStrip({
+    required this.openNotebooks,
+    required this.activeNotebookId,
+    required this.editorController,
+    required this.noteflowController,
+    required this.onBack,
+    required this.onSelectTab,
+    required this.onCloseTab,
+    required this.onOpenPageGrid,
+    required this.onInsertPdf,
+  });
+
+  final List<Notebook> openNotebooks;
+  final String activeNotebookId;
+  final EditorController editorController;
+  final NoteflowController noteflowController;
+  final VoidCallback onBack;
+  final ValueChanged<String> onSelectTab;
+  final ValueChanged<String> onCloseTab;
+  final VoidCallback onOpenPageGrid;
+  final VoidCallback onInsertPdf;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tokens;
+
+    return Container(
+      height: 46,
+      decoration: BoxDecoration(
+        color: tokens.sidebarSurface,
+        border: Border(
+          bottom: BorderSide(
+            color: tokens.hairlineDivider,
+            width: tokens.hairlineWidth,
+          ),
+        ),
+      ),
+      child: Row(
+        children: <Widget>[
+          Tooltip(
+            message: 'Back to Library',
+            child: IconButton(
+              onPressed: onBack,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+              icon: Icon(
+                Icons.arrow_back_ios_new,
+                size: 18,
+                color: tokens.primaryText,
+              ),
+            ),
+          ),
+          Expanded(
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 2),
+              itemCount: openNotebooks.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 4),
+              itemBuilder: (BuildContext context, int index) {
+                final nb = openNotebooks[index];
+                final isActive = nb.id == activeNotebookId;
+                return _NotebookTabChip(
+                  notebook: nb,
+                  isActive: isActive,
+                  onTap: () => onSelectTab(nb.id),
+                  onClose: () => onCloseTab(nb.id),
+                );
+              },
+            ),
+          ),
+          Tooltip(
+            message: 'Study Timer',
+            child: IconButton(
+              onPressed: editorController.toggleStudyTimer,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+              style: IconButton.styleFrom(
+                backgroundColor: editorController.isStudyTimerOpen
+                    ? tokens.accentSoft
+                    : null,
+              ),
+              icon: Icon(
+                Icons.timer_outlined,
+                size: 19,
+                color: editorController.isStudyTimerOpen
+                    ? tokens.accent
+                    : tokens.secondaryText,
+              ),
+            ),
+          ),
+          Tooltip(
+            message: 'Page outline',
+            child: IconButton(
+              onPressed: editorController.toggleOutlineDrawer,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+              style: IconButton.styleFrom(
+                backgroundColor: editorController.isOutlineDrawerOpen
+                    ? tokens.accentSoft
+                    : null,
+              ),
+              icon: Icon(
+                Icons.list_alt_outlined,
+                size: 19,
+                color: editorController.isOutlineDrawerOpen
+                    ? tokens.accent
+                    : tokens.secondaryText,
+              ),
+            ),
+          ),
+          Tooltip(
+            message: editorController.isAudioBarOpen
+                ? 'Hide audio notes'
+                : 'Audio notes',
+            child: IconButton(
+              onPressed: editorController.toggleAudioBar,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+              style: IconButton.styleFrom(
+                backgroundColor:
+                    editorController.isAudioBarOpen ? tokens.accentSoft : null,
+              ),
+              icon: Icon(
+                editorController.isAudioBarOpen ||
+                        editorController.audioNotes.isNotEmpty
+                    ? Icons.mic
+                    : Icons.mic_none_outlined,
+                size: 19,
+                color: editorController.isAudioBarOpen
+                    ? tokens.accent
+                    : tokens.secondaryText,
+              ),
+            ),
+          ),
+          PopupMenuButton<String>(
+            tooltip: 'More options',
+            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+            onSelected: (String value) {
+              switch (value) {
+                case 'grid':
+                  onOpenPageGrid();
+                case 'add_page':
+                  editorController.addPage();
+                case 'insert_pdf':
+                  onInsertPdf();
+                case 'customize_paper':
+                  unawaited(
+                    showPaperCustomizerDialog(
+                      context,
+                      editorController: editorController,
+                    ),
+                  );
+                case 'pencil':
+                  unawaited(
+                    showApplePencilSettingsDialog(
+                      context,
+                      noteflowController: noteflowController,
+                    ),
+                  );
+              }
+            },
+            itemBuilder: (BuildContext context) => const <PopupMenuEntry<String>>[
+              PopupMenuItem<String>(
+                value: 'grid',
+                child: Text('All Pages Grid'),
+              ),
+              PopupMenuItem<String>(
+                value: 'add_page',
+                child: Text('Add Next Page'),
+              ),
+              PopupMenuItem<String>(
+                value: 'insert_pdf',
+                child: Text('Insert PDF Pages'),
+              ),
+              PopupMenuItem<String>(
+                value: 'customize_paper',
+                child: Text('Paper & Template'),
+              ),
+              PopupMenuItem<String>(
+                value: 'pencil',
+                child: Text('Apple Pencil Settings'),
+              ),
+            ],
+            child: SizedBox(
+              width: 44,
+              height: 44,
+              child: Icon(
+                Icons.more_horiz,
+                size: 20,
+                color: tokens.secondaryText,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _NotebookTabChip extends StatelessWidget {
+  const _NotebookTabChip({
+    required this.notebook,
+    required this.isActive,
+    required this.onTap,
+    required this.onClose,
+  });
+
+  final Notebook notebook;
+  final bool isActive;
+  final VoidCallback onTap;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tokens;
+    return Material(
+      color: isActive ? tokens.cardSurface : Colors.transparent,
+      borderRadius: BorderRadius.circular(8),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          constraints: const BoxConstraints(maxWidth: 170, minHeight: 34),
+          padding: const EdgeInsets.only(left: 10, right: 4),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: isActive ? tokens.accent : tokens.hairlineDivider,
+              width: isActive ? 1.5 : tokens.hairlineWidth,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  color: Color(notebook.coverColorValue),
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  notebook.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        color:
+                            isActive ? tokens.primaryText : tokens.secondaryText,
+                        fontWeight: isActive ? FontWeight.w600 : FontWeight.w500,
+                      ),
+                ),
+              ),
+              const SizedBox(width: 2),
+              Tooltip(
+                message: 'Close tab',
+                child: InkWell(
+                  onTap: onClose,
+                  borderRadius: BorderRadius.circular(12),
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: Icon(
+                      Icons.close,
+                      size: 14,
+                      color: tokens.mutedText,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _LassoActionPillOverlay extends StatelessWidget {
   const _LassoActionPillOverlay({
     required this.stageSize,
     required this.transformationController,
     required this.editorController,
     required this.noteflowController,
+    required this.pageMetrics,
   });
 
   final Size stageSize;
   final TransformationController transformationController;
   final EditorController editorController;
   final NoteflowController noteflowController;
+  final List<_PageLayoutMetric> pageMetrics;
+
+  static Rect _mapLogicalRectToStack(
+    Rect logicalRect,
+    _PageLayoutMetric metric,
+  ) {
+    final page = metric.page;
+    final logicalSize = page.effectiveLogicalSize;
+    final displaySize = page.displayLogicalSize;
+    final scaleX = metric.stageWidth / math.max(1.0, displaySize.width);
+    final scaleY = metric.height / math.max(1.0, displaySize.height);
+
+    Offset rotatePoint(Offset p) {
+      switch (page.rotationQuarterTurns) {
+        case 1:
+          return Offset(logicalSize.height - p.dy, p.dx);
+        case 2:
+          return Offset(logicalSize.width - p.dx, logicalSize.height - p.dy);
+        case 3:
+          return Offset(p.dy, logicalSize.width - p.dx);
+        default:
+          return p;
+      }
+    }
+
+    final corners = <Offset>[
+      rotatePoint(logicalRect.topLeft),
+      rotatePoint(logicalRect.topRight),
+      rotatePoint(logicalRect.bottomRight),
+      rotatePoint(logicalRect.bottomLeft),
+    ];
+    var minX = double.infinity;
+    var minY = double.infinity;
+    var maxX = -double.infinity;
+    var maxY = -double.infinity;
+    for (final c in corners) {
+      final sx = c.dx * scaleX;
+      final sy = metric.top + c.dy * scaleY;
+      if (sx < minX) minX = sx;
+      if (sy < minY) minY = sy;
+      if (sx > maxX) maxX = sx;
+      if (sy > maxY) maxY = sy;
+    }
+    return Rect.fromLTRB(minX, minY, maxX, maxY);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -960,8 +1674,20 @@ class _LassoActionPillOverlay extends StatelessWidget {
         if (sel == null || sel.isEmpty) {
           return const SizedBox.shrink();
         }
-        final activeBounds = editorController.lassoPreviewToBounds ??
+        final rawBounds = editorController.lassoPreviewToBounds ??
             sel.bounds.shift(editorController.lassoPreviewDelta);
+        _PageLayoutMetric? metric;
+        for (final m in pageMetrics) {
+          if (m.page.id == page.id) {
+            metric = m;
+            break;
+          }
+        }
+        final activeBounds = (metric != null &&
+                page.canvasMode != CanvasMode.infiniteCanvas)
+            ? _mapLogicalRectToStack(rawBounds, metric)
+            : rawBounds;
+
         final matrix = transformationController.value;
         final topLeft = MatrixUtils.transformPoint(matrix, activeBounds.topLeft);
         final bottomRight =

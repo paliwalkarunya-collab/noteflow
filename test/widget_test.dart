@@ -119,10 +119,11 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(EditorScreen), findsOneWidget);
-    expect(find.text('Fixed · A4'), findsOneWidget);
+    expect(find.text('A4'), findsOneWidget);
 
     // Toggle Layers drawer and add a layer.
     expect(find.byType(LayersDrawer), findsNothing);
+    await tester.ensureVisible(find.byTooltip('Layers'));
     await tester.tap(find.byTooltip('Layers'));
     await tester.pumpAndSettle();
     expect(find.byType(LayersDrawer), findsOneWidget);
@@ -136,6 +137,7 @@ void main() {
     expect(find.byType(LayersDrawer), findsNothing);
 
     // Toggle toolbar tool & dock edge.
+    await tester.ensureVisible(find.byTooltip('Highlighter'));
     await tester.tap(find.byTooltip('Highlighter'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Dock toolbar edge'));

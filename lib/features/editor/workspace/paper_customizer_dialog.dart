@@ -4,15 +4,18 @@ import '../../../core/theme/app_theme_tokens.dart';
 import '../../../models/note_page.dart';
 import '../editor_controller.dart';
 import '../paper_template_painter.dart';
+import 'hsv_color_picker.dart';
 
 const List<({String label, int colorValue})> kPaperBackgroundSwatches =
     <({String label, int colorValue})>[
   (label: 'Theme Default', colorValue: kThemePaperColorSentinel),
-  (label: 'Warm Ivory', colorValue: 0xFFFBF7EE),
-  (label: 'Cool White', colorValue: 0xFFF8FAFC),
-  (label: 'Soft Sage', colorValue: 0xFFEEF4EE),
-  (label: 'Charcoal', colorValue: 0xFF1C1C1E),
-  (label: 'OLED Black', colorValue: 0xFF000000),
+  (label: 'True Black', colorValue: 0xFF000000),
+  (label: 'Soft Dark', colorValue: 0xFF1C1C1E),
+  (label: 'Pure White', colorValue: 0xFFFFFFFF),
+  (label: 'Warm Cream', colorValue: 0xFFFBF7EE),
+  (label: 'Legal Yellow', colorValue: 0xFFFEF9E7),
+  (label: 'Pale Blue', colorValue: 0xFFF0F6FC),
+  (label: 'Sage', colorValue: 0xFFEFF6F1),
 ];
 
 const List<({String label, int? colorValue})> kTemplateLineSwatches =
@@ -79,6 +82,48 @@ class _PaperCustomizerDialogState extends State<_PaperCustomizerDialog> {
       pageSize: PageSize.custom,
       customWidth: w.clamp(240.0, 2400.0).toDouble(),
       customHeight: h.clamp(240.0, 3200.0).toDouble(),
+    );
+  }
+
+  Future<void> _showCustomPaperColorDialog(
+    BuildContext context,
+    Color currentPaperColor,
+  ) async {
+    var selectedColorValue = currentPaperColor.toARGB32() | 0xFF000000;
+    await showDialog<void>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        return AlertDialog(
+          title: const Text('Custom Paper Color'),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 300),
+            child: SingleChildScrollView(
+              child: HsvColorPickerPanel(
+                initialColorValue: selectedColorValue,
+                showSwatchManager: false,
+                onColorChanged: (int argb) {
+                  selectedColorValue = argb;
+                },
+              ),
+            ),
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                widget.editorController.updateCurrentPagePaper(
+                  paperColorValue: selectedColorValue,
+                );
+                Navigator.of(dialogContext).pop();
+              },
+              child: const Text('Apply'),
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -403,6 +448,57 @@ class _PaperCustomizerDialogState extends State<_PaperCustomizerDialog> {
                                   paperColorValue: swatch.colorValue,
                                 ),
                               ),
+                            Tooltip(
+                              message: 'Custom paper color',
+                              child: InkWell(
+                                onTap: () => _showCustomPaperColorDialog(
+                                  context,
+                                  paperColor,
+                                ),
+                                borderRadius: BorderRadius.circular(22),
+                                child: SizedBox(
+                                  width: 44,
+                                  height: 44,
+                                  child: Center(
+                                    child: Container(
+                                      width: 28,
+                                      height: 28,
+                                      decoration: BoxDecoration(
+                                        color: kPaperBackgroundSwatches.any(
+                                          (s) =>
+                                              s.colorValue ==
+                                              page.paperColorValue,
+                                        )
+                                            ? tokens.cardSurface
+                                            : paperColor,
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                          color: kPaperBackgroundSwatches.any(
+                                            (s) =>
+                                                s.colorValue ==
+                                                page.paperColorValue,
+                                          )
+                                              ? tokens.hairlineDivider
+                                              : tokens.accent,
+                                          width: kPaperBackgroundSwatches.any(
+                                            (s) =>
+                                                s.colorValue ==
+                                                page.paperColorValue,
+                                          )
+                                              ? 1.0
+                                              : 2.5,
+                                        ),
+                                      ),
+                                      child: Icon(
+                                        Icons.colorize_outlined,
+                                        size: 14,
+                                        color: tokens.secondaryText,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
                           ],
                         ),
                         Divider(height: 24, color: tokens.hairlineDivider),

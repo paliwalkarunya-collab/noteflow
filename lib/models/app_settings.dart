@@ -29,12 +29,12 @@ ApplePencilGestureAction parseApplePencilGestureAction(
 
 ToolbarDockEdge _parseToolbarDockEdge(String? raw) {
   if (raw == null || raw.isEmpty) {
-    return ToolbarDockEdge.top;
+    return ToolbarDockEdge.left;
   }
   try {
     return ToolbarDockEdge.values.byName(raw);
   } on ArgumentError {
-    return ToolbarDockEdge.top;
+    return ToolbarDockEdge.left;
   }
 }
 
@@ -43,7 +43,7 @@ class AppSettings {
   AppSettings({
     this.themeMode = AppThemeMode.lightPaper,
     this.oledTrueBlack = false,
-    this.toolbarDockEdge = ToolbarDockEdge.top,
+    this.toolbarDockEdge = ToolbarDockEdge.left,
     this.floatingToolbarX,
     this.floatingToolbarY,
     this.applePencilOnly = false,

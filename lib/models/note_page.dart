@@ -81,11 +81,13 @@ class NotePage {
     this.pdfPageNumber,
     this.customWidth,
     this.customHeight,
+    int rotationQuarterTurns = 0,
     List<NoteLayer> layers = const <NoteLayer>[],
     List<StudyTape> tapes = const <StudyTape>[],
     this.bookmarked = false,
     this.bookmarkLabel,
-  })  : layers = List<NoteLayer>.unmodifiable(layers),
+  })  : rotationQuarterTurns = ((rotationQuarterTurns % 4) + 4) % 4,
+        layers = List<NoteLayer>.unmodifiable(layers),
         tapes = List<StudyTape>.unmodifiable(tapes);
 
   factory NotePage.fromJson(Map<String, dynamic> json) {
@@ -125,6 +127,8 @@ class NotePage {
       pdfPageNumber: (json['pdfPageNumber'] as num?)?.toInt(),
       customWidth: (json['customWidth'] as num?)?.toDouble(),
       customHeight: (json['customHeight'] as num?)?.toDouble(),
+      rotationQuarterTurns:
+          (json['rotationQuarterTurns'] as num?)?.toInt() ?? 0,
       layers: safeLayers,
       tapes: parsedTapes,
       bookmarked: (json['bookmarked'] as bool?) ?? false,
@@ -149,6 +153,7 @@ class NotePage {
   final int? pdfPageNumber;
   final double? customWidth;
   final double? customHeight;
+  final int rotationQuarterTurns;
   final List<NoteLayer> layers;
   final List<StudyTape> tapes;
   final bool bookmarked;
@@ -174,6 +179,13 @@ class NotePage {
     return pageSize.logicalSize;
   }
 
+  Size get displayLogicalSize {
+    final base = effectiveLogicalSize;
+    return rotationQuarterTurns.isOdd
+        ? Size(base.height, base.width)
+        : base;
+  }
+
   NotePage copyWith({
     String? id,
     int? index,
@@ -193,6 +205,7 @@ class NotePage {
     double? customWidth,
     double? customHeight,
     bool clearCustomSize = false,
+    int? rotationQuarterTurns,
     List<NoteLayer>? layers,
     List<StudyTape>? tapes,
     bool? bookmarked,
@@ -218,6 +231,7 @@ class NotePage {
       pdfPageNumber: clearPdf ? null : (pdfPageNumber ?? this.pdfPageNumber),
       customWidth: clearCustomSize ? null : (customWidth ?? this.customWidth),
       customHeight: clearCustomSize ? null : (customHeight ?? this.customHeight),
+      rotationQuarterTurns: rotationQuarterTurns ?? this.rotationQuarterTurns,
       layers: layers ?? this.layers,
       tapes: tapes ?? this.tapes,
       bookmarked: bookmarked ?? this.bookmarked,
@@ -244,6 +258,8 @@ class NotePage {
       if (pdfPageNumber != null) 'pdfPageNumber': pdfPageNumber,
       if (customWidth != null) 'customWidth': customWidth,
       if (customHeight != null) 'customHeight': customHeight,
+      if (rotationQuarterTurns != 0)
+        'rotationQuarterTurns': rotationQuarterTurns,
       'layers': layers.map((NoteLayer l) => l.toJson()).toList(),
       'tapes': tapes.map((StudyTape t) => t.toJson()).toList(),
       'bookmarked': bookmarked,
@@ -271,6 +287,7 @@ class NotePage {
         other.pdfPageNumber == pdfPageNumber &&
         other.customWidth == customWidth &&
         other.customHeight == customHeight &&
+        other.rotationQuarterTurns == rotationQuarterTurns &&
         listEquals(other.layers, layers) &&
         listEquals(other.tapes, tapes) &&
         other.bookmarked == bookmarked &&
@@ -293,6 +310,7 @@ class NotePage {
         pdfPageNumber,
         customWidth,
         customHeight,
+        rotationQuarterTurns,
         Object.hashAll(layers),
         Object.hashAll(tapes),
         bookmarked,

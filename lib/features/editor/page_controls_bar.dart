@@ -30,8 +30,6 @@ class PageControlsBar extends StatelessWidget {
       return const SizedBox.shrink();
     }
 
-    final currentIndex = editorController.currentPageIndex;
-
     return Container(
       decoration: BoxDecoration(
         color: tokens.floatingToolbarSurface,
@@ -54,41 +52,6 @@ class PageControlsBar extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            Tooltip(
-              message: 'Previous page',
-              child: IconButton(
-                onPressed: currentIndex > 0
-                    ? () => editorController.selectPage(currentIndex - 1)
-                    : null,
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-                icon: const Icon(Icons.chevron_left, size: 20),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6),
-              child: Text(
-                'Page ${currentIndex + 1} / ${pages.length}',
-                style: Theme.of(context).textTheme.labelLarge,
-              ),
-            ),
-            Tooltip(
-              message: 'Next page',
-              child: IconButton(
-                onPressed: currentIndex < pages.length - 1
-                    ? () => editorController.selectPage(currentIndex + 1)
-                    : null,
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-                icon: const Icon(Icons.chevron_right, size: 20),
-              ),
-            ),
-            Container(
-              width: tokens.hairlineWidth,
-              height: 22,
-              margin: const EdgeInsets.symmetric(horizontal: 6),
-              color: tokens.hairlineDivider,
-            ),
             TextButton.icon(
               onPressed: editorController.addPage,
               style: TextButton.styleFrom(
@@ -154,46 +117,6 @@ class PageControlsBar extends StatelessWidget {
                   page.bookmarked ? Icons.bookmark : Icons.bookmark_border,
                   size: 20,
                   color: page.bookmarked ? tokens.accent : tokens.secondaryText,
-                ),
-              ),
-            ),
-            Tooltip(
-              message: 'Page outline',
-              child: IconButton(
-                onPressed: editorController.toggleOutlineDrawer,
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-                icon: Icon(
-                  Icons.list_alt_outlined,
-                  size: 20,
-                  color: editorController.isOutlineDrawerOpen
-                      ? tokens.accent
-                      : tokens.secondaryText,
-                ),
-              ),
-            ),
-            Tooltip(
-              message: editorController.isAudioBarOpen
-                  ? 'Hide audio notes'
-                  : 'Audio notes',
-              child: IconButton(
-                onPressed: editorController.toggleAudioBar,
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-                style: IconButton.styleFrom(
-                  backgroundColor: editorController.isAudioBarOpen
-                      ? tokens.accentSoft
-                      : null,
-                ),
-                icon: Icon(
-                  editorController.isAudioBarOpen ||
-                          editorController.audioNotes.isNotEmpty
-                      ? Icons.mic
-                      : Icons.mic_none_outlined,
-                  size: 20,
-                  color: editorController.isAudioBarOpen
-                      ? tokens.accent
-                      : tokens.secondaryText,
                 ),
               ),
             ),

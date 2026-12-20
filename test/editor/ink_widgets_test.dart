@@ -39,25 +39,25 @@ void main() {
         (WidgetTester tester) async {
       final nf = await _bootIntoEditor(tester, applePencilOnly: true);
       final nbId = nf.notebooks.first.id;
-      final canvasFinder = find
-          .descendant(
-            of: find.byType(InteractiveViewer),
-            matching: find.byType(Listener),
-          )
-          .last;
-      final center = tester.getCenter(canvasFinder);
-
-      // Touch drag must NOT create a stroke when Apple Pencil Only is ON,
-      // and DOES pan the canvas smoothly when no stylus is down.
+      final pageId = nf.notebooks.first.pages.first.id;
+      final canvasFinder = find.byKey(
+        ValueKey<String>('page-surface-$pageId'),
+      );
+      expect(canvasFinder, findsOneWidget);
       final iv = tester.widget<InteractiveViewer>(find.byType(InteractiveViewer));
       final tc = iv.transformationController!;
+      final ivRect = tester.getRect(find.byType(InteractiveViewer));
+      final center = Offset(ivRect.center.dx, ivRect.top + 200.0);
+
+      // Touch drag must NOT create a stroke when Apple Pencil Only is ON,
+      // locks horizontal drift at 1.0x fit-width, and DOES scroll vertically.
       final beforeTouchPan = Matrix4.copy(tc.value);
       final touchGesture = await tester.startGesture(
-        center - const Offset(60, 0),
+        center,
         kind: PointerDeviceKind.touch,
         pointer: 201,
       );
-      await touchGesture.moveBy(const Offset(120, 0));
+      await touchGesture.moveBy(const Offset(120, -120));
       await touchGesture.up();
       await tester.pumpAndSettle();
       expect(
@@ -66,8 +66,13 @@ void main() {
       );
       expect(
         tc.value.storage[12],
-        greaterThan(beforeTouchPan.storage[12] + 20.0),
-        reason: 'Touch must pan canvas when Apple Pencil Only is ON and no stylus is down',
+        closeTo(0.0, 0.5),
+        reason: 'Horizontal drift must stay locked at 1.0x fit-width',
+      );
+      expect(
+        tc.value.storage[13],
+        lessThan(beforeTouchPan.storage[13] - 20.0),
+        reason: 'Touch must scroll vertically when Apple Pencil Only is ON and no stylus is down',
       );
 
       // Stylus drag MUST draw immediately even if Pan mode is toggled ON.
@@ -120,9 +125,11 @@ void main() {
       );
 
       // Turn OFF Apple Pencil Only via toolbar toggle and exit Pan mode -> mouse draws cleanly.
+      await tester.ensureVisible(find.byTooltip('Apple Pencil only'));
       await tester.tap(find.byTooltip('Apple Pencil only'));
       await tester.pumpAndSettle();
       expect(nf.settings.applePencilOnly, isFalse);
+      await tester.ensureVisible(find.byTooltip('Pan mode active (tap to draw)'));
       await tester.tap(find.byTooltip('Pan mode active (tap to draw)'));
       await tester.pumpAndSettle();
 
@@ -146,24 +153,24 @@ void main() {
         (WidgetTester tester) async {
       final nf = await _bootIntoEditor(tester, applePencilOnly: true);
       final nbId = nf.notebooks.first.id;
+      final pageId = nf.notebooks.first.pages.first.id;
       final iv =
           tester.widget<InteractiveViewer>(find.byType(InteractiveViewer));
       final tc = iv.transformationController!;
-      final canvasFinder = find
-          .descendant(
-            of: find.byType(InteractiveViewer),
-            matching: find.byType(Listener),
-          )
-          .last;
-      final center = tester.getCenter(canvasFinder);
+      final canvasFinder = find.byKey(
+        ValueKey<String>('page-surface-$pageId'),
+      );
+      expect(canvasFinder, findsOneWidget);
+      final ivRect = tester.getRect(find.byType(InteractiveViewer));
+      final center = Offset(ivRect.center.dx, ivRect.top + 200.0);
 
-      // Start palm touch first and pan slightly to arm InteractiveViewer's scale recognizer.
+      // Start palm touch first and pan vertically slightly to arm InteractiveViewer's scale recognizer.
       final palm = await tester.startGesture(
-        center + const Offset(120, 80),
+        center + const Offset(80, 40),
         kind: PointerDeviceKind.touch,
         pointer: 210,
       );
-      await palm.moveBy(const Offset(30, 0));
+      await palm.moveBy(const Offset(0, -30));
       await tester.pump();
       final lockedOrigin = Matrix4.copy(tc.value);
 
@@ -198,7 +205,7 @@ void main() {
         reason: 'Viewport must not jump vertically after stylus lift',
       );
 
-      // Once the stale palm lifts, a fresh touch drag pans smoothly again.
+      // Once the stale palm lifts, a fresh touch drag scrolls vertically again.
       await palm.up();
       await tester.pump();
       final freshTouch = await tester.startGesture(
@@ -206,10 +213,10 @@ void main() {
         kind: PointerDeviceKind.touch,
         pointer: 212,
       );
-      await freshTouch.moveBy(const Offset(-50, 0));
+      await freshTouch.moveBy(const Offset(0, -60));
       await freshTouch.up();
       await tester.pumpAndSettle();
-      expect(tc.value.storage[12], lessThan(lockedOrigin.storage[12] - 20.0));
+      expect(tc.value.storage[13], lessThan(lockedOrigin.storage[13] - 20.0));
       expect(
         nf.findNotebook(nbId)!.pages.single.layers.single.strokes,
         hasLength(1),
@@ -363,12 +370,10 @@ void main() {
         (WidgetTester tester) async {
       final nf = await _bootIntoEditor(tester, viewport: const Size(320, 800));
       final nbId = nf.notebooks.first.id;
-      final canvasFinder = find
-          .descendant(
-            of: find.byType(InteractiveViewer),
-            matching: find.byType(Listener),
-          )
-          .last;
+      final pageId = nf.notebooks.first.pages.first.id;
+      final canvasFinder = find.byKey(
+        ValueKey<String>('page-surface-$pageId'),
+      );
       final center = tester.getCenter(canvasFinder);
 
       // Draw a stroke.

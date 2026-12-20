@@ -214,7 +214,7 @@ void main() {
       // Jump to page 2, bookmark it, edit label, then filter to Bookmarked.
       await tester.tap(find.byTooltip('Jump to page 2'));
       await tester.pumpAndSettle();
-      expect(find.text('Page 2 / 2'), findsOneWidget);
+      expect(find.text('2 / 2'), findsOneWidget);
 
       await tester.tap(find.byTooltip('Bookmark page 2'));
       await tester.pumpAndSettle();
@@ -235,7 +235,7 @@ void main() {
       // Tapping back via page-jump chip returns to page 1.
       await tester.tap(find.byTooltip('Jump to page 1'));
       await tester.pumpAndSettle();
-      expect(find.text('Page 1 / 2'), findsOneWidget);
+      expect(find.text('1 / 2'), findsOneWidget);
 
       // Verify Slide Over 320x800 with OutlineDrawer open stays exception-free.
       tester.view.physicalSize = const Size(320, 800);

@@ -8,8 +8,9 @@ import '../../state/noteflow_controller.dart';
 import 'editor_controller.dart';
 import 'hardware/apple_pencil_settings_dialog.dart';
 import 'workspace/brush_presets_sheet.dart';
+import 'workspace/hsv_color_picker.dart';
 
-enum _ToolPopoverKind { pen, highlighter, eraser, lasso, tape }
+enum _ToolPopoverKind { pen, highlighter, eraser, lasso, tape, color }
 
 class DockableToolbar extends StatefulWidget {
   const DockableToolbar({
@@ -18,6 +19,7 @@ class DockableToolbar extends StatefulWidget {
     required this.editorController,
     required this.onBack,
     required this.onResetZoom,
+    this.onOpenPageGrid,
     this.dismissPopoverListenable,
     this.toggleColorPaletteListenable,
     this.onFloatDragStart,
@@ -30,6 +32,7 @@ class DockableToolbar extends StatefulWidget {
   final EditorController editorController;
   final VoidCallback onBack;
   final VoidCallback onResetZoom;
+  final VoidCallback? onOpenPageGrid;
   final Listenable? dismissPopoverListenable;
   final Listenable? toggleColorPaletteListenable;
   final GestureDragStartCallback? onFloatDragStart;
@@ -47,6 +50,7 @@ class _DockableToolbarState extends State<DockableToolbar> {
   final GlobalKey _eraserKey = GlobalKey();
   final GlobalKey _lassoKey = GlobalKey();
   final GlobalKey _tapeKey = GlobalKey();
+  final GlobalKey _addColorKey = GlobalKey();
 
   OverlayEntry? _popoverEntry;
   _ToolPopoverKind? _openPopover;
@@ -126,6 +130,8 @@ class _DockableToolbarState extends State<DockableToolbar> {
         return _lassoKey;
       case _ToolPopoverKind.tape:
         return _tapeKey;
+      case _ToolPopoverKind.color:
+        return _addColorKey;
     }
   }
 
@@ -242,6 +248,7 @@ class _DockableToolbarState extends State<DockableToolbar> {
         dockEdge == ToolbarDockEdge.bottom ||
         isFloating;
     final paletteColors = noteflowController.settings.customPaletteColors;
+    final quickCycleColors = paletteColors.take(5).toList(growable: false);
     final page = editorController.currentPage;
     final pencilOnly = noteflowController.settings.applePencilOnly;
     final eraserTooltip = editorController.eraserMode == EraserMode.precision
@@ -249,15 +256,6 @@ class _DockableToolbarState extends State<DockableToolbar> {
         : 'Stroke Eraser';
 
     final items = <Widget>[
-      _ToolbarIconButton(
-        icon: Icons.arrow_back_ios_new,
-        tooltip: 'Back to Library',
-        onPressed: () {
-          _closePopover(notify: false);
-          widget.onBack();
-        },
-      ),
-      _ToolbarDivider(isHorizontal: isHorizontal),
       _ToolbarIconButton(
         icon: Icons.pan_tool_outlined,
         tooltip: editorController.isPanMode
@@ -350,19 +348,18 @@ class _DockableToolbarState extends State<DockableToolbar> {
           );
         },
       ),
-      for (final colorValue in paletteColors)
+      for (final colorValue in quickCycleColors)
         _ColorSwatchButton(
           colorValue: colorValue,
           isSelected: editorController.activeColorValue == colorValue,
           onTap: () => editorController.setActiveColorValue(colorValue),
         ),
       _ToolbarIconButton(
+        key: _addColorKey,
         icon: Icons.add,
         tooltip: 'Custom color',
-        onPressed: () {
-          _closePopover(notify: false);
-          _showCustomColorDialog(context);
-        },
+        isSelected: _openPopover == _ToolPopoverKind.color,
+        onPressed: () => _togglePopover(_ToolPopoverKind.color),
       ),
       _StrokeWidthButton(
         widthValue: editorController.strokeWidth,
@@ -371,17 +368,6 @@ class _DockableToolbarState extends State<DockableToolbar> {
           _closePopover(notify: false);
           _showStrokeWidthDialog(context);
         },
-      ),
-      _ToolbarDivider(isHorizontal: isHorizontal),
-      _ToolbarIconButton(
-        icon: Icons.undo,
-        tooltip: 'Undo',
-        onPressed: editorController.canUndo ? editorController.undo : null,
-      ),
-      _ToolbarIconButton(
-        icon: Icons.redo,
-        tooltip: 'Redo',
-        onPressed: editorController.canRedo ? editorController.redo : null,
       ),
       _ToolbarDivider(isHorizontal: isHorizontal),
       _ToolbarIconButton(
@@ -413,15 +399,6 @@ class _DockableToolbarState extends State<DockableToolbar> {
         },
       ),
       if (page != null) _ModeBadge(page: page, isHorizontal: isHorizontal),
-      _ToolbarIconButton(
-        icon: Icons.timer_outlined,
-        tooltip: 'Study Timer',
-        isSelected: editorController.isStudyTimerOpen,
-        onPressed: () {
-          _closePopover(notify: false);
-          editorController.toggleStudyTimer();
-        },
-      ),
       _ToolbarIconButton(
         icon: Icons.layers_outlined,
         tooltip: 'Layers',
@@ -541,7 +518,29 @@ class _DockableToolbarState extends State<DockableToolbar> {
           ),
           const _ToolbarDivider(isHorizontal: true),
         ],
+        if (widget.onOpenPageGrid != null) ...<Widget>[
+          _ToolbarIconButton(
+            icon: Icons.grid_view_rounded,
+            tooltip: 'Page Grid',
+            onPressed: () {
+              _closePopover(notify: false);
+              widget.onOpenPageGrid?.call();
+            },
+          ),
+          _ToolbarDivider(isHorizontal: isHorizontal),
+        ],
         Flexible(child: scrollItems),
+        _ToolbarDivider(isHorizontal: isHorizontal),
+        _ToolbarIconButton(
+          icon: Icons.undo,
+          tooltip: 'Undo',
+          onPressed: editorController.canUndo ? editorController.undo : null,
+        ),
+        _ToolbarIconButton(
+          icon: Icons.redo,
+          tooltip: 'Redo',
+          onPressed: editorController.canRedo ? editorController.redo : null,
+        ),
         _ToolbarDivider(isHorizontal: isHorizontal),
         dockMenuButton,
       ],
@@ -701,239 +700,6 @@ class _DockableToolbarState extends State<DockableToolbar> {
                 TextButton(
                   onPressed: () => Navigator.of(dialogContext).pop(),
                   child: const Text('Done'),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    );
-  }
-
-  Future<void> _showCustomColorDialog(BuildContext context) async {
-    final tokens = context.tokens;
-    final noteflowController = widget.noteflowController;
-    final editorController = widget.editorController;
-    final palette = List<int>.from(
-      noteflowController.settings.customPaletteColors,
-    );
-    final selectedColor = Color(editorController.activeColorValue);
-    var red = (selectedColor.r * 255.0).round().clamp(0, 255);
-    var green = (selectedColor.g * 255.0).round().clamp(0, 255);
-    var blue = (selectedColor.b * 255.0).round().clamp(0, 255);
-    int? editingIndex;
-
-    const presetColors = <int>[
-      0xFF1C1C1E,
-      0xFF48484A,
-      0xFF2F5D8C,
-      0xFF1F6C9F,
-      0xFF2E7D5B,
-      0xFF6B8E23,
-      0xFFC93B32,
-      0xFFB83B2E,
-      0xFFD97706,
-      0xFFEAB308,
-      0xFF6B4C9A,
-      0xFF8A5A36,
-    ];
-
-    await showDialog<void>(
-      context: context,
-      builder: (BuildContext dialogContext) {
-        return StatefulBuilder(
-          builder: (BuildContext context, StateSetter setDialogState) {
-            final currentColor = Color.fromARGB(255, red, green, blue);
-            final argb = currentColor.toARGB32();
-            final hexLabel =
-                '#${(argb & 0x00FFFFFF).toRadixString(16).padLeft(6, '0').toUpperCase()}';
-
-            void setFromColorInt(int colorInt) {
-              final c = Color(colorInt);
-              red = (c.r * 255.0).round().clamp(0, 255);
-              green = (c.g * 255.0).round().clamp(0, 255);
-              blue = (c.b * 255.0).round().clamp(0, 255);
-            }
-
-            return AlertDialog(
-              title: const Text('Custom Ink Color'),
-              content: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 340),
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Row(
-                        children: <Widget>[
-                          Container(
-                            width: 44,
-                            height: 44,
-                            decoration: BoxDecoration(
-                              color: currentColor,
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(color: tokens.hairlineDivider),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: <Widget>[
-                                Text(
-                                  hexLabel,
-                                  style: Theme.of(context).textTheme.titleSmall,
-                                ),
-                                Text(
-                                  editingIndex == null
-                                      ? 'New swatch or select slot below'
-                                      : 'Editing palette swatch ${editingIndex! + 1}',
-                                  style: Theme.of(context).textTheme.bodySmall,
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 16),
-                      Text(
-                        'Palette Slots (tap to edit)',
-                        style: Theme.of(context).textTheme.labelMedium,
-                      ),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: <Widget>[
-                          for (var i = 0; i < palette.length; i++)
-                            InkWell(
-                              borderRadius: BorderRadius.circular(22),
-                              onTap: () {
-                                setDialogState(() {
-                                  editingIndex = i;
-                                  setFromColorInt(palette[i]);
-                                });
-                              },
-                              child: Container(
-                                width: 44,
-                                height: 44,
-                                alignment: Alignment.center,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  border: Border.all(
-                                    color: editingIndex == i
-                                        ? tokens.accent
-                                        : Colors.transparent,
-                                    width: 2,
-                                  ),
-                                ),
-                                child: Container(
-                                  width: 28,
-                                  height: 28,
-                                  decoration: BoxDecoration(
-                                    color: Color(palette[i]),
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                      color: tokens.hairlineDivider,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 14),
-                      Text(
-                        'Curated Presets',
-                        style: Theme.of(context).textTheme.labelMedium,
-                      ),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: presetColors.map((int preset) {
-                          return InkWell(
-                            borderRadius: BorderRadius.circular(22),
-                            onTap: () {
-                              setDialogState(() {
-                                setFromColorInt(preset);
-                              });
-                            },
-                            child: SizedBox(
-                              width: 44,
-                              height: 44,
-                              child: Center(
-                                child: Container(
-                                  width: 26,
-                                  height: 26,
-                                  decoration: BoxDecoration(
-                                    color: Color(preset),
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                      color: argb == preset
-                                          ? tokens.accent
-                                          : tokens.hairlineDivider,
-                                      width: argb == preset ? 2 : 1,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          );
-                        }).toList(),
-                      ),
-                      const SizedBox(height: 14),
-                      _RgbSliderRow(
-                        label: 'R',
-                        value: red,
-                        activeColor: const Color(0xFFC93B32),
-                        onChanged: (int v) => setDialogState(() => red = v),
-                      ),
-                      _RgbSliderRow(
-                        label: 'G',
-                        value: green,
-                        activeColor: const Color(0xFF2E7D5B),
-                        onChanged: (int v) => setDialogState(() => green = v),
-                      ),
-                      _RgbSliderRow(
-                        label: 'B',
-                        value: blue,
-                        activeColor: const Color(0xFF2F5D8C),
-                        onChanged: (int v) => setDialogState(() => blue = v),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              actions: <Widget>[
-                TextButton(
-                  onPressed: () => Navigator.of(dialogContext).pop(),
-                  child: const Text('Cancel'),
-                ),
-                if (editingIndex != null)
-                  OutlinedButton(
-                    onPressed: () {
-                      palette[editingIndex!] = argb;
-                      noteflowController.setCustomPaletteColors(palette);
-                      editorController.setActiveColorValue(argb);
-                      Navigator.of(dialogContext).pop();
-                    },
-                    child: const Text('Replace Swatch'),
-                  ),
-                FilledButton(
-                  onPressed: () {
-                    if (!palette.contains(argb)) {
-                      if (palette.length >= 10) {
-                        palette[palette.length - 1] = argb;
-                      } else {
-                        palette.add(argb);
-                      }
-                      noteflowController.setCustomPaletteColors(palette);
-                    }
-                    editorController.setActiveColorValue(argb);
-                    Navigator.of(dialogContext).pop();
-                  },
-                  child: const Text('Add & Use'),
                 ),
               ],
             );
@@ -1121,6 +887,12 @@ class _AnchoredToolPopover extends StatelessWidget {
         return _LassoPopoverBody(editorController: editorController);
       case _ToolPopoverKind.tape:
         return _TapePopoverBody(editorController: editorController);
+      case _ToolPopoverKind.color:
+        return _ColorPopoverBody(
+          noteflowController: noteflowController,
+          editorController: editorController,
+          onDismiss: onDismiss,
+        );
     }
   }
 }
@@ -1523,6 +1295,59 @@ class _TapePopoverBody extends StatelessWidget {
   }
 }
 
+class _ColorPopoverBody extends StatelessWidget {
+  const _ColorPopoverBody({
+    required this.noteflowController,
+    required this.editorController,
+    required this.onDismiss,
+  });
+
+  final NoteflowController noteflowController;
+  final EditorController editorController;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = List<int>.from(
+      noteflowController.settings.customPaletteColors,
+    );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Text('Custom Ink Color', style: Theme.of(context).textTheme.titleSmall),
+        const SizedBox(height: 10),
+        HsvColorPickerPanel(
+          initialColorValue: editorController.activeColorValue,
+          savedSwatches: palette,
+          wheelDiameter: 140.0,
+          onColorChanged: editorController.setActiveColorValue,
+          onReplaceSwatch: (int index, int argb) {
+            if (index >= 0 && index < palette.length) {
+              palette[index] = argb;
+              noteflowController.setCustomPaletteColors(palette);
+              editorController.setActiveColorValue(argb);
+              onDismiss();
+            }
+          },
+          onAddAndUse: (int argb) {
+            if (!palette.contains(argb)) {
+              if (palette.length >= 10) {
+                palette[palette.length - 1] = argb;
+              } else {
+                palette.add(argb);
+              }
+              noteflowController.setCustomPaletteColors(palette);
+            }
+            editorController.setActiveColorValue(argb);
+            onDismiss();
+          },
+        ),
+      ],
+    );
+  }
+}
+
 class _PopoverChoiceChip extends StatelessWidget {
   const _PopoverChoiceChip({
     required this.label,
@@ -1689,49 +1514,6 @@ class _PopoverToggleRow extends StatelessWidget {
   }
 }
 
-class _RgbSliderRow extends StatelessWidget {
-  const _RgbSliderRow({
-    required this.label,
-    required this.value,
-    required this.activeColor,
-    required this.onChanged,
-  });
-
-  final String label;
-  final int value;
-  final Color activeColor;
-  final ValueChanged<int> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: <Widget>[
-        SizedBox(
-          width: 20,
-          child: Text(label, style: Theme.of(context).textTheme.labelLarge),
-        ),
-        Expanded(
-          child: Slider(
-            value: value.toDouble(),
-            min: 0,
-            max: 255,
-            activeColor: activeColor,
-            onChanged: (double next) => onChanged(next.round()),
-          ),
-        ),
-        SizedBox(
-          width: 34,
-          child: Text(
-            '$value',
-            textAlign: TextAlign.end,
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
 class _ToolbarIconButton extends StatelessWidget {
   const _ToolbarIconButton({
     super.key,
@@ -1839,14 +1621,24 @@ class _ColorSwatchButton extends StatelessWidget {
           height: 44,
           child: Center(
             child: Container(
-              width: 24,
-              height: 24,
+              width: 26,
+              height: 26,
+              padding: const EdgeInsets.all(2),
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: Color(colorValue),
                 border: Border.all(
-                  color: isSelected ? tokens.accent : tokens.hairlineDivider,
-                  width: isSelected ? 2.5 : 1.0,
+                  color: isSelected ? tokens.accent : Colors.transparent,
+                  width: 2.0,
+                ),
+              ),
+              child: Container(
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: Color(colorValue),
+                  border: Border.all(
+                    color: tokens.hairlineDivider,
+                    width: 1.0,
+                  ),
                 ),
               ),
             ),

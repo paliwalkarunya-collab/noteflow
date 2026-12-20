@@ -179,7 +179,8 @@ void main() {
 
             // Open LayersDrawer.
             await tester.ensureVisible(find.byTooltip('Layers'));
-            await tester.tap(find.byTooltip('Layers'));
+            await tester.ensureVisible(find.byTooltip('Layers'));
+        await tester.tap(find.byTooltip('Layers'));
             await tester.pumpAndSettle();
             expect(find.byType(LayersDrawer), findsOneWidget);
             expect(
@@ -227,6 +228,7 @@ void main() {
         await tester.tap(find.text('Welcome to NoteFlow'));
         await tester.pumpAndSettle();
 
+        await tester.ensureVisible(find.byTooltip('Layers'));
         await tester.tap(find.byTooltip('Layers'));
         await tester.pumpAndSettle();
         await tester.tap(find.byTooltip('Rename layer'));

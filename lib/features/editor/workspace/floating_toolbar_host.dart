@@ -53,6 +53,7 @@ class FloatingToolbarHost extends StatefulWidget {
     required this.editorController,
     required this.onBack,
     required this.onResetZoom,
+    this.onOpenPageGrid,
     this.toggleColorPaletteListenable,
   });
 
@@ -61,6 +62,7 @@ class FloatingToolbarHost extends StatefulWidget {
   final EditorController editorController;
   final VoidCallback onBack;
   final VoidCallback onResetZoom;
+  final VoidCallback? onOpenPageGrid;
   final Listenable? toggleColorPaletteListenable;
 
   @override
@@ -233,6 +235,7 @@ class _FloatingToolbarHostState extends State<FloatingToolbarHost> {
             editorController: widget.editorController,
             onBack: widget.onBack,
             onResetZoom: widget.onResetZoom,
+            onOpenPageGrid: widget.onOpenPageGrid,
             dismissPopoverListenable: _dismissPopoverSignal,
             toggleColorPaletteListenable: widget.toggleColorPaletteListenable,
             onFloatDragStart: _handleDragStart,
