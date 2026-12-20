@@ -617,7 +617,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   ),
                   if (_editorController.isAudioBarOpen)
                     Positioned(
-                      top: 10,
+                      top: dockEdge == ToolbarDockEdge.floating ? 72.0 : 10.0,
                       left: 12,
                       right: 12,
                       child: Center(
