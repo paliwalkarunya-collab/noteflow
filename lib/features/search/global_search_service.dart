@@ -121,6 +121,9 @@ List<GlobalSearchGroup> searchWorkspaceNotebooks(
   final groups = <GlobalSearchGroup>[];
 
   for (final nb in notebooks) {
+    if (nb.isTrashed) {
+      continue;
+    }
     final hits = <GlobalSearchHit>[];
 
     if (nb.title.toLowerCase().contains(lowerQuery)) {

@@ -49,6 +49,9 @@ class NotebookCard extends StatelessWidget {
     this.onLongPress,
     this.isSelectionMode = false,
     this.isSelected = false,
+    this.isTrashMode = false,
+    this.trashDaysRemaining,
+    this.onRestore,
   });
 
   final Notebook notebook;
@@ -61,6 +64,9 @@ class NotebookCard extends StatelessWidget {
   final VoidCallback? onLongPress;
   final bool isSelectionMode;
   final bool isSelected;
+  final bool isTrashMode;
+  final int? trashDaysRemaining;
+  final VoidCallback? onRestore;
 
   String _modeAndTemplateLabel() {
     if (notebook.pages.isEmpty) {
@@ -102,45 +108,14 @@ class NotebookCard extends StatelessWidget {
     return '${months[local.month - 1]} ${local.day}';
   }
 
-  Future<void> _confirmDelete(BuildContext context) async {
-    final tokens = context.tokens;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (BuildContext dialogContext) {
-        return AlertDialog(
-          backgroundColor: tokens.modalSurface,
-          title: Text(
-            'Delete "${notebook.title}"?',
-            style: TextStyle(color: tokens.primaryText),
-          ),
-          content: Text(
-            'This will permanently remove this notebook and all of its pages.',
-            style: TextStyle(color: tokens.secondaryText, height: 1.45),
-          ),
-          actions: <Widget>[
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              style: TextButton.styleFrom(
-                minimumSize: Size(tokens.minHitTarget, tokens.minHitTarget),
-              ),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              style: FilledButton.styleFrom(
-                minimumSize: Size(tokens.minHitTarget, tokens.minHitTarget),
-                backgroundColor: tokens.destructive,
-                foregroundColor: const Color(0xFFFFFFFF),
-              ),
-              child: const Text('Delete'),
-            ),
-          ],
-        );
-      },
-    );
-    if (confirmed == true) {
-      onDelete();
+  String _daysLeftLabel(int daysLeft) {
+    if (daysLeft <= 0) {
+      return 'Expires today';
     }
+    if (daysLeft == 1) {
+      return '1 day left';
+    }
+    return '$daysLeft days left';
   }
 
   @override
@@ -204,6 +179,30 @@ class NotebookCard extends StatelessWidget {
                               color: Color(0xFFFFFFFF),
                             )
                           : null,
+                    ),
+                  ),
+                )
+              else if (isTrashMode)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6, right: 4),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: tokens.destructive.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      _daysLeftLabel(
+                        trashDaysRemaining ?? notebook.trashDaysRemaining(),
+                      ),
+                      maxLines: 1,
+                      style: textTheme.labelSmall?.copyWith(
+                        color: tokens.destructive,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 )
@@ -295,7 +294,9 @@ class NotebookCard extends StatelessWidget {
             children: <Widget>[
               Expanded(
                 child: Text(
-                  'Updated ${_formattedDate(notebook.updatedAt)}',
+                  isTrashMode && notebook.deletedAt != null
+                      ? 'Deleted ${_formattedDate(notebook.deletedAt!)}'
+                      : 'Updated ${_formattedDate(notebook.updatedAt)}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: textTheme.labelSmall?.copyWith(
@@ -303,7 +304,36 @@ class NotebookCard extends StatelessWidget {
                   ),
                 ),
               ),
-              if (!isSelectionMode)
+              if (!isSelectionMode && isTrashMode) ...<Widget>[
+                IconButton(
+                  key: ValueKey<String>('trash-restore-${notebook.id}'),
+                  tooltip: 'Restore notebook',
+                  onPressed: onRestore,
+                  constraints: BoxConstraints(
+                    minWidth: tokens.minHitTarget,
+                    minHeight: tokens.minHitTarget,
+                  ),
+                  icon: Icon(
+                    Icons.restore_from_trash_outlined,
+                    size: 20,
+                    color: tokens.accent,
+                  ),
+                ),
+                IconButton(
+                  key: ValueKey<String>('trash-delete-forever-${notebook.id}'),
+                  tooltip: 'Delete permanently',
+                  onPressed: onDelete,
+                  constraints: BoxConstraints(
+                    minWidth: tokens.minHitTarget,
+                    minHeight: tokens.minHitTarget,
+                  ),
+                  icon: Icon(
+                    Icons.delete_forever_outlined,
+                    size: 20,
+                    color: tokens.destructive,
+                  ),
+                ),
+              ] else if (!isSelectionMode)
                 SizedBox(
                   width: tokens.minHitTarget,
                   height: tokens.minHitTarget,
@@ -324,7 +354,7 @@ class NotebookCard extends StatelessWidget {
                         case 'export':
                           onExport?.call();
                         case 'delete':
-                          _confirmDelete(context);
+                          onDelete();
                       }
                     },
                     itemBuilder: (BuildContext context) {

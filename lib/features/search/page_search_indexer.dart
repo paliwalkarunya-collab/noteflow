@@ -356,7 +356,7 @@ class PageSearchIndexer {
     var updatedCount = 0;
     try {
       final snapshots = <({String nbId, List<String> pageIds})>[
-        for (final nb in noteflowController.notebooks)
+        for (final nb in noteflowController.activeNotebooks)
           (
             nbId: nb.id,
             pageIds: nb.pages.map((NotePage p) => p.id).toList(),

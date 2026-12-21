@@ -1788,7 +1788,7 @@ class _EditorScreenState extends State<EditorScreen>
         final pages = _editorController.pages;
         final page = _editorController.currentPage;
 
-        if (notebook == null || page == null) {
+        if (notebook == null || page == null || notebook.isTrashed) {
           return Scaffold(
             backgroundColor: tokens.canvasBackground,
             body: SafeArea(
@@ -1797,7 +1797,9 @@ class _EditorScreenState extends State<EditorScreen>
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
                     Text(
-                      'Notebook not found',
+                      notebook != null && notebook.isTrashed
+                          ? 'Notebook is in Trash'
+                          : 'Notebook not found',
                       style: Theme.of(context).textTheme.titleMedium,
                     ),
                     const SizedBox(height: 12),

@@ -14,7 +14,7 @@ import '../storage/notebook_repository.dart';
 import '../storage/pdf_storage.dart';
 import '../storage/pdf_storage_factory.dart';
 
-enum LibraryFilterType { all, pinned, folder, tag }
+enum LibraryFilterType { all, pinned, folder, tag, trash }
 
 class NoteflowController extends ChangeNotifier {
   NoteflowController({
@@ -58,6 +58,21 @@ class NoteflowController extends ChangeNotifier {
   String _searchQuery = '';
 
   List<Notebook> get notebooks => List<Notebook>.unmodifiable(_notebooks);
+  List<Notebook> get activeNotebooks => List<Notebook>.unmodifiable(
+        _notebooks.where((Notebook n) => !n.isTrashed),
+      );
+  List<Notebook> get trashedNotebooks {
+    final trashed =
+        _notebooks.where((Notebook n) => n.isTrashed).toList(growable: false);
+    trashed.sort((Notebook a, Notebook b) {
+      final aTime = a.deletedAt ?? a.updatedAt;
+      final bTime = b.deletedAt ?? b.updatedAt;
+      return bTime.compareTo(aTime);
+    });
+    return List<Notebook>.unmodifiable(trashed);
+  }
+  int get trashedCount =>
+      _notebooks.where((Notebook n) => n.isTrashed).length;
   List<NoteFolder> get folders => List<NoteFolder>.unmodifiable(_folders);
   List<SavedElement> get savedElements =>
       List<SavedElement>.unmodifiable(_savedElements);
@@ -72,7 +87,7 @@ class NoteflowController extends ChangeNotifier {
   List<String> get openNotebookIds => List<String>.unmodifiable(_openNotebookIds);
   List<Notebook> get openNotebooks => <Notebook>[
         for (final id in _openNotebookIds)
-          if (findNotebook(id) != null) findNotebook(id)!,
+          if (findNotebook(id) case final Notebook nb when !nb.isTrashed) nb,
       ];
   AppSettings get settings => _settings;
   bool get isLoading => _isLoading;
@@ -91,7 +106,11 @@ class NoteflowController extends ChangeNotifier {
       _savedElements = snapshot.savedElements != null
           ? List<SavedElement>.from(snapshot.savedElements!)
           : List<SavedElement>.from(SavedElement.starterElements);
-      final validIds = _notebooks.map((Notebook n) => n.id).toSet();
+      final purged = _purgeExpiredTrashInternal();
+      final validIds = _notebooks
+          .where((Notebook n) => !n.isTrashed)
+          .map((Notebook n) => n.id)
+          .toSet();
       final validTabs = <String>[
         for (final id in snapshot.settings.openNotebookIds)
           if (validIds.contains(id) && !_openNotebookIds.contains(id)) id,
@@ -99,9 +118,13 @@ class NoteflowController extends ChangeNotifier {
       _openNotebookIds
         ..clear()
         ..addAll(validTabs);
-      _settings = listEquals(validTabs, snapshot.settings.openNotebookIds)
+      final tabsChanged = !listEquals(validTabs, snapshot.settings.openNotebookIds);
+      _settings = !tabsChanged
           ? snapshot.settings
           : snapshot.settings.copyWith(openNotebookIds: validTabs);
+      if (purged > 0 || tabsChanged) {
+        repository.scheduleSave(_currentSnapshot());
+      }
     } finally {
       _isLoading = false;
       if (!_disposed) {
@@ -216,7 +239,8 @@ class NoteflowController extends ChangeNotifier {
   }
 
   void ensureOpenNotebookTab(String notebookId, {bool notify = true}) {
-    if (findNotebook(notebookId) == null) {
+    final nb = findNotebook(notebookId);
+    if (nb == null || nb.isTrashed) {
       return;
     }
     if (_openNotebookIds.contains(notebookId)) {
@@ -360,7 +384,73 @@ class NoteflowController extends ChangeNotifier {
     }
   }
 
-  void deleteNotebook(String notebookId) {
+  /// Moves [notebookId] into Trash (soft delete). Linked assets are kept
+  /// intact so restoring recovers everything seamlessly.
+  bool moveToTrash(String notebookId, {DateTime? now}) {
+    final targetIndex = _notebooks.indexWhere((Notebook n) => n.id == notebookId);
+    if (targetIndex == -1 || _notebooks[targetIndex].isTrashed) {
+      return false;
+    }
+    final ts = (now ?? DateTime.now()).toUtc();
+    _notebooks[targetIndex] = _notebooks[targetIndex].copyWith(deletedAt: ts);
+    if (_openNotebookIds.remove(notebookId)) {
+      _settings = _settings.copyWith(
+        openNotebookIds: List<String>.unmodifiable(_openNotebookIds),
+      );
+    }
+    _persistAndNotify();
+    return true;
+  }
+
+  /// Moves every active notebook in [notebookIds] into Trash in a single batch.
+  int bulkMoveToTrash(Set<String> notebookIds, {DateTime? now}) {
+    if (notebookIds.isEmpty) {
+      return 0;
+    }
+    final ts = (now ?? DateTime.now()).toUtc();
+    var moved = 0;
+    _notebooks = _notebooks.map((Notebook notebook) {
+      if (!notebookIds.contains(notebook.id) || notebook.isTrashed) {
+        return notebook;
+      }
+      moved++;
+      return notebook.copyWith(deletedAt: ts);
+    }).toList();
+    if (moved == 0) {
+      return 0;
+    }
+    final prevLen = _openNotebookIds.length;
+    _openNotebookIds.removeWhere((String id) => notebookIds.contains(id));
+    if (_openNotebookIds.length != prevLen) {
+      _settings = _settings.copyWith(
+        openNotebookIds: List<String>.unmodifiable(_openNotebookIds),
+      );
+    }
+    _persistAndNotify();
+    return moved;
+  }
+
+  /// Restores [notebookId] from Trash. If its original folder no longer exists,
+  /// moves it safely back to unfiled root.
+  bool restoreFromTrash(String notebookId) {
+    final targetIndex = _notebooks.indexWhere((Notebook n) => n.id == notebookId);
+    if (targetIndex == -1 || !_notebooks[targetIndex].isTrashed) {
+      return false;
+    }
+    final existing = _notebooks[targetIndex];
+    final folderMissing = existing.folderId != null &&
+        !_folders.any((NoteFolder f) => f.id == existing.folderId);
+    _notebooks[targetIndex] = existing.copyWith(
+      clearDeletedAt: true,
+      clearFolderId: folderMissing,
+    );
+    _persistAndNotify();
+    return true;
+  }
+
+  /// Permanently removes [notebookId] and cleans up any orphaned PDFs, audio
+  /// clips, and images.
+  void permanentlyDeleteNotebook(String notebookId) {
     final targetIndex = _notebooks.indexWhere((Notebook n) => n.id == notebookId);
     if (targetIndex == -1) {
       return;
@@ -385,6 +475,53 @@ class NoteflowController extends ChangeNotifier {
     _cleanupOrphanedAudioIds(candidateAudioIds);
     cleanupOrphanedImages(candidateImageIds);
     _persistAndNotify();
+  }
+
+  /// Permanently deletes all notebooks currently in Trash along with their
+  /// orphaned media assets.
+  int emptyTrash() {
+    final trashedIds = <String>{
+      for (final n in _notebooks)
+        if (n.isTrashed) n.id,
+    };
+    if (trashedIds.isEmpty) {
+      return 0;
+    }
+    bulkDeleteNotebooks(trashedIds);
+    return trashedIds.length;
+  }
+
+  int _purgeExpiredTrashInternal({
+    Duration retention = const Duration(days: 30),
+    DateTime? now,
+  }) {
+    final cutoff = (now ?? DateTime.now()).toUtc().subtract(retention);
+    final expiredIds = <String>{
+      for (final n in _notebooks)
+        if (n.deletedAt != null && !n.deletedAt!.toUtc().isAfter(cutoff)) n.id,
+    };
+    if (expiredIds.isEmpty) {
+      return 0;
+    }
+    _removeNotebooksAndCleanAssets(expiredIds);
+    return expiredIds.length;
+  }
+
+  /// Permanently purges trashed notebooks older than [retention] (30 days)
+  /// along with their orphaned media assets.
+  int purgeExpiredTrash({
+    Duration retention = const Duration(days: 30),
+    DateTime? now,
+  }) {
+    final purged = _purgeExpiredTrashInternal(retention: retention, now: now);
+    if (purged > 0) {
+      _persistAndNotify();
+    }
+    return purged;
+  }
+
+  void deleteNotebook(String notebookId) {
+    permanentlyDeleteNotebook(notebookId);
   }
 
   void bulkMoveToFolder(Set<String> notebookIds, String? folderId) {
@@ -510,18 +647,18 @@ class NoteflowController extends ChangeNotifier {
     }
   }
 
-  void bulkDeleteNotebooks(Set<String> notebookIds) {
+  int _removeNotebooksAndCleanAssets(Set<String> notebookIds) {
     if (notebookIds.isEmpty) {
-      return;
+      return 0;
     }
     final candidatePdfIds = <String>{};
     final candidateAudioIds = <String>{};
     final candidateImageIds = <String>{};
     final remaining = <Notebook>[];
-    var removedAny = false;
+    var removedCount = 0;
     for (final notebook in _notebooks) {
       if (notebookIds.contains(notebook.id)) {
-        removedAny = true;
+        removedCount++;
         for (final page in notebook.pages) {
           final pdfId = page.pdfDocumentId;
           if (pdfId != null) {
@@ -538,8 +675,8 @@ class NoteflowController extends ChangeNotifier {
         remaining.add(notebook);
       }
     }
-    if (!removedAny) {
-      return;
+    if (removedCount == 0) {
+      return 0;
     }
     _notebooks = remaining;
     final prevLen = _openNotebookIds.length;
@@ -552,7 +689,13 @@ class NoteflowController extends ChangeNotifier {
     _cleanupOrphanedPdfIds(candidatePdfIds);
     _cleanupOrphanedAudioIds(candidateAudioIds);
     cleanupOrphanedImages(candidateImageIds);
-    _persistAndNotify();
+    return removedCount;
+  }
+
+  void bulkDeleteNotebooks(Set<String> notebookIds) {
+    if (_removeNotebooksAndCleanAssets(notebookIds) > 0) {
+      _persistAndNotify();
+    }
   }
 
   void togglePinNotebook(String notebookId) {
@@ -931,7 +1074,7 @@ class NoteflowController extends ChangeNotifier {
   Future<bool> syncAllToDriveNow() async {
     return _driveSyncService.syncNow(
       settings: _settings,
-      notebooks: _notebooks,
+      notebooks: activeNotebooks,
     );
   }
 
@@ -968,6 +1111,13 @@ class NoteflowController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setFilterTrash() {
+    _filterType = LibraryFilterType.trash;
+    _selectedFolderId = null;
+    _selectedTag = null;
+    notifyListeners();
+  }
+
   void setSearchQuery(String query) {
     if (_searchQuery == query) {
       return;
@@ -991,19 +1141,20 @@ class NoteflowController extends ChangeNotifier {
   }
 
   List<Notebook> get filteredNotebooks {
+    final activePool = _notebooks.where((Notebook n) => !n.isTrashed);
     final Iterable<Notebook> base;
     switch (_filterType) {
       case LibraryFilterType.all:
-        base = _notebooks;
+        base = activePool;
       case LibraryFilterType.pinned:
-        base = _notebooks.where((Notebook n) => n.pinned);
+        base = activePool.where((Notebook n) => n.pinned);
       case LibraryFilterType.folder:
         final folderId = _selectedFolderId;
         if (folderId == null) {
-          base = _notebooks;
+          base = activePool;
         } else {
           final allowedFolders = _collectDescendantFolderIds(folderId);
-          base = _notebooks.where(
+          base = activePool.where(
             (Notebook n) =>
                 n.folderId != null && allowedFolders.contains(n.folderId),
           );
@@ -1011,15 +1162,17 @@ class NoteflowController extends ChangeNotifier {
       case LibraryFilterType.tag:
         final selected = _selectedTag?.toLowerCase();
         if (selected == null || selected.isEmpty) {
-          base = _notebooks;
+          base = activePool;
         } else {
-          base = _notebooks.where(
+          base = activePool.where(
             (Notebook n) => n.tags.any((String tag) {
               final lower = tag.toLowerCase();
               return lower == selected || lower.startsWith('$selected/');
             }),
           );
         }
+      case LibraryFilterType.trash:
+        base = _notebooks.where((Notebook n) => n.isTrashed);
     }
 
     final query = _searchQuery.trim().toLowerCase();
@@ -1032,12 +1185,20 @@ class NoteflowController extends ChangeNotifier {
             return n.tags.any((String t) => t.toLowerCase().contains(query));
           }).toList();
 
-    filtered.sort((Notebook a, Notebook b) {
-      if (a.pinned != b.pinned) {
-        return a.pinned ? -1 : 1;
-      }
-      return b.updatedAt.compareTo(a.updatedAt);
-    });
+    if (_filterType == LibraryFilterType.trash) {
+      filtered.sort((Notebook a, Notebook b) {
+        final aTime = a.deletedAt ?? a.updatedAt;
+        final bTime = b.deletedAt ?? b.updatedAt;
+        return bTime.compareTo(aTime);
+      });
+    } else {
+      filtered.sort((Notebook a, Notebook b) {
+        if (a.pinned != b.pinned) {
+          return a.pinned ? -1 : 1;
+        }
+        return b.updatedAt.compareTo(a.updatedAt);
+      });
+    }
 
     return List<Notebook>.unmodifiable(filtered);
   }
@@ -1045,7 +1206,9 @@ class NoteflowController extends ChangeNotifier {
   List<String> get allTags {
     final tags = <String>{};
     for (final notebook in _notebooks) {
-      tags.addAll(notebook.tags);
+      if (!notebook.isTrashed) {
+        tags.addAll(notebook.tags);
+      }
     }
     final sorted = tags.toList()..sort();
     return List<String>.unmodifiable(sorted);

@@ -33,6 +33,7 @@ class Notebook {
     this.coverStyle = NotebookCoverStyle.minimalSolid,
     required this.createdAt,
     required this.updatedAt,
+    this.deletedAt,
     List<NotePage> pages = const <NotePage>[],
     List<AudioNote> audioNotes = const <AudioNote>[],
   })  : tags = List<String>.unmodifiable(_normalizeTagList(tags)),
@@ -66,6 +67,11 @@ class Notebook {
         .map((dynamic e) => AudioNote.fromJson(e as Map<String, dynamic>))
         .toList();
 
+    final rawDeletedAt = (json['deletedAt'] as String?)?.trim();
+    final parsedDeletedAt = (rawDeletedAt != null && rawDeletedAt.isNotEmpty)
+        ? DateTime.tryParse(rawDeletedAt)
+        : null;
+
     return Notebook(
       id: id,
       title: json['title'] as String,
@@ -76,6 +82,7 @@ class Notebook {
       coverStyle: parseNotebookCoverStyle(json['coverStyle'] as String?),
       createdAt: DateTime.parse(json['createdAt'] as String),
       updatedAt: DateTime.parse(json['updatedAt'] as String),
+      deletedAt: parsedDeletedAt,
       pages: safePages,
       audioNotes: parsedAudioNotes,
     );
@@ -90,8 +97,32 @@ class Notebook {
   final NotebookCoverStyle coverStyle;
   final DateTime createdAt;
   final DateTime updatedAt;
+  final DateTime? deletedAt;
   final List<NotePage> pages;
   final List<AudioNote> audioNotes;
+
+  bool get isTrashed => deletedAt != null;
+
+  /// Number of whole days (rounded up) remaining before automatic permanent
+  /// deletion after [retention].
+  int trashDaysRemaining({
+    DateTime? now,
+    Duration retention = const Duration(days: 30),
+  }) {
+    final deleted = deletedAt;
+    if (deleted == null) {
+      return retention.inDays;
+    }
+    final expiresAt = deleted.toUtc().add(retention);
+    final current = (now ?? DateTime.now()).toUtc();
+    final remaining = expiresAt.difference(current);
+    if (remaining <= Duration.zero) {
+      return 0;
+    }
+    return (remaining.inSeconds / Duration.secondsPerDay)
+        .ceil()
+        .clamp(0, retention.inDays);
+  }
 
   static String normalizeTag(String raw) {
     var cleaned = raw.trim();
@@ -135,6 +166,8 @@ class Notebook {
     NotebookCoverStyle? coverStyle,
     DateTime? createdAt,
     DateTime? updatedAt,
+    DateTime? deletedAt,
+    bool clearDeletedAt = false,
     List<NotePage>? pages,
     List<AudioNote>? audioNotes,
   }) {
@@ -148,6 +181,7 @@ class Notebook {
       coverStyle: coverStyle ?? this.coverStyle,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
+      deletedAt: clearDeletedAt ? null : (deletedAt ?? this.deletedAt),
       pages: pages ?? this.pages,
       audioNotes: audioNotes ?? this.audioNotes,
     );
@@ -164,6 +198,7 @@ class Notebook {
       'coverStyle': coverStyle.name,
       'createdAt': createdAt.toIso8601String(),
       'updatedAt': updatedAt.toIso8601String(),
+      if (deletedAt != null) 'deletedAt': deletedAt!.toUtc().toIso8601String(),
       'pages': pages.map((NotePage p) => p.toJson()).toList(),
       if (audioNotes.isNotEmpty)
         'audioNotes': audioNotes.map((AudioNote a) => a.toJson()).toList(),
@@ -185,6 +220,7 @@ class Notebook {
         other.coverStyle == coverStyle &&
         other.createdAt == createdAt &&
         other.updatedAt == updatedAt &&
+        other.deletedAt == deletedAt &&
         listEquals(other.pages, pages) &&
         listEquals(other.audioNotes, audioNotes);
   }
@@ -200,6 +236,7 @@ class Notebook {
         coverStyle,
         createdAt,
         updatedAt,
+        deletedAt,
         Object.hashAll(pages),
         Object.hashAll(audioNotes),
       );

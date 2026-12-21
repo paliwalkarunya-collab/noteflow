@@ -56,10 +56,12 @@ class _LibrarySidebarState extends State<LibrarySidebar> {
     final onFilterSelected = widget.onFilterSelected;
     final tokens = context.tokens;
     final textTheme = Theme.of(context).textTheme;
-    final totalCount = controller.notebooks.length;
+    final activeNotebooks = controller.activeNotebooks;
+    final totalCount = activeNotebooks.length;
     final pinnedCount =
-        controller.notebooks.where((Notebook n) => n.pinned).length;
-    final tagTree = buildTagTree(controller.notebooks);
+        activeNotebooks.where((Notebook n) => n.pinned).length;
+    final trashedCount = controller.trashedCount;
+    final tagTree = buildTagTree(activeNotebooks);
     final visibleTagNodes = _flattenVisibleTags(tagTree);
     final folderItems = _buildFlattenedFolders(controller.folders);
 
@@ -127,6 +129,19 @@ class _LibrarySidebarState extends State<LibrarySidebar> {
                         controller.filterType == LibraryFilterType.pinned,
                     onTap: () {
                       controller.setFilterPinned();
+                      onFilterSelected?.call();
+                    },
+                  ),
+                  const SizedBox(height: 2),
+                  _SidebarNavRow(
+                    key: const ValueKey<String>('sidebar-trash-nav'),
+                    icon: Icons.delete_outline,
+                    label: 'Trash',
+                    countText: '$trashedCount',
+                    isSelected:
+                        controller.filterType == LibraryFilterType.trash,
+                    onTap: () {
+                      controller.setFilterTrash();
                       onFilterSelected?.call();
                     },
                   ),
@@ -319,6 +334,7 @@ class _FolderTreeNode {
 
 class _SidebarNavRow extends StatelessWidget {
   const _SidebarNavRow({
+    super.key,
     required this.icon,
     required this.label,
     required this.isSelected,

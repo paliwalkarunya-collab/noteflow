@@ -15,6 +15,8 @@ class BulkActionBar extends StatelessWidget {
     required this.onManageTags,
     required this.onTogglePin,
     required this.onDelete,
+    this.isTrashMode = false,
+    this.onRestore,
   });
 
   final int selectedCount;
@@ -23,6 +25,8 @@ class BulkActionBar extends StatelessWidget {
   final VoidCallback onManageTags;
   final VoidCallback onTogglePin;
   final VoidCallback onDelete;
+  final bool isTrashMode;
+  final VoidCallback? onRestore;
 
   @override
   Widget build(BuildContext context) {
@@ -82,32 +86,44 @@ class BulkActionBar extends StatelessWidget {
                     margin: const EdgeInsets.symmetric(horizontal: 6),
                     color: tokens.hairlineDivider,
                   ),
+                  if (!isTrashMode) ...<Widget>[
+                    _BulkActionButton(
+                      icon: Icons.drive_file_move_outlined,
+                      label: 'Move',
+                      enabled: hasSelection,
+                      onPressed: onMoveToFolder,
+                    ),
+                    const SizedBox(width: 4),
+                    _BulkActionButton(
+                      icon: Icons.tag,
+                      label: 'Tags',
+                      enabled: hasSelection,
+                      onPressed: onManageTags,
+                    ),
+                    const SizedBox(width: 4),
+                    _BulkActionButton(
+                      icon: allPinned
+                          ? Icons.push_pin_outlined
+                          : Icons.push_pin,
+                      label: allPinned ? 'Unpin' : 'Pin',
+                      enabled: hasSelection,
+                      onPressed: onTogglePin,
+                    ),
+                    const SizedBox(width: 4),
+                  ] else if (onRestore != null) ...<Widget>[
+                    _BulkActionButton(
+                      icon: Icons.restore_from_trash_outlined,
+                      label: 'Restore',
+                      enabled: hasSelection,
+                      onPressed: onRestore!,
+                    ),
+                    const SizedBox(width: 4),
+                  ],
                   _BulkActionButton(
-                    icon: Icons.drive_file_move_outlined,
-                    label: 'Move',
-                    enabled: hasSelection,
-                    onPressed: onMoveToFolder,
-                  ),
-                  const SizedBox(width: 4),
-                  _BulkActionButton(
-                    icon: Icons.tag,
-                    label: 'Tags',
-                    enabled: hasSelection,
-                    onPressed: onManageTags,
-                  ),
-                  const SizedBox(width: 4),
-                  _BulkActionButton(
-                    icon: allPinned
-                        ? Icons.push_pin_outlined
-                        : Icons.push_pin,
-                    label: allPinned ? 'Unpin' : 'Pin',
-                    enabled: hasSelection,
-                    onPressed: onTogglePin,
-                  ),
-                  const SizedBox(width: 4),
-                  _BulkActionButton(
-                    icon: Icons.delete_outline,
-                    label: 'Delete',
+                    icon: isTrashMode
+                        ? Icons.delete_forever_outlined
+                        : Icons.delete_outline,
+                    label: isTrashMode ? 'Delete Permanently' : 'Delete',
                     enabled: hasSelection,
                     destructive: true,
                     onPressed: onDelete,
@@ -465,8 +481,8 @@ class _BulkTagsDialogState extends State<_BulkTagsDialog> {
   }
 }
 
-/// Shows a confirmation dialog before deleting [selectedIds] via
-/// [NoteflowController.bulkDeleteNotebooks] (preserving orphaned PDF cleanup).
+/// Shows a confirmation dialog before permanently deleting [selectedIds] via
+/// [NoteflowController.bulkDeleteNotebooks] (preserving orphaned PDF/media cleanup).
 Future<bool> showBulkDeleteDialog(
   BuildContext context, {
   required NoteflowController controller,
@@ -480,11 +496,13 @@ Future<bool> showBulkDeleteDialog(
       return AlertDialog(
         backgroundColor: tokens.modalSurface,
         title: Text(
-          count == 1 ? 'Delete 1 notebook?' : 'Delete $count notebooks?',
+          count == 1
+              ? 'Permanently delete 1 notebook?'
+              : 'Permanently delete $count notebooks?',
           style: TextStyle(color: tokens.primaryText),
         ),
         content: Text(
-          'This will permanently remove the selected ${count == 1 ? 'notebook' : 'notebooks'} and all associated pages and unused PDFs.',
+          'This will permanently remove the selected ${count == 1 ? 'notebook' : 'notebooks'} and all associated pages, images, audio clips, and unused PDFs. This action cannot be undone.',
           style: TextStyle(color: tokens.secondaryText, height: 1.45),
         ),
         actions: <Widget>[
@@ -502,7 +520,7 @@ Future<bool> showBulkDeleteDialog(
               backgroundColor: tokens.destructive,
               foregroundColor: const Color(0xFFFFFFFF),
             ),
-            child: const Text('Delete'),
+            child: const Text('Delete Permanently'),
           ),
         ],
       );

@@ -107,6 +107,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
         return 'Folder';
       case LibraryFilterType.tag:
         return controller.selectedTag ?? '#Tags';
+      case LibraryFilterType.trash:
+        return 'Trash';
     }
   }
 
@@ -160,10 +162,208 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   Set<String> _validSelectedIds() {
+    final pool = widget.controller.filterType == LibraryFilterType.trash
+        ? widget.controller.trashedNotebooks
+        : widget.controller.activeNotebooks;
     final existingIds = <String>{
-      for (final nb in widget.controller.notebooks) nb.id,
+      for (final nb in pool) nb.id,
     };
     return _selectedIds.where(existingIds.contains).toSet();
+  }
+
+  void _moveToTrashWithUndo(BuildContext context, Notebook notebook) {
+    widget.controller.moveToTrash(notebook.id);
+    setState(() {
+      _selectedIds.remove(notebook.id);
+      if (_selectedIds.isEmpty) {
+        _isSelectionMode = false;
+      }
+    });
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text('Moved "${notebook.title}" to Trash'),
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () {
+              widget.controller.restoreFromTrash(notebook.id);
+            },
+          ),
+        ),
+      );
+  }
+
+  void _bulkMoveToTrashWithUndo(BuildContext context, Set<String> ids) {
+    final movedIds = ids.toList(growable: false);
+    widget.controller.bulkMoveToTrash(ids);
+    setState(() {
+      _selectedIds.removeAll(ids);
+      if (_selectedIds.isEmpty) {
+        _isSelectionMode = false;
+      }
+    });
+    final count = movedIds.length;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            count == 1 ? 'Moved 1 notebook to Trash' : 'Moved $count notebooks to Trash',
+          ),
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () {
+              for (final id in movedIds) {
+                widget.controller.restoreFromTrash(id);
+              }
+            },
+          ),
+        ),
+      );
+  }
+
+  Future<void> _confirmPermanentDelete(
+    BuildContext context,
+    Notebook notebook,
+  ) async {
+    final tokens = context.tokens;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        return AlertDialog(
+          backgroundColor: tokens.modalSurface,
+          title: Text(
+            'Permanently delete "${notebook.title}"?',
+            style: TextStyle(color: tokens.primaryText),
+          ),
+          content: Text(
+            'This will permanently remove this notebook along with its pages, images, audio clips, and unused PDFs. This action cannot be undone.',
+            style: TextStyle(color: tokens.secondaryText, height: 1.45),
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              style: TextButton.styleFrom(
+                minimumSize: Size(tokens.minHitTarget, tokens.minHitTarget),
+              ),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              style: FilledButton.styleFrom(
+                minimumSize: Size(tokens.minHitTarget, tokens.minHitTarget),
+                backgroundColor: tokens.destructive,
+                foregroundColor: const Color(0xFFFFFFFF),
+              ),
+              child: const Text('Delete Permanently'),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed == true) {
+      widget.controller.permanentlyDeleteNotebook(notebook.id);
+    }
+  }
+
+  Future<void> _confirmEmptyTrash(BuildContext context) async {
+    final tokens = context.tokens;
+    final count = widget.controller.trashedCount;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        return AlertDialog(
+          backgroundColor: tokens.modalSurface,
+          title: Text(
+            'Empty Trash?',
+            style: TextStyle(color: tokens.primaryText),
+          ),
+          content: Text(
+            count == 1
+                ? 'Permanently delete 1 notebook in Trash? All of its pages, images, audio clips, and unused PDFs will be removed forever.'
+                : 'Permanently delete all $count notebooks in Trash? Their pages, images, audio clips, and unused PDFs will be removed forever.',
+            style: TextStyle(color: tokens.secondaryText, height: 1.45),
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              style: TextButton.styleFrom(
+                minimumSize: Size(tokens.minHitTarget, tokens.minHitTarget),
+              ),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              style: FilledButton.styleFrom(
+                minimumSize: Size(tokens.minHitTarget, tokens.minHitTarget),
+                backgroundColor: tokens.destructive,
+                foregroundColor: const Color(0xFFFFFFFF),
+              ),
+              child: const Text('Empty Trash'),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed == true) {
+      widget.controller.emptyTrash();
+    }
+  }
+
+  Future<void> _promptTrashedNotebookTap(
+    BuildContext context,
+    Notebook notebook,
+  ) async {
+    final tokens = context.tokens;
+    final action = await showDialog<String>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        return AlertDialog(
+          backgroundColor: tokens.modalSurface,
+          title: Text(
+            'Notebook is in Trash',
+            style: TextStyle(color: tokens.primaryText),
+          ),
+          content: Text(
+            '"${notebook.title}" must be restored before you can open or edit it.',
+            style: TextStyle(color: tokens.secondaryText, height: 1.45),
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop('cancel'),
+              style: TextButton.styleFrom(
+                minimumSize: Size(tokens.minHitTarget, tokens.minHitTarget),
+              ),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop('delete'),
+              style: TextButton.styleFrom(
+                minimumSize: Size(tokens.minHitTarget, tokens.minHitTarget),
+                foregroundColor: tokens.destructive,
+              ),
+              child: const Text('Delete Permanently'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop('restore'),
+              style: FilledButton.styleFrom(
+                minimumSize: Size(tokens.minHitTarget, tokens.minHitTarget),
+              ),
+              child: const Text('Restore'),
+            ),
+          ],
+        );
+      },
+    );
+    if (!context.mounted) {
+      return;
+    }
+    if (action == 'restore') {
+      widget.controller.restoreFromTrash(notebook.id);
+    } else if (action == 'delete') {
+      await _confirmPermanentDelete(context, notebook);
+    }
   }
 
   void _openNewNotebookModal(BuildContext context) {
@@ -390,6 +590,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
                       BulkActionBar(
                         selectedCount: activeSelectedIds.length,
                         allPinned: allSelectedPinned,
+                        isTrashMode:
+                            widget.controller.filterType == LibraryFilterType.trash,
                         onMoveToFolder: () => showBulkMoveToFolderDialog(
                           context,
                           controller: widget.controller,
@@ -406,7 +608,24 @@ class _LibraryScreenState extends State<LibraryScreen> {
                             !allSelectedPinned,
                           );
                         },
+                        onRestore: () {
+                          for (final id in activeSelectedIds) {
+                            widget.controller.restoreFromTrash(id);
+                          }
+                          setState(() {
+                            _selectedIds.removeAll(activeSelectedIds);
+                            if (_selectedIds.isEmpty) {
+                              _isSelectionMode = false;
+                            }
+                          });
+                        },
                         onDelete: () async {
+                          final isTrash = widget.controller.filterType ==
+                              LibraryFilterType.trash;
+                          if (!isTrash) {
+                            _bulkMoveToTrashWithUndo(context, activeSelectedIds);
+                            return;
+                          }
                           final deleted = await showBulkDeleteDialog(
                             context,
                             controller: widget.controller,
@@ -667,8 +886,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }) {
     final tokens = context.tokens;
     final textTheme = Theme.of(context).textTheme;
+    final isTrashView =
+        widget.controller.filterType == LibraryFilterType.trash;
     final hasActiveFilter =
-        widget.controller.filterType != LibraryFilterType.all ||
+        (widget.controller.filterType != LibraryFilterType.all &&
+                !isTrashView) ||
             widget.controller.searchQuery.trim().isNotEmpty;
     final allVisibleSelected = notebooks.isNotEmpty &&
         notebooks.every((Notebook nb) => activeSelectedIds.contains(nb.id));
@@ -700,9 +922,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      notebooks.length == 1
-                          ? '1 notebook'
-                          : '${notebooks.length} notebooks',
+                      isTrashView
+                          ? (notebooks.length == 1
+                              ? '1 item in Trash'
+                              : '${notebooks.length} items in Trash')
+                          : (notebooks.length == 1
+                              ? '1 notebook'
+                              : '${notebooks.length} notebooks'),
                       style: textTheme.bodySmall?.copyWith(
                         color: tokens.secondaryText,
                       ),
@@ -725,7 +951,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                       color: tokens.primaryText,
                     ),
                   ),
-                if (showHeaderImportButton)
+                if (showHeaderImportButton && !isTrashView)
                   IconButton(
                     tooltip: 'Import PDF',
                     onPressed: _isImportingPdf
@@ -740,20 +966,21 @@ class _LibraryScreenState extends State<LibraryScreen> {
                       color: tokens.primaryText,
                     ),
                   ),
-                IconButton(
-                  tooltip: 'Import backup',
-                  onPressed: _isImportingBackup
-                      ? null
-                      : () => _importBackup(context),
-                  constraints: BoxConstraints(
-                    minWidth: tokens.minHitTarget,
-                    minHeight: tokens.minHitTarget,
+                if (!isTrashView)
+                  IconButton(
+                    tooltip: 'Import backup',
+                    onPressed: _isImportingBackup
+                        ? null
+                        : () => _importBackup(context),
+                    constraints: BoxConstraints(
+                      minWidth: tokens.minHitTarget,
+                      minHeight: tokens.minHitTarget,
+                    ),
+                    icon: Icon(
+                      Icons.upload_file_outlined,
+                      color: tokens.primaryText,
+                    ),
                   ),
-                  icon: Icon(
-                    Icons.upload_file_outlined,
-                    color: tokens.primaryText,
-                  ),
-                ),
                 if (notebooks.isNotEmpty)
                   IconButton(
                     tooltip: 'Select notebooks',
@@ -838,10 +1065,68 @@ class _LibraryScreenState extends State<LibraryScreen> {
               ],
             ),
           ],
+          if (isTrashView) ...<Widget>[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: tokens.sidebarSurface,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: tokens.hairlineDivider,
+                  width: tokens.hairlineWidth,
+                ),
+              ),
+              child: Wrap(
+                spacing: 12,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                alignment: WrapAlignment.spaceBetween,
+                children: <Widget>[
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Icon(
+                        Icons.auto_delete_outlined,
+                        size: 18,
+                        color: tokens.secondaryText,
+                      ),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          'Items in Trash are permanently deleted after 30 days.',
+                          style: textTheme.bodySmall?.copyWith(
+                            color: tokens.secondaryText,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (notebooks.isNotEmpty)
+                    TextButton.icon(
+                      key: const ValueKey<String>('empty-trash-button'),
+                      onPressed: () => _confirmEmptyTrash(context),
+                      style: TextButton.styleFrom(
+                        minimumSize:
+                            Size(tokens.minHitTarget, tokens.minHitTarget),
+                        foregroundColor: tokens.destructive,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                      ),
+                      icon: const Icon(Icons.delete_sweep_outlined, size: 18),
+                      label: const Text('Empty Trash'),
+                    ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 12),
           Expanded(
             child: notebooks.isEmpty
-                ? _buildEmptyState(context, hasActiveFilter: hasActiveFilter)
+                ? _buildEmptyState(
+                    context,
+                    hasActiveFilter: hasActiveFilter,
+                    isTrashView: isTrashView,
+                  )
                 : GridView.builder(
                     padding: EdgeInsets.only(
                       bottom: _isSelectionMode ? 12 : 24,
@@ -862,9 +1147,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
                         notebook: notebook,
                         isSelectionMode: _isSelectionMode,
                         isSelected: isSelected,
+                        isTrashMode: isTrashView,
+                        trashDaysRemaining:
+                            isTrashView ? notebook.trashDaysRemaining() : null,
                         onTap: () {
                           if (_isSelectionMode) {
                             _toggleNotebookSelection(notebook.id);
+                          } else if (isTrashView) {
+                            _promptTrashedNotebookTap(context, notebook);
                           } else {
                             widget.onOpenNotebook(context, notebook.id);
                           }
@@ -874,15 +1164,26 @@ class _LibraryScreenState extends State<LibraryScreen> {
                             : () => _enterSelectionWith(notebook.id),
                         onTogglePin: () =>
                             widget.controller.togglePinNotebook(notebook.id),
-                        onEdit: () => showEditNotebookDialog(
-                          context,
-                          controller: widget.controller,
-                          notebook: notebook,
-                        ),
-                        onExport: () => _exportBackup(context, notebook),
-                        onExportPdf: () => _exportPdf(context, notebook),
-                        onDelete: () =>
-                            widget.controller.deleteNotebook(notebook.id),
+                        onEdit: isTrashView
+                            ? null
+                            : () => showEditNotebookDialog(
+                                  context,
+                                  controller: widget.controller,
+                                  notebook: notebook,
+                                ),
+                        onExport: isTrashView
+                            ? null
+                            : () => _exportBackup(context, notebook),
+                        onExportPdf: isTrashView
+                            ? null
+                            : () => _exportPdf(context, notebook),
+                        onRestore: isTrashView
+                            ? () =>
+                                widget.controller.restoreFromTrash(notebook.id)
+                            : null,
+                        onDelete: isTrashView
+                            ? () => _confirmPermanentDelete(context, notebook)
+                            : () => _moveToTrashWithUndo(context, notebook),
                       );
                     },
                   ),
@@ -895,9 +1196,56 @@ class _LibraryScreenState extends State<LibraryScreen> {
   Widget _buildEmptyState(
     BuildContext context, {
     required bool hasActiveFilter,
+    required bool isTrashView,
   }) {
     final tokens = context.tokens;
     final textTheme = Theme.of(context).textTheme;
+
+    if (isTrashView && !hasActiveFilter) {
+      return Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 360),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Container(
+                width: 56,
+                height: 56,
+                decoration: BoxDecoration(
+                  color: tokens.sidebarSurface,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: tokens.hairlineDivider,
+                    width: tokens.hairlineWidth,
+                  ),
+                ),
+                child: Icon(
+                  Icons.delete_outline,
+                  size: 26,
+                  color: tokens.mutedText,
+                ),
+              ),
+              const SizedBox(height: 14),
+              Text(
+                'Trash is empty',
+                textAlign: TextAlign.center,
+                style:
+                    textTheme.titleMedium?.copyWith(color: tokens.primaryText),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Deleted notebooks stay here for 30 days before permanent removal.',
+                textAlign: TextAlign.center,
+                style: textTheme.bodySmall?.copyWith(
+                  color: tokens.secondaryText,
+                  height: 1.45,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
 
     return Center(
       child: ConstrainedBox(
