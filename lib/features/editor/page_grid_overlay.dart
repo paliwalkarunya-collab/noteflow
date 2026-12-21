@@ -1,4 +1,5 @@
 import 'dart:async' show unawaited;
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -6,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_theme_tokens.dart';
 import '../../models/models.dart';
 import '../../state/noteflow_controller.dart';
+import '../../storage/image_storage.dart';
 import '../../storage/notebook_backup.dart';
 import 'editor_controller.dart';
 import 'export/pdf_export_service.dart';
@@ -20,12 +22,14 @@ class PageGridOverlay extends StatefulWidget {
     required this.editorController,
     required this.onClose,
     this.onOpenNotebook,
+    this.imageStorage,
   });
 
   final NoteflowController noteflowController;
   final EditorController editorController;
   final VoidCallback onClose;
   final ValueChanged<String>? onOpenNotebook;
+  final ImageStorage? imageStorage;
 
   @override
   State<PageGridOverlay> createState() => _PageGridOverlayState();
@@ -34,6 +38,57 @@ class PageGridOverlay extends StatefulWidget {
 class _PageGridOverlayState extends State<PageGridOverlay> {
   bool _isSelecting = false;
   final Set<String> _selectedPageIds = <String>{};
+  final Map<String, Uint8List?> _imageBytesCache = <String, Uint8List?>{};
+  final Set<String> _loadingImageRefs = <String>{};
+
+  ImageStorage get _effectiveImageStorage =>
+      widget.imageStorage ?? widget.noteflowController.imageStorage;
+
+  @override
+  void initState() {
+    super.initState();
+    _prefetchPagesImages(widget.editorController.pages);
+  }
+
+  @override
+  void didUpdateWidget(covariant PageGridOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.imageStorage != widget.imageStorage ||
+        oldWidget.noteflowController != widget.noteflowController) {
+      _imageBytesCache.clear();
+      _loadingImageRefs.clear();
+    }
+    _prefetchPagesImages(widget.editorController.pages);
+  }
+
+  void _prefetchPagesImages(List<NotePage> pages) {
+    for (final page in pages) {
+      for (final img in page.images) {
+        final refId = img.imageRefId;
+        if (_imageBytesCache.containsKey(refId) ||
+            _loadingImageRefs.contains(refId)) {
+          continue;
+        }
+        _loadingImageRefs.add(refId);
+        unawaited(_loadImageBytes(refId));
+      }
+    }
+  }
+
+  Future<void> _loadImageBytes(String refId) async {
+    try {
+      final bytes = await _effectiveImageStorage.loadImageBytes(refId);
+      _imageBytesCache[refId] =
+          (bytes != null && bytes.isNotEmpty) ? bytes : null;
+    } catch (_) {
+      _imageBytesCache[refId] = null;
+    } finally {
+      _loadingImageRefs.remove(refId);
+      if (mounted) {
+        setState(() {});
+      }
+    }
+  }
 
   List<int> _targetIndices(List<NotePage> pages) {
     if (_isSelecting) {
@@ -193,6 +248,7 @@ class _PageGridOverlayState extends State<PageGridOverlay> {
         // Prune stale selected IDs after deletions/undo.
         final validIds = pages.map((NotePage p) => p.id).toSet();
         _selectedPageIds.removeWhere((String id) => !validIds.contains(id));
+        _prefetchPagesImages(pages);
 
         final targets = _targetIndices(pages);
         final hasTarget = targets.isNotEmpty;
@@ -406,6 +462,7 @@ class _PageGridOverlayState extends State<PageGridOverlay> {
                           key: ValueKey<String>('grid-page-${page.id}'),
                           index: index,
                           page: page,
+                          imageBytesCache: _imageBytesCache,
                           isActive: isActive,
                           isSelecting: _isSelecting,
                           isSelected: isSelected,
@@ -493,6 +550,7 @@ class _DraggablePageGridCard extends StatefulWidget {
     super.key,
     required this.index,
     required this.page,
+    required this.imageBytesCache,
     required this.isActive,
     required this.isSelecting,
     required this.isSelected,
@@ -504,6 +562,7 @@ class _DraggablePageGridCard extends StatefulWidget {
 
   final int index;
   final NotePage page;
+  final Map<String, Uint8List?> imageBytesCache;
   final bool isActive;
   final bool isSelecting;
   final bool isSelected;
@@ -633,6 +692,12 @@ class _DraggablePageGridCardState extends State<_DraggablePageGridCard> {
                                             page.showMarginLine,
                                   ),
                                 ),
+                                for (final img in page.images)
+                                  _buildThumbnailPageImage(
+                                    img: img,
+                                    pageId: page.id,
+                                    tokens: tokens,
+                                  ),
                                 CustomPaint(
                                   size: logicalSize,
                                   painter: InkCanvasPainter(
@@ -644,6 +709,39 @@ class _DraggablePageGridCardState extends State<_DraggablePageGridCard> {
                                   tapes: page.tapes,
                                   canvasSize: logicalSize,
                                 ),
+                                for (final box in page.textBoxes)
+                                  Positioned(
+                                    left: box.x,
+                                    top: box.y,
+                                    child: KeyedSubtree(
+                                      key: ValueKey<String>(
+                                        'grid-page-textbox-${page.id}-${box.id}',
+                                      ),
+                                      child: SizedBox(
+                                        width: box.width,
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 4,
+                                          ),
+                                          child: Text(
+                                            box.text,
+                                            style: TextStyle(
+                                              color: Color(box.colorValue),
+                                              fontSize: box.fontSize,
+                                              fontWeight: box.bold
+                                                  ? FontWeight.w700
+                                                  : FontWeight.w400,
+                                              fontStyle: box.italic
+                                                  ? FontStyle.italic
+                                                  : FontStyle.normal,
+                                              height: 1.35,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
                               ],
                             ),
                           ),
@@ -748,6 +846,75 @@ class _DraggablePageGridCardState extends State<_DraggablePageGridCard> {
             ],
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildThumbnailPageImage({
+    required PageImage img,
+    required String pageId,
+    required AppThemeTokens tokens,
+  }) {
+    final bytes = widget.imageBytesCache[img.imageRefId];
+    final spanX =
+        (img.cropRight - img.cropLeft).clamp(PageImage.minCropSpan, 1.0);
+    final spanY =
+        (img.cropBottom - img.cropTop).clamp(PageImage.minCropSpan, 1.0);
+    final totalW = img.width / spanX;
+    final totalH = img.height / spanY;
+
+    final placeholder = DecoratedBox(
+      decoration: BoxDecoration(
+        color: tokens.cardSurface.withValues(alpha: 0.7),
+        border: Border.all(
+          color: tokens.hairlineDivider,
+          width: tokens.hairlineWidth,
+        ),
+      ),
+      child: Center(
+        child: Icon(
+          Icons.image_outlined,
+          size: math.min(24.0, math.min(img.width, img.height) * 0.35),
+          color: tokens.mutedText,
+        ),
+      ),
+    );
+
+    final content = (bytes == null || bytes.isEmpty)
+        ? placeholder
+        : ClipRect(
+            child: Stack(
+              children: <Widget>[
+                Positioned(
+                  left: -img.cropLeft * totalW,
+                  top: -img.cropTop * totalH,
+                  width: totalW,
+                  height: totalH,
+                  child: Image.memory(
+                    bytes,
+                    fit: BoxFit.fill,
+                    cacheWidth: 360,
+                    gaplessPlayback: true,
+                    errorBuilder: (
+                      BuildContext context,
+                      Object error,
+                      StackTrace? stackTrace,
+                    ) =>
+                        placeholder,
+                  ),
+                ),
+              ],
+            ),
+          );
+
+    return Positioned(
+      left: img.x,
+      top: img.y,
+      width: img.width,
+      height: img.height,
+      child: KeyedSubtree(
+        key: ValueKey<String>('grid-page-image-$pageId-${img.id}'),
+        child: content,
       ),
     );
   }

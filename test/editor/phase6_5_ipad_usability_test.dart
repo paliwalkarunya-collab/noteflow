@@ -8,7 +8,11 @@ import 'package:noteflow/core/theme/app_theme.dart';
 import 'package:noteflow/core/theme/app_theme_tokens.dart';
 import 'package:noteflow/features/editor/audio/audio_services.dart';
 import 'package:noteflow/features/editor/audio/mock_audio_services.dart';
+import 'package:noteflow/features/editor/editor_controller.dart';
 import 'package:noteflow/features/editor/editor_screen.dart';
+import 'package:noteflow/features/editor/ink_canvas_painter.dart';
+import 'package:noteflow/features/editor/page_grid_overlay.dart';
+import 'package:noteflow/features/editor/paper_template_painter.dart';
 import 'package:noteflow/models/models.dart';
 import 'package:noteflow/state/noteflow_controller.dart';
 import 'package:noteflow/storage/in_memory_audio_storage.dart';
@@ -803,6 +807,167 @@ void main() {
         expect(
           nf.settings.customPaletteColors[1],
           isNot(equals(originalSlot1Color)),
+        );
+      },
+    );
+  });
+
+  group('PageGridOverlay PageImage thumbnail rendering', () {
+    testWidgets(
+      'renders cropped PageImages asynchronously above paper and below ink & text boxes, respects rotation, and handles missing bytes gracefully',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1194, 834);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final imageStorage = InMemoryImageStorage();
+        final nf = await _createController(imageStorage: imageStorage);
+        addTearDown(nf.dispose);
+
+        await imageStorage.saveImageBytes('thumb-ref-1', _kSamplePngBytes);
+
+        final nb = nf.createNotebook(title: 'Thumbnail Photos');
+        final croppedImg = PageImage(
+          id: 'img-cropped',
+          imageRefId: 'thumb-ref-1',
+          x: 60,
+          y: 80,
+          width: 210,
+          height: 140,
+          cropLeft: 0.1,
+          cropTop: 0.2,
+          cropRight: 0.8,
+          cropBottom: 0.9,
+        );
+        final missingImg = PageImage(
+          id: 'img-missing',
+          imageRefId: 'missing-ref',
+          x: 300,
+          y: 80,
+          width: 120,
+          height: 90,
+        );
+        final textBox = PageTextBox(
+          id: 'tb-1',
+          x: 80,
+          y: 260,
+          width: 180,
+          text: 'Thumbnail Caption',
+        );
+        final stroke = _makeStroke(
+          'thumb-stroke-1',
+          const Offset(70, 90),
+          const Offset(240, 200),
+        );
+
+        final page = nb.pages.first.copyWith(
+          rotationQuarterTurns: 1,
+          images: <PageImage>[croppedImg, missingImg],
+          textBoxes: <PageTextBox>[textBox],
+          layers: <NoteLayer>[
+            NoteLayer(
+              id: nb.pages.first.layers.first.id,
+              name: 'Layer 1',
+              strokes: <Stroke>[stroke],
+            ),
+          ],
+        );
+        nf.updateNotebook(nb.copyWith(pages: <NotePage>[page]));
+
+        final editor = EditorController(
+          noteflowController: nf,
+          notebookId: nb.id,
+        );
+        addTearDown(editor.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.buildTheme(AppThemeMode.lightPaper),
+            home: PageGridOverlay(
+              noteflowController: nf,
+              editorController: editor,
+              imageStorage: imageStorage,
+              onClose: () {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+
+        // Image widget renders with thumbnail ResizeImage(cacheWidth: 360) and normalized crop offset.
+        final imgKey = ValueKey<String>(
+          'grid-page-image-${page.id}-${croppedImg.id}',
+        );
+        final imgFinder = find.byKey(imgKey);
+        expect(imgFinder, findsOneWidget);
+        final imageWidget = tester.widget<Image>(
+          find.descendant(of: imgFinder, matching: find.byType(Image)),
+        );
+        expect(imageWidget.image, isA<ResizeImage>());
+        expect((imageWidget.image as ResizeImage).width, 360);
+
+        final cropPositioned = tester.widget<Positioned>(
+          find.descendant(of: imgFinder, matching: find.byType(Positioned)),
+        );
+        final expectedTotalW = croppedImg.width / 0.7;
+        expect(cropPositioned.left, closeTo(-0.1 * expectedTotalW, 0.01));
+        expect(cropPositioned.width, closeTo(expectedTotalW, 0.01));
+
+        // Missing image bytes show graceful placeholder without crashing.
+        final missingFinder = find.byKey(
+          ValueKey<String>('grid-page-image-${page.id}-${missingImg.id}'),
+        );
+        expect(missingFinder, findsOneWidget);
+        expect(
+          find.descendant(
+            of: missingFinder,
+            matching: find.byIcon(Icons.image_outlined),
+          ),
+          findsOneWidget,
+        );
+
+        // Strokes, TextBox, and rotation are present in the same rotated stack,
+        // with images layered above paper and below strokes & text boxes.
+        final rotatedBox = tester.widget<RotatedBox>(
+          find.descendant(
+            of: find.byKey(ValueKey<String>('grid-page-${page.id}')),
+            matching: find.byType(RotatedBox),
+          ),
+        );
+        expect(rotatedBox.quarterTurns, 1);
+
+        final pageStack = tester.widget<Stack>(
+          find
+              .descendant(
+                of: find.byType(RotatedBox),
+                matching: find.byType(Stack),
+              )
+              .first,
+        );
+        expect(
+          (pageStack.children[0] as CustomPaint).painter,
+          isA<PaperTemplatePainter>(),
+        );
+        expect(
+          pageStack.children[1],
+          isA<Positioned>(),
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(
+              ValueKey<String>('grid-page-textbox-${page.id}-${textBox.id}'),
+            ),
+            matching: find.text('Thumbnail Caption'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.byWidgetPredicate(
+            (Widget w) => w is CustomPaint && w.painter is InkCanvasPainter,
+          ),
+          findsOneWidget,
         );
       },
     );

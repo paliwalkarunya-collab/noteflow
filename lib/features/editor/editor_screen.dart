@@ -2037,6 +2037,7 @@ class _EditorScreenState extends State<EditorScreen>
                     child: PageGridOverlay(
                       noteflowController: widget.controller,
                       editorController: _editorController,
+                      imageStorage: widget.controller.imageStorage,
                       onClose: () => setState(() => _isPageGridOpen = false),
                       onOpenNotebook: _switchToNotebook,
                     ),
