@@ -6,6 +6,7 @@ import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/theme/app_theme_tokens.dart';
+import '../../../core/theme/motion_tokens.dart';
 import '../../../models/models.dart';
 import '../../../storage/image_storage.dart';
 
@@ -244,14 +245,33 @@ class _PageImagesLayerState extends State<PageImagesLayer> {
                 });
                 widget.onObjectDragChanged?.call(false);
               },
-              child: DecoratedBox(
-                position: DecorationPosition.foreground,
-                decoration: isSelected
-                    ? BoxDecoration(
-                        border: Border.all(color: tokens.accent, width: 2.0),
-                      )
-                    : const BoxDecoration(),
-                child: imageContent,
+              child: AnimatedScale(
+                scale: isDraggingThis && !MotionTokens.isDisabled(context)
+                    ? 1.02
+                    : 1.0,
+                duration: MotionTokens.resolveDuration(
+                  context,
+                  MotionTokens.lift,
+                ),
+                curve: MotionTokens.power3Out,
+                child: DecoratedBox(
+                  position: DecorationPosition.foreground,
+                  decoration: BoxDecoration(
+                    border: isSelected
+                        ? Border.all(color: tokens.accent, width: 2.0)
+                        : null,
+                    boxShadow: isDraggingThis
+                        ? <BoxShadow>[
+                            BoxShadow(
+                              color: tokens.shadowColor,
+                              blurRadius: 14,
+                              offset: const Offset(0, 4),
+                            ),
+                          ]
+                        : null,
+                  ),
+                  child: imageContent,
+                ),
               ),
             ),
           ),
@@ -642,17 +662,36 @@ class _PageTextBoxesLayerState extends State<PageTextBoxesLayer> {
                 });
                 widget.onObjectDragChanged?.call(false);
               },
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                border: isSelected
-                    ? Border.all(color: tokens.accent, width: 1.5)
-                    : null,
-                borderRadius: BorderRadius.circular(6),
+              child: AnimatedScale(
+                scale: isDraggingThis && !MotionTokens.isDisabled(context)
+                    ? 1.02
+                    : 1.0,
+                duration: MotionTokens.resolveDuration(
+                  context,
+                  MotionTokens.lift,
+                ),
+                curve: MotionTokens.power3Out,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    border: isSelected
+                        ? Border.all(color: tokens.accent, width: 1.5)
+                        : null,
+                    borderRadius: BorderRadius.circular(6),
+                    boxShadow: isDraggingThis
+                        ? <BoxShadow>[
+                            BoxShadow(
+                              color: tokens.shadowColor,
+                              blurRadius: 12,
+                              offset: const Offset(0, 4),
+                            ),
+                          ]
+                        : null,
+                  ),
+                  child: textWidget,
+                ),
               ),
-              child: textWidget,
             ),
           ),
-        ),
         ),
         if (isSelected)
           Positioned(

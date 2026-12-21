@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/theme/app_theme_tokens.dart';
+import '../../core/theme/motion_tokens.dart';
 import '../../models/models.dart';
 import '../../state/noteflow_controller.dart';
 import '../../storage/notebook_backup.dart';
@@ -2032,16 +2033,48 @@ class _EditorScreenState extends State<EditorScreen>
                     Expanded(child: dockBody),
                   ],
                 ),
-                if (_isPageGridOpen)
-                  Positioned.fill(
-                    child: PageGridOverlay(
-                      noteflowController: widget.controller,
-                      editorController: _editorController,
-                      imageStorage: widget.controller.imageStorage,
-                      onClose: () => setState(() => _isPageGridOpen = false),
-                      onOpenNotebook: _switchToNotebook,
+                Positioned.fill(
+                  child: IgnorePointer(
+                    ignoring: !_isPageGridOpen,
+                    child: AnimatedSwitcher(
+                      duration: MotionTokens.resolveDuration(
+                        context,
+                        MotionTokens.gridOverlay,
+                      ),
+                      switchInCurve: MotionTokens.power3Out,
+                      switchOutCurve: MotionTokens.power3Out,
+                      transitionBuilder: (
+                        Widget child,
+                        Animation<double> animation,
+                      ) {
+                        if (MotionTokens.isDisabled(context)) {
+                          return child;
+                        }
+                        return FadeTransition(
+                          opacity: animation,
+                          child: ScaleTransition(
+                            scale: Tween<double>(begin: 0.96, end: 1.0)
+                                .animate(animation),
+                            child: child,
+                          ),
+                        );
+                      },
+                      child: _isPageGridOpen
+                          ? PageGridOverlay(
+                              key: const ValueKey<String>('page-grid-open'),
+                              noteflowController: widget.controller,
+                              editorController: _editorController,
+                              imageStorage: widget.controller.imageStorage,
+                              onClose: () =>
+                                  setState(() => _isPageGridOpen = false),
+                              onOpenNotebook: _switchToNotebook,
+                            )
+                          : const SizedBox.shrink(
+                              key: ValueKey<String>('page-grid-closed'),
+                            ),
                     ),
                   ),
+                ),
               ],
             ),
           ),
@@ -2253,68 +2286,13 @@ class _EditorScreenState extends State<EditorScreen>
                         behavior: HitTestBehavior.translucent,
                         onPointerDown: (PointerDownEvent e) =>
                             _suppressedMediaPointers.add(e.pointer),
-                        child: Tooltip(
-                          message:
-                              'Page audio (${pageAudioNotes.length})',
-                          child: Material(
-                            color: Colors.transparent,
-                            child: InkWell(
-                              key: ValueKey<String>(
-                                'page-audio-badge-${page.id}',
-                              ),
-                              borderRadius: BorderRadius.circular(22),
-                              onTap: () => unawaited(
-                                _openPageAudioPopover(page, pageIndex),
-                              ),
-                              child: Container(
-                                constraints: const BoxConstraints(
-                                  minWidth: 44,
-                                  minHeight: 44,
-                                ),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: tokens.floatingToolbarSurface
-                                      .withValues(alpha: 0.92),
-                                  borderRadius: BorderRadius.circular(22),
-                                  border: Border.all(
-                                    color: tokens.accent.withValues(alpha: 0.6),
-                                    width: tokens.hairlineWidth,
-                                  ),
-                                  boxShadow: <BoxShadow>[
-                                    BoxShadow(
-                                      color: tokens.shadowColor,
-                                      blurRadius: 8,
-                                      offset: const Offset(0, 2),
-                                    ),
-                                  ],
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: <Widget>[
-                                    Icon(
-                                      Icons.graphic_eq_rounded,
-                                      size: 18,
-                                      color: tokens.accent,
-                                    ),
-                                    if (pageAudioNotes.length > 1) ...<Widget>[
-                                      const SizedBox(width: 4),
-                                      Text(
-                                        '${pageAudioNotes.length}',
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .labelSmall
-                                            ?.copyWith(
-                                              color: tokens.accent,
-                                              fontWeight: FontWeight.w700,
-                                            ),
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                              ),
-                            ),
+                        child: _PageAudioBadge(
+                          pageId: page.id,
+                          clipCount: pageAudioNotes.length,
+                          isActive: _editorController.activeAudioPageId ==
+                              page.id,
+                          onTap: () => unawaited(
+                            _openPageAudioPopover(page, pageIndex),
                           ),
                         ),
                       ),
@@ -3375,6 +3353,157 @@ class _LassoActionPillOverlay extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+class _PageAudioBadge extends StatefulWidget {
+  const _PageAudioBadge({
+    required this.pageId,
+    required this.clipCount,
+    required this.isActive,
+    required this.onTap,
+  });
+
+  final String pageId;
+  final int clipCount;
+  final bool isActive;
+  final VoidCallback onTap;
+
+  @override
+  State<_PageAudioBadge> createState() => _PageAudioBadgeState();
+}
+
+class _PageAudioBadgeState extends State<_PageAudioBadge>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulseController;
+
+  @override
+  void initState() {
+    super.initState();
+    _pulseController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 900),
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncPulse();
+  }
+
+  @override
+  void didUpdateWidget(covariant _PageAudioBadge oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isActive != widget.isActive) {
+      _syncPulse();
+    }
+  }
+
+  void _syncPulse() {
+    final shouldPulse = widget.isActive && !MotionTokens.isDisabled(context);
+    if (shouldPulse) {
+      if (!_pulseController.isAnimating) {
+        _pulseController.repeat(reverse: true);
+      }
+    } else {
+      if (_pulseController.isAnimating) {
+        _pulseController.stop();
+      }
+      _pulseController.value = 0.0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _pulseController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tokens;
+    final disabled = MotionTokens.isDisabled(context);
+    final showPulse = widget.isActive && !disabled;
+
+    return Tooltip(
+      message: 'Page audio (${widget.clipCount})',
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          key: ValueKey<String>('page-audio-badge-${widget.pageId}'),
+          borderRadius: BorderRadius.circular(22),
+          onTap: widget.onTap,
+          child: Stack(
+            alignment: Alignment.center,
+            children: <Widget>[
+              if (showPulse)
+                Positioned.fill(
+                  child: AnimatedBuilder(
+                    animation: _pulseController,
+                    builder: (BuildContext context, _) {
+                      final opacity = 0.25 + (_pulseController.value * 0.65);
+                      return IgnorePointer(
+                        child: Container(
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(22),
+                            border: Border.all(
+                              color: tokens.accent.withValues(alpha: opacity),
+                              width: 2.5,
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              Container(
+                constraints: const BoxConstraints(
+                  minWidth: 44,
+                  minHeight: 44,
+                ),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                decoration: BoxDecoration(
+                  color: tokens.floatingToolbarSurface.withValues(alpha: 0.92),
+                  borderRadius: BorderRadius.circular(22),
+                  border: Border.all(
+                    color: tokens.accent.withValues(alpha: 0.6),
+                    width: tokens.hairlineWidth,
+                  ),
+                  boxShadow: <BoxShadow>[
+                    BoxShadow(
+                      color: tokens.shadowColor,
+                      blurRadius: 8,
+                      offset: const Offset(0, 2),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Icon(
+                      Icons.graphic_eq_rounded,
+                      size: 18,
+                      color: tokens.accent,
+                    ),
+                    if (widget.clipCount > 1) ...<Widget>[
+                      const SizedBox(width: 4),
+                      Text(
+                        '${widget.clipCount}',
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                              color: tokens.accent,
+                              fontWeight: FontWeight.w700,
+                            ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

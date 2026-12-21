@@ -2,9 +2,40 @@ import 'package:material_ui/material_ui.dart';
 
 import 'core/theme/app_theme.dart';
 import 'core/theme/app_theme_tokens.dart';
+import 'core/theme/motion_tokens.dart';
 import 'features/editor/editor_screen.dart';
 import 'features/library/library_screen.dart';
 import 'state/noteflow_controller.dart';
+
+Route<void> _buildEditorRoute(WidgetBuilder builder) {
+  return PageRouteBuilder<void>(
+    transitionDuration: MotionTokens.routeOpen,
+    reverseTransitionDuration: MotionTokens.medium,
+    pageBuilder: (BuildContext context, _, _) => builder(context),
+    transitionsBuilder: (
+      BuildContext context,
+      Animation<double> animation,
+      Animation<double> secondaryAnimation,
+      Widget child,
+    ) {
+      if (MotionTokens.isDisabled(context)) {
+        return child;
+      }
+      final curved = CurvedAnimation(
+        parent: animation,
+        curve: MotionTokens.power4Out,
+        reverseCurve: MotionTokens.power3Out,
+      );
+      return FadeTransition(
+        opacity: curved,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.97, end: 1.0).animate(curved),
+          child: child,
+        ),
+      );
+    },
+  );
+}
 
 class NoteFlowApp extends StatelessWidget {
   const NoteFlowApp({
@@ -35,8 +66,8 @@ class NoteFlowApp extends StatelessWidget {
                   controller: controller,
                   onOpenNotebook: (BuildContext navContext, String notebookId) {
                     Navigator.of(navContext).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => EditorScreen(
+                      _buildEditorRoute(
+                        (_) => EditorScreen(
                           controller: controller,
                           notebookId: notebookId,
                         ),
@@ -49,8 +80,8 @@ class NoteFlowApp extends StatelessWidget {
                     int pageIndex,
                   ) {
                     Navigator.of(navContext).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => EditorScreen(
+                      _buildEditorRoute(
+                        (_) => EditorScreen(
                           controller: controller,
                           notebookId: notebookId,
                           initialPageIndex: pageIndex,

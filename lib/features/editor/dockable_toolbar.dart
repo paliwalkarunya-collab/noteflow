@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/theme/app_theme_tokens.dart';
+import '../../core/theme/motion_tokens.dart';
 import '../../models/models.dart';
 import '../../state/noteflow_controller.dart';
 import 'editor_controller.dart';
@@ -83,6 +84,8 @@ class _DockableToolbarState extends State<DockableToolbar> {
   int? _editingColorSlotIndex;
   Timer? _colorDoubleTapTimer;
   int? _lastColorDotTapIndex;
+  int? _pulseSlotIndex;
+  int _pulseToken = 0;
   ToolbarDockEdge? _lastDockEdge;
   Size? _lastViewportSize;
 
@@ -248,6 +251,10 @@ class _DockableToolbarState extends State<DockableToolbar> {
     _colorDoubleTapTimer = null;
     if (isDoubleTap) {
       _lastColorDotTapIndex = null;
+      setState(() {
+        _pulseSlotIndex = slotIndex;
+        _pulseToken++;
+      });
       _togglePopover(
         _ToolPopoverKind.color,
         editingColorSlotIndex: slotIndex,
@@ -553,6 +560,7 @@ class _DockableToolbarState extends State<DockableToolbar> {
             key: ValueKey<String>('rail-color-dot-$i'),
             colorValue: quickCycleColors[i],
             isSelected: editorController.activeColorValue == quickCycleColors[i],
+            pulseToken: _pulseSlotIndex == i ? _pulseToken : 0,
             onTap: () => _handleRailColorDotTap(i, quickCycleColors[i]),
             onLongPress: () => _handleRailColorDotLongPress(i),
           ),
@@ -1078,6 +1086,14 @@ class _AnchoredToolPopover extends StatelessWidget {
     }
     final maxPopoverHeight =
         math.min(440.0, math.max(0.0, availableHeight));
+    final popoverAlignment = switch (dockEdge) {
+      ToolbarDockEdge.left => Alignment.centerLeft,
+      ToolbarDockEdge.right => Alignment.centerRight,
+      ToolbarDockEdge.top => Alignment.topCenter,
+      ToolbarDockEdge.bottom => Alignment.bottomCenter,
+      ToolbarDockEdge.floating =>
+        bottom != null ? Alignment.bottomCenter : Alignment.topCenter,
+    };
 
     return Stack(
       children: <Widget>[
@@ -1092,41 +1108,44 @@ class _AnchoredToolPopover extends StatelessWidget {
           top: top,
           right: right,
           bottom: bottom,
-          child: Material(
-            color: Colors.transparent,
-            child: Container(
-              width: popoverWidth,
-              constraints: BoxConstraints(maxHeight: maxPopoverHeight),
-              decoration: BoxDecoration(
-                color: kind == _ToolPopoverKind.color
-                    ? const Color(0xFF1C1C1E)
-                    : tokens.modalSurface,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
+          child: AnchoredPopoverMotion(
+            alignment: popoverAlignment,
+            child: Material(
+              color: Colors.transparent,
+              child: Container(
+                width: popoverWidth,
+                constraints: BoxConstraints(maxHeight: maxPopoverHeight),
+                decoration: BoxDecoration(
                   color: kind == _ToolPopoverKind.color
-                      ? const Color(0xFF38383A)
-                      : tokens.hairlineDivider,
-                  width: tokens.hairlineWidth,
-                ),
-                boxShadow: <BoxShadow>[
-                  BoxShadow(
-                    color: tokens.shadowColor,
-                    blurRadius: 14,
-                    offset: const Offset(0, 4),
+                      ? const Color(0xFF1C1C1E)
+                      : tokens.modalSurface,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: kind == _ToolPopoverKind.color
+                        ? const Color(0xFF38383A)
+                        : tokens.hairlineDivider,
+                    width: tokens.hairlineWidth,
                   ),
-                ],
-              ),
-              child: ListenableBuilder(
-                listenable: Listenable.merge(<Listenable>[
-                  editorController,
-                  noteflowController,
-                ]),
-                builder: (BuildContext context, _) {
-                  return SingleChildScrollView(
-                    padding: const EdgeInsets.all(12),
-                    child: _buildContent(context, tokens),
-                  );
-                },
+                  boxShadow: <BoxShadow>[
+                    BoxShadow(
+                      color: tokens.shadowColor,
+                      blurRadius: 14,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
+                ),
+                child: ListenableBuilder(
+                  listenable: Listenable.merge(<Listenable>[
+                    editorController,
+                    noteflowController,
+                  ]),
+                  builder: (BuildContext context, _) {
+                    return SingleChildScrollView(
+                      padding: const EdgeInsets.all(12),
+                      child: _buildContent(context, tokens),
+                    );
+                  },
+                ),
               ),
             ),
           ),
@@ -2036,7 +2055,39 @@ class _ColorPopoverBodyState extends State<_ColorPopoverBody> {
             ),
           ),
           const SizedBox(height: 10),
-          _buildTabBody(context, tokens, activeColor, darkFg, darkMuted, darkTrack, darkBorder),
+          Builder(
+            builder: (BuildContext context) {
+              final tabSwitcher = AnimatedSwitcher(
+                duration: MotionTokens.resolveDuration(
+                  context,
+                  MotionTokens.switcher,
+                ),
+                switchInCurve: MotionTokens.power3Out,
+                switchOutCurve: MotionTokens.power3Out,
+                child: KeyedSubtree(
+                  key: ValueKey<_ColorPopoverTab>(_activeTab),
+                  child: _buildTabBody(
+                    context,
+                    tokens,
+                    activeColor,
+                    darkFg,
+                    darkMuted,
+                    darkTrack,
+                    darkBorder,
+                  ),
+                ),
+              );
+              if (MotionTokens.isDisabled(context)) {
+                return tabSwitcher;
+              }
+              return AnimatedSize(
+                duration: MotionTokens.switcher,
+                curve: MotionTokens.power3Out,
+                alignment: Alignment.topCenter,
+                child: tabSwitcher,
+              );
+            },
+          ),
         ],
       ),
     );
@@ -2421,43 +2472,46 @@ class _ToolbarIconButton extends StatelessWidget {
     final tokens = context.tokens;
     return Tooltip(
       message: tooltip,
-      child: Container(
-        width: 44,
-        height: 44,
-        decoration: BoxDecoration(
-          color: isSelected ? tokens.accentSoft : Colors.transparent,
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: Stack(
-          alignment: Alignment.center,
-          children: <Widget>[
-            IconButton(
-              onPressed: onPressed,
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-              icon: Icon(
-                icon,
-                size: 20,
-                color: onPressed == null
-                    ? tokens.mutedText
-                    : isSelected
-                        ? tokens.accent
-                        : tokens.primaryText,
-              ),
-            ),
-            if (showChevronDot)
-              Positioned(
-                bottom: 4,
-                child: Container(
-                  width: 4,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: tokens.accent,
-                    shape: BoxShape.circle,
-                  ),
+      child: TactileTapScale(
+        enabled: onPressed != null,
+        child: Container(
+          width: 44,
+          height: 44,
+          decoration: BoxDecoration(
+            color: isSelected ? tokens.accentSoft : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Stack(
+            alignment: Alignment.center,
+            children: <Widget>[
+              IconButton(
+                onPressed: onPressed,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                icon: Icon(
+                  icon,
+                  size: 20,
+                  color: onPressed == null
+                      ? tokens.mutedText
+                      : isSelected
+                          ? tokens.accent
+                          : tokens.primaryText,
                 ),
               ),
-          ],
+              if (showChevronDot)
+                Positioned(
+                  bottom: 4,
+                  child: Container(
+                    width: 4,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: tokens.accent,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -2483,54 +2537,131 @@ class _ToolbarDivider extends StatelessWidget {
   }
 }
 
-class _ColorSwatchButton extends StatelessWidget {
+class _ColorSwatchButton extends StatefulWidget {
   const _ColorSwatchButton({
     super.key,
     required this.colorValue,
     required this.isSelected,
     required this.onTap,
     this.onLongPress,
+    this.pulseToken = 0,
   });
 
   final int colorValue;
   final bool isSelected;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
+  final int pulseToken;
+
+  @override
+  State<_ColorSwatchButton> createState() => _ColorSwatchButtonState();
+}
+
+class _ColorSwatchButtonState extends State<_ColorSwatchButton>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulseController;
+  late final CurvedAnimation _pulseCurve;
+
+  @override
+  void initState() {
+    super.initState();
+    _pulseController = AnimationController(
+      vsync: this,
+      duration: MotionTokens.medium,
+    );
+    _pulseCurve = CurvedAnimation(
+      parent: _pulseController,
+      curve: MotionTokens.power3Out,
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant _ColorSwatchButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.pulseToken != oldWidget.pulseToken && widget.pulseToken > 0) {
+      if (MotionTokens.isDisabled(context)) {
+        _pulseController.value = 0.0;
+      } else {
+        _pulseController.forward(from: 0.0);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _pulseCurve.dispose();
+    _pulseController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final tokens = context.tokens;
     return Tooltip(
       message: 'Select ink color (double-tap to replace)',
-      child: InkWell(
-        onTap: onTap,
-        onLongPress: onLongPress,
-        borderRadius: BorderRadius.circular(22),
-        child: SizedBox(
-          width: 44,
-          height: 44,
-          child: Center(
-            child: Container(
-              width: 26,
-              height: 26,
-              padding: const EdgeInsets.all(2),
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: isSelected ? tokens.accent : Colors.transparent,
-                  width: 2.0,
+      child: TactileTapScale(
+        child: InkWell(
+          onTap: widget.onTap,
+          onLongPress: widget.onLongPress,
+          borderRadius: BorderRadius.circular(22),
+          child: SizedBox(
+            width: 44,
+            height: 44,
+            child: Stack(
+              alignment: Alignment.center,
+              children: <Widget>[
+                AnimatedBuilder(
+                  animation: _pulseCurve,
+                  builder: (BuildContext context, _) {
+                    final t = _pulseCurve.value;
+                    if (t <= 0.0 ||
+                        t >= 1.0 ||
+                        MotionTokens.isDisabled(context)) {
+                      return const SizedBox.shrink();
+                    }
+                    return Transform.scale(
+                      scale: 1.0 + t * 0.42,
+                      child: Opacity(
+                        opacity: (1.0 - t) * 0.85,
+                        child: Container(
+                          width: 28,
+                          height: 28,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: tokens.accent,
+                              width: 2.0,
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
                 ),
-              ),
-              child: Container(
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: Color(colorValue),
-                  border: Border.all(
-                    color: tokens.hairlineDivider,
-                    width: 1.0,
+                Container(
+                  width: 26,
+                  height: 26,
+                  padding: const EdgeInsets.all(2),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color:
+                          widget.isSelected ? tokens.accent : Colors.transparent,
+                      width: 2.0,
+                    ),
+                  ),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: Color(widget.colorValue),
+                      border: Border.all(
+                        color: tokens.hairlineDivider,
+                        width: 1.0,
+                      ),
+                    ),
                   ),
                 ),
-              ),
+              ],
             ),
           ),
         ),

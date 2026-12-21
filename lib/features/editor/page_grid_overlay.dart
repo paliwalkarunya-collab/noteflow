@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/theme/app_theme_tokens.dart';
+import '../../core/theme/motion_tokens.dart';
 import '../../models/models.dart';
 import '../../state/noteflow_controller.dart';
 import '../../storage/image_storage.dart';
@@ -458,28 +459,31 @@ class _PageGridOverlayState extends State<PageGridOverlay> {
                         final page = pages[index];
                         final isActive = index == editor.currentPageIndex;
                         final isSelected = _selectedPageIds.contains(page.id);
-                        return _DraggablePageGridCard(
+                        return _GridThumbnailEntrance(
                           key: ValueKey<String>('grid-page-${page.id}'),
                           index: index,
-                          page: page,
-                          imageBytesCache: _imageBytesCache,
-                          isActive: isActive,
-                          isSelecting: _isSelecting,
-                          isSelected: isSelected,
-                          tokens: tokens,
-                          smartPdfDarkMode:
-                              widget.noteflowController.settings.smartPdfDarkMode,
-                          onTap: () {
-                            if (_isSelecting) {
-                              _togglePageSelected(page);
-                            } else {
-                              editor.selectPage(index);
-                              widget.onClose();
-                            }
-                          },
-                          onAcceptReorder: (int oldIndex) {
-                            editor.reorderPage(oldIndex, index);
-                          },
+                          child: _DraggablePageGridCard(
+                            index: index,
+                            page: page,
+                            imageBytesCache: _imageBytesCache,
+                            isActive: isActive,
+                            isSelecting: _isSelecting,
+                            isSelected: isSelected,
+                            tokens: tokens,
+                            smartPdfDarkMode:
+                                widget.noteflowController.settings.smartPdfDarkMode,
+                            onTap: () {
+                              if (_isSelecting) {
+                                _togglePageSelected(page);
+                              } else {
+                                editor.selectPage(index);
+                                widget.onClose();
+                              }
+                            },
+                            onAcceptReorder: (int oldIndex) {
+                              editor.reorderPage(oldIndex, index);
+                            },
+                          ),
                         );
                       },
                     );
@@ -545,9 +549,91 @@ class _RibbonActionButton extends StatelessWidget {
   }
 }
 
+class _GridThumbnailEntrance extends StatefulWidget {
+  const _GridThumbnailEntrance({
+    super.key,
+    required this.index,
+    required this.child,
+  });
+
+  final int index;
+  final Widget child;
+
+  @override
+  State<_GridThumbnailEntrance> createState() => _GridThumbnailEntranceState();
+}
+
+class _GridThumbnailEntranceState extends State<_GridThumbnailEntrance>
+    with SingleTickerProviderStateMixin {
+  static const int _maxStaggeredItems = 12;
+  late final AnimationController _controller;
+  late final Animation<double> _curved;
+  bool _hasStarted = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final staggerIndex = math.min(widget.index, _maxStaggeredItems - 1);
+    final delayMs = widget.index < _maxStaggeredItems ? staggerIndex * 18 : 0;
+    const baseMs = 190;
+    final totalMs = math.max(baseMs, baseMs + delayMs);
+    final beginFraction = totalMs == 0 ? 0.0 : delayMs / totalMs;
+    _controller = AnimationController(
+      vsync: this,
+      duration: Duration(milliseconds: totalMs),
+    );
+    _curved = CurvedAnimation(
+      parent: _controller,
+      curve: Interval(
+        beginFraction.clamp(0.0, 0.85),
+        1.0,
+        curve: MotionTokens.power3Out,
+      ),
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final skip =
+        MotionTokens.isDisabled(context) || widget.index >= _maxStaggeredItems;
+    if (skip) {
+      _controller.duration = Duration.zero;
+      _controller.value = 1.0;
+      _hasStarted = true;
+    } else if (!_hasStarted) {
+      _hasStarted = true;
+      _controller.forward(from: 0.0);
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_curved case final CurvedAnimation c) {
+      c.dispose();
+    }
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (MotionTokens.isDisabled(context) ||
+        widget.index >= _maxStaggeredItems) {
+      return widget.child;
+    }
+    return FadeTransition(
+      opacity: _curved,
+      child: ScaleTransition(
+        scale: Tween<double>(begin: 0.95, end: 1.0).animate(_curved),
+        child: widget.child,
+      ),
+    );
+  }
+}
+
 class _DraggablePageGridCard extends StatefulWidget {
   const _DraggablePageGridCard({
-    super.key,
     required this.index,
     required this.page,
     required this.imageBytesCache,

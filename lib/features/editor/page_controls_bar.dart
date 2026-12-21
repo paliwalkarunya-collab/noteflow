@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/theme/app_theme_tokens.dart';
+import '../../core/theme/motion_tokens.dart';
 import '../../models/note_page.dart';
 import 'editor_controller.dart';
 import 'workspace/paper_customizer_dialog.dart';
@@ -82,77 +83,77 @@ class _PageControlsBarState extends State<PageControlsBar> {
       return const SizedBox.shrink();
     }
 
-    if (!_isExpanded) {
-      return Tooltip(
-        message: 'Expand page controls',
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            key: const ValueKey<String>('page-controls-collapsed-pill'),
-            onTap: () => setState(() => _isExpanded = true),
-            borderRadius: BorderRadius.circular(22),
-            child: Container(
-              height: 44,
-              padding: const EdgeInsets.symmetric(horizontal: 14),
-              decoration: BoxDecoration(
-                color: tokens.floatingToolbarSurface.withValues(alpha: 0.90),
+    final Widget body = !_isExpanded
+        ? Tooltip(
+            key: const ValueKey<String>('page-controls-collapsed-state'),
+            message: 'Expand page controls',
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                key: const ValueKey<String>('page-controls-collapsed-pill'),
+                onTap: () => setState(() => _isExpanded = true),
                 borderRadius: BorderRadius.circular(22),
-                border: Border.all(
-                  color: tokens.hairlineDivider,
-                  width: tokens.hairlineWidth,
+                child: Container(
+                  height: 44,
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  decoration: BoxDecoration(
+                    color: tokens.floatingToolbarSurface.withValues(alpha: 0.90),
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(
+                      color: tokens.hairlineDivider,
+                      width: tokens.hairlineWidth,
+                    ),
+                    boxShadow: <BoxShadow>[
+                      BoxShadow(
+                        color: tokens.shadowColor,
+                        blurRadius: 10,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Text(
+                        '${editorController.currentPageIndex + 1} / ${pages.length}',
+                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                              color: tokens.primaryText,
+                              fontWeight: FontWeight.w600,
+                            ),
+                      ),
+                      const SizedBox(width: 6),
+                      Icon(
+                        Icons.expand_less_rounded,
+                        size: 18,
+                        color: tokens.secondaryText,
+                      ),
+                    ],
+                  ),
                 ),
-                boxShadow: <BoxShadow>[
-                  BoxShadow(
-                    color: tokens.shadowColor,
-                    blurRadius: 10,
-                    offset: const Offset(0, 2),
-                  ),
-                ],
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Text(
-                    '${editorController.currentPageIndex + 1} / ${pages.length}',
-                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                          color: tokens.primaryText,
-                          fontWeight: FontWeight.w600,
-                        ),
-                  ),
-                  const SizedBox(width: 6),
-                  Icon(
-                    Icons.expand_less_rounded,
-                    size: 18,
-                    color: tokens.secondaryText,
-                  ),
-                ],
               ),
             ),
-          ),
-        ),
-      );
-    }
-
-    return Container(
-      decoration: BoxDecoration(
-        color: tokens.floatingToolbarSurface.withValues(alpha: 0.95),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: tokens.hairlineDivider,
-          width: tokens.hairlineWidth,
-        ),
-        boxShadow: <BoxShadow>[
-          BoxShadow(
-            color: tokens.shadowColor,
-            blurRadius: 10,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
+          )
+        : Container(
+            key: const ValueKey<String>('page-controls-expanded-state'),
+            decoration: BoxDecoration(
+              color: tokens.floatingToolbarSurface.withValues(alpha: 0.95),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: tokens.hairlineDivider,
+                width: tokens.hairlineWidth,
+              ),
+              boxShadow: <BoxShadow>[
+                BoxShadow(
+                  color: tokens.shadowColor,
+                  blurRadius: 10,
+                  offset: const Offset(0, 2),
+                ),
+              ],
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             TextButton.icon(
@@ -320,6 +321,39 @@ class _PageControlsBarState extends State<PageControlsBar> {
           ],
         ),
       ),
+    );
+
+    final duration = MotionTokens.resolveDuration(
+      context,
+      MotionTokens.controls,
+    );
+    final switcher = AnimatedSwitcher(
+      duration: duration,
+      switchInCurve: MotionTokens.power3Out,
+      switchOutCurve: MotionTokens.power3Out,
+      transitionBuilder: (Widget child, Animation<double> animation) {
+        if (duration == Duration.zero) {
+          return child;
+        }
+        return FadeTransition(
+          opacity: animation,
+          child: ScaleTransition(
+            alignment: Alignment.bottomRight,
+            scale: Tween<double>(begin: 0.96, end: 1.0).animate(animation),
+            child: child,
+          ),
+        );
+      },
+      child: body,
+    );
+    if (duration == Duration.zero) {
+      return switcher;
+    }
+    return AnimatedSize(
+      duration: duration,
+      curve: MotionTokens.power3Out,
+      alignment: Alignment.bottomRight,
+      child: switcher,
     );
   }
 

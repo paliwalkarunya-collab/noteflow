@@ -166,7 +166,7 @@ void main() {
           kind: PointerDeviceKind.stylus,
         );
         await g.moveBy(const Offset(24, 18));
-        await tester.pump();
+        await tester.pumpAndSettle();
         expect(find.byTooltip('Customize paper'), findsNothing);
         expect(pillFinder, findsOneWidget);
         await g.up();
@@ -612,17 +612,17 @@ void main() {
           findsOneWidget,
         );
 
-        // Play/Pause and speed cycle work.
+        // Play/Pause and speed cycle work (pump frames while pulsing ring plays).
         await tester.tap(
           find.byKey(const ValueKey<String>('page-audio-play-pause')),
         );
-        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 200));
         expect(player.state, AudioPlaybackState.playing);
 
         await tester.tap(
           find.byKey(const ValueKey<String>('page-audio-speed')),
         );
-        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 200));
         expect(player.playbackRate, closeTo(1.5, 0.01));
 
         // Deleting removes note, deletes audio bytes, and hides the badge!

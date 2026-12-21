@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/theme/app_theme_tokens.dart';
+import '../../../core/theme/motion_tokens.dart';
 import '../../../models/models.dart';
 import '../../../state/noteflow_controller.dart';
 import '../ink/brush_engine.dart';
@@ -145,12 +146,13 @@ class _ElementTile extends StatelessWidget {
       child: Row(
         children: <Widget>[
           Expanded(
-            child: InkWell(
-              key: ValueKey<String>('stamp-element-${element.id}'),
-              borderRadius: const BorderRadius.horizontal(
-                left: Radius.circular(10),
-              ),
-              onTap: onStamp,
+            child: TactileTapScale(
+              child: InkWell(
+                key: ValueKey<String>('stamp-element-${element.id}'),
+                borderRadius: const BorderRadius.horizontal(
+                  left: Radius.circular(10),
+                ),
+                onTap: onStamp,
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                 child: Row(
@@ -203,6 +205,7 @@ class _ElementTile extends StatelessWidget {
                   ],
                 ),
               ),
+            ),
             ),
           ),
           IconButton(

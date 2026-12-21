@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../../core/theme/app_theme_tokens.dart';
+import '../../../core/theme/motion_tokens.dart';
 import '../../../models/models.dart';
 import '../../../storage/audio_storage.dart';
 import '../editor_controller.dart';
@@ -124,12 +125,14 @@ class _PageAudioDialogState extends State<_PageAudioDialog> {
       _player.onStateChanged.listen((AudioPlaybackState next) {
         if (mounted) {
           setState(() => _playbackState = next);
+          _syncActiveAudioBadge();
         }
       }),
       _player.onComplete.listen((_) {
         if (mounted) {
           _position.value = _duration;
           setState(() => _playbackState = AudioPlaybackState.completed);
+          _syncActiveAudioBadge();
         }
       }),
     ]);
@@ -141,8 +144,21 @@ class _PageAudioDialogState extends State<_PageAudioDialog> {
     }
   }
 
+  void _syncActiveAudioBadge() {
+    final active =
+        _isRecording || _playbackState == AudioPlaybackState.playing;
+    if (active) {
+      widget.editorController.setActiveAudioPageId(widget.pageId);
+    } else if (widget.editorController.activeAudioPageId == widget.pageId) {
+      widget.editorController.setActiveAudioPageId(null);
+    }
+  }
+
   @override
   void dispose() {
+    if (widget.editorController.activeAudioPageId == widget.pageId) {
+      widget.editorController.setActiveAudioPageId(null);
+    }
     _recordTimer?.cancel();
     for (final sub in _subs) {
       unawaited(sub.cancel());
@@ -187,6 +203,7 @@ class _PageAudioDialogState extends State<_PageAudioDialog> {
         }
       });
       setState(() => _isRecording = true);
+      _syncActiveAudioBadge();
     } on AudioServiceException catch (e) {
       if (mounted) {
         setState(() => _errorMessage = e.message);
@@ -228,6 +245,7 @@ class _PageAudioDialogState extends State<_PageAudioDialog> {
             _isRecording = false;
             _errorMessage = 'No audio was captured.';
           });
+          _syncActiveAudioBadge();
         }
         return;
       }
@@ -255,6 +273,7 @@ class _PageAudioDialogState extends State<_PageAudioDialog> {
           _position.value = Duration.zero;
           _playbackState = AudioPlaybackState.stopped;
         });
+        _syncActiveAudioBadge();
       }
     } on AudioServiceException catch (e) {
       if (mounted) {
@@ -262,6 +281,7 @@ class _PageAudioDialogState extends State<_PageAudioDialog> {
           _isRecording = false;
           _errorMessage = e.message;
         });
+        _syncActiveAudioBadge();
       }
     } catch (e) {
       if (mounted) {
@@ -269,6 +289,7 @@ class _PageAudioDialogState extends State<_PageAudioDialog> {
           _isRecording = false;
           _errorMessage = 'Could not save recording: $e';
         });
+        _syncActiveAudioBadge();
       }
     } finally {
       if (mounted) {
@@ -354,7 +375,7 @@ class _PageAudioDialogState extends State<_PageAudioDialog> {
   Widget build(BuildContext context) {
     final tokens = context.tokens;
     final media = MediaQuery.sizeOf(context);
-    final maxWidth = math.min(380.0, media.width - 24.0);
+    final maxWidth = math.max(0.0, math.min(380.0, media.width - 24.0));
     final notes = _pageNotes;
     final selected = _selectedNote;
     final rateLabel = _rates[_rateIndex] == 1.0
@@ -363,8 +384,10 @@ class _PageAudioDialogState extends State<_PageAudioDialog> {
             ? '1.5x'
             : '2x';
 
-    return Dialog(
-      key: const ValueKey<String>('page-audio-popover'),
+    return AnchoredPopoverMotion(
+      alignment: Alignment.center,
+      child: Dialog(
+        key: const ValueKey<String>('page-audio-popover'),
       backgroundColor: tokens.modalSurface,
       insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -633,6 +656,7 @@ class _PageAudioDialogState extends State<_PageAudioDialog> {
           ),
         ),
       ),
+    ),
     );
   }
 }

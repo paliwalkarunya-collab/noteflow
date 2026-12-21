@@ -130,6 +130,9 @@ class EditorController extends ChangeNotifier {
   String? _selectedElementPageId;
   Offset _stickerPreviewDelta = Offset.zero;
   Rect? _stickerPreviewToBounds;
+  int _stampPulseRevision = 0;
+  String? _activeAudioPageId;
+  bool _disposed = false;
   int _activeTextColorValue = 0xFF1C1C1E;
   double _activeTextFontSize = 16.0;
   bool _activeTextBold = false;
@@ -389,6 +392,16 @@ class EditorController extends ChangeNotifier {
   bool get isTransformingSticker =>
       _selectedElementGroupId != null &&
       (_stickerPreviewDelta != Offset.zero || _stickerPreviewToBounds != null);
+  int get stampPulseRevision => _stampPulseRevision;
+  String? get activeAudioPageId => _activeAudioPageId;
+
+  void setActiveAudioPageId(String? pageId) {
+    if (_disposed || _activeAudioPageId == pageId) {
+      return;
+    }
+    _activeAudioPageId = pageId;
+    notifyListeners();
+  }
   int get activeTextColorValue => _activeTextColorValue;
   double get activeTextFontSize => _activeTextFontSize;
   bool get activeTextBold => _activeTextBold;
@@ -2436,6 +2449,7 @@ class EditorController extends ChangeNotifier {
     if (stampedStrokes.isNotEmpty) {
       _selectedElementGroupId = groupId;
       _selectedElementPageId = nextPage.id;
+      _stampPulseRevision++;
     } else {
       _selectedElementGroupId = null;
       _selectedElementPageId = null;
@@ -4019,6 +4033,7 @@ class EditorController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _cancelHoldTimer();
     _clearActiveStrokeState();
     _clearEraseDragState();

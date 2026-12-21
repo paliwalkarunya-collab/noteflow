@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/theme/app_theme_tokens.dart';
+import '../../../core/theme/motion_tokens.dart';
 import '../../../models/models.dart';
 import '../editor_controller.dart';
 import '../ink/lasso_engine.dart';
@@ -26,11 +27,69 @@ class DirectStickerOverlay extends StatefulWidget {
   State<DirectStickerOverlay> createState() => _DirectStickerOverlayState();
 }
 
-class _DirectStickerOverlayState extends State<DirectStickerOverlay> {
+class _DirectStickerOverlayState extends State<DirectStickerOverlay>
+    with SingleTickerProviderStateMixin {
   Rect? _dragStartBounds;
   Offset _moveDelta = Offset.zero;
   Rect? _resizePreviewBounds;
   LassoHandle? _activeHandle;
+
+  late final AnimationController _stampController;
+  late final CurvedAnimation _stampCurve;
+  int _lastStampRevision = 0;
+
+  bool get _isActivelyDragging => _dragStartBounds != null;
+
+  @override
+  void initState() {
+    super.initState();
+    _stampController = AnimationController(
+      vsync: this,
+      duration: MotionTokens.controls,
+      value: 1.0,
+    );
+    _stampCurve = CurvedAnimation(
+      parent: _stampController,
+      curve: MotionTokens.backOut,
+    );
+    _lastStampRevision = widget.editorController.stampPulseRevision;
+    widget.editorController.addListener(_onEditorChanged);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MotionTokens.isDisabled(context)) {
+      _stampController.duration = Duration.zero;
+      _stampController.value = 1.0;
+    } else {
+      _stampController.duration = MotionTokens.controls;
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant DirectStickerOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.editorController != widget.editorController) {
+      oldWidget.editorController.removeListener(_onEditorChanged);
+      _lastStampRevision = widget.editorController.stampPulseRevision;
+      widget.editorController.addListener(_onEditorChanged);
+    }
+  }
+
+  void _onEditorChanged() {
+    if (!mounted) {
+      return;
+    }
+    final nextRev = widget.editorController.stampPulseRevision;
+    if (nextRev != _lastStampRevision) {
+      _lastStampRevision = nextRev;
+      if (widget.editorController.selectedElementPageId == widget.page.id &&
+          !MotionTokens.isDisabled(context)) {
+        _stampController.forward(from: 0.0);
+      }
+    }
+  }
 
   void _endDrag({bool commitMove = false, bool commitResize = false}) {
     final delta = _moveDelta;
@@ -56,6 +115,9 @@ class _DirectStickerOverlayState extends State<DirectStickerOverlay> {
 
   @override
   void dispose() {
+    widget.editorController.removeListener(_onEditorChanged);
+    _stampCurve.dispose();
+    _stampController.dispose();
     if (_dragStartBounds != null) {
       widget.onObjectDragChanged(false);
     }
@@ -116,14 +178,36 @@ class _DirectStickerOverlayState extends State<DirectStickerOverlay> {
               },
               onPanEnd: (_) => _endDrag(commitMove: true),
               onPanCancel: () => _endDrag(),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: tokens.accent.withValues(alpha: 0.05),
-                  border: Border.all(
-                    color: tokens.accent,
-                    width: 1.75,
+              child: ScaleTransition(
+                scale: Tween<double>(begin: 1.08, end: 1.0).animate(_stampCurve),
+                child: AnimatedScale(
+                  scale: _isActivelyDragging && !MotionTokens.isDisabled(context)
+                      ? 1.02
+                      : 1.0,
+                  duration: MotionTokens.resolveDuration(
+                    context,
+                    MotionTokens.lift,
                   ),
-                  borderRadius: BorderRadius.circular(4),
+                  curve: MotionTokens.power3Out,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: tokens.accent.withValues(alpha: 0.05),
+                      border: Border.all(
+                        color: tokens.accent,
+                        width: 1.75,
+                      ),
+                      borderRadius: BorderRadius.circular(4),
+                      boxShadow: _isActivelyDragging
+                          ? <BoxShadow>[
+                              BoxShadow(
+                                color: tokens.shadowColor,
+                                blurRadius: 12,
+                                offset: const Offset(0, 4),
+                              ),
+                            ]
+                          : null,
+                    ),
+                  ),
                 ),
               ),
             ),
