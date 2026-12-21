@@ -1,7 +1,13 @@
 name: Build NoteFlow Unsigned iOS IPA
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
+
+concurrency:
+  group: ios-unsigned-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-ios:
