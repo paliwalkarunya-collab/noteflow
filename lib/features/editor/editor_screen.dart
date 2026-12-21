@@ -186,6 +186,10 @@ class _EditorScreenState extends State<EditorScreen>
   bool _isScanningDocument = false;
   bool _isPageGridOpen = false;
   bool _objectDragActive = false;
+  String? _floatingAudioPageId;
+  int _floatingAudioPageNumber = 1;
+  bool _floatingAudioAutoRecord = false;
+  int _floatingAudioRecordRequestId = 0;
   final Set<int> _suppressedMediaPointers = <int>{};
   int? _pendingTapPointer;
   int? _pendingTapPageIndex;
@@ -303,6 +307,8 @@ class _EditorScreenState extends State<EditorScreen>
       _lastViewportModeKey = null;
       _pageMetrics = const <_PageLayoutMetric>[];
       _isPageGridOpen = false;
+      _floatingAudioPageId = null;
+      _floatingAudioAutoRecord = false;
     });
   }
 
@@ -681,16 +687,29 @@ class _EditorScreenState extends State<EditorScreen>
     }
   }
 
-  Future<void> _openPageAudioPopover(NotePage page, int pageIndex) {
-    return showPageAudioPopover(
-      context,
-      editorController: _editorController,
-      audioStorage: widget.controller.audioStorage,
-      pageId: page.id,
-      pageNumber: pageIndex + 1,
-      recorderService: widget.audioRecorderService,
-      playerService: widget.audioPlayerService,
-    );
+  void _openPageAudioBar(
+    NotePage page,
+    int pageIndex, {
+    bool autoStartRecording = false,
+  }) {
+    setState(() {
+      _floatingAudioPageId = page.id;
+      _floatingAudioPageNumber = pageIndex + 1;
+      _floatingAudioAutoRecord = autoStartRecording;
+      if (autoStartRecording) {
+        _floatingAudioRecordRequestId++;
+      }
+    });
+  }
+
+  void _closePageAudioBar() {
+    if (_floatingAudioPageId == null) {
+      return;
+    }
+    setState(() {
+      _floatingAudioPageId = null;
+      _floatingAudioAutoRecord = false;
+    });
   }
 
   Future<void> _handleCropExistingImage(
@@ -1817,8 +1836,10 @@ class _EditorScreenState extends State<EditorScreen>
             onRecordOnPage: () {
               final cur = _editorController.currentPage;
               if (cur != null) {
-                unawaited(
-                  _openPageAudioPopover(cur, _editorController.currentPageIndex),
+                _openPageAudioBar(
+                  cur,
+                  _editorController.currentPageIndex,
+                  autoStartRecording: true,
                 );
               }
             },
@@ -1885,6 +1906,39 @@ class _EditorScreenState extends State<EditorScreen>
                       ),
                     ),
                   ),
+                  if (_floatingAudioPageId != null)
+                    Positioned(
+                      top: dockEdge == ToolbarDockEdge.floating ? 72.0 : 10.0,
+                      left: 12,
+                      right: 12,
+                      child: Align(
+                        alignment: stageSize.width >= 600
+                            ? Alignment.topRight
+                            : Alignment.topCenter,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: math.min(
+                              420.0,
+                              math.max(0.0, stageSize.width - 24.0),
+                            ),
+                          ),
+                          child: PageAudioFloatingBar(
+                            editorController: _editorController,
+                            audioStorage: widget.controller.audioStorage,
+                            pageId: _floatingAudioPageId!,
+                            pageNumber: _floatingAudioPageNumber,
+                            autoStartRecording: _floatingAudioAutoRecord,
+                            autoRecordRequestId: _floatingAudioRecordRequestId,
+                            alignment: stageSize.width >= 600
+                                ? Alignment.topRight
+                                : Alignment.topCenter,
+                            recorderService: widget.audioRecorderService,
+                            playerService: widget.audioPlayerService,
+                            onClose: _closePageAudioBar,
+                          ),
+                        ),
+                      ),
+                    ),
                   if (_editorController.isAudioBarOpen)
                     Positioned(
                       top: dockEdge == ToolbarDockEdge.floating ? 72.0 : 10.0,
@@ -1913,11 +1967,10 @@ class _EditorScreenState extends State<EditorScreen>
                       onRecordOnPage: () {
                         final cur = _editorController.currentPage;
                         if (cur != null) {
-                          unawaited(
-                            _openPageAudioPopover(
-                              cur,
-                              _editorController.currentPageIndex,
-                            ),
+                          _openPageAudioBar(
+                            cur,
+                            _editorController.currentPageIndex,
+                            autoStartRecording: true,
                           );
                         }
                       },
@@ -2291,9 +2344,7 @@ class _EditorScreenState extends State<EditorScreen>
                           clipCount: pageAudioNotes.length,
                           isActive: _editorController.activeAudioPageId ==
                               page.id,
-                          onTap: () => unawaited(
-                            _openPageAudioPopover(page, pageIndex),
-                          ),
+                          onTap: () => _openPageAudioBar(page, pageIndex),
                         ),
                       ),
                     ),

@@ -549,14 +549,16 @@ void main() {
           index: 0,
           pageSize: PageSize.custom,
           customWidth: 595,
-          customHeight: 320,
+          customHeight: 420,
+          layers: <NoteLayer>[NoteLayer(id: 'l-audio-1', name: 'Layer 1')],
         );
         final p2 = NotePage(
           id: 'p-audio-2',
           index: 1,
           pageSize: PageSize.custom,
           customWidth: 595,
-          customHeight: 320,
+          customHeight: 420,
+          layers: <NoteLayer>[NoteLayer(id: 'l-audio-2', name: 'Layer 1')],
         );
         await audioStorage.saveAudioBytes(
           'clip-1',
@@ -604,15 +606,19 @@ void main() {
         expect(tester.getSize(p1Badge).width, greaterThanOrEqualTo(44.0));
         expect(tester.getSize(p1Badge).height, greaterThanOrEqualTo(44.0));
 
-        // Tapping Page 1's audio badge opens the anchored player/recorder popover.
+        // Tapping Page 1's audio badge opens the non-blocking floating bar.
         await tester.tap(p1Badge);
         await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('page-audio-floating-bar')),
+          findsOneWidget,
+        );
         expect(
           find.byKey(const ValueKey<String>('page-audio-popover')),
           findsOneWidget,
         );
 
-        // Play/Pause and speed cycle work (pump frames while pulsing ring plays).
+        // Play/Pause and speed cycle work, and drawing + scrolling remain non-blocked!
         await tester.tap(
           find.byKey(const ValueKey<String>('page-audio-play-pause')),
         );
@@ -625,6 +631,40 @@ void main() {
         await tester.pump(const Duration(milliseconds: 200));
         expect(player.playbackRate, closeTo(1.5, 0.01));
 
+        // Draw a stylus stroke on the canvas while audio is playing (must NOT block or dismiss).
+        final page1Box = tester.renderObject(
+          find.byKey(const ValueKey<String>('page-surface-p-audio-1')),
+        ) as RenderBox;
+        final drawG = await tester.startGesture(
+          page1Box.localToGlobal(const Offset(100, 180)),
+          kind: PointerDeviceKind.stylus,
+        );
+        await drawG.moveBy(const Offset(60, 25));
+        await drawG.up();
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(
+          nf.findNotebook(nb.id)!.pages.first.layers.first.strokes,
+          hasLength(1),
+        );
+        expect(player.state, AudioPlaybackState.playing);
+        expect(
+          find.byKey(const ValueKey<String>('page-audio-popover')),
+          findsOneWidget,
+        );
+
+        // Minimize playback bar -> shrinks to compact pill while keeping playback active, then expand.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('page-audio-minimize')),
+        );
+        await tester.pump(const Duration(milliseconds: 250));
+        final minPill = find.byKey(
+          const ValueKey<String>('page-audio-minimized-pill'),
+        );
+        expect(minPill, findsOneWidget);
+        expect(player.state, AudioPlaybackState.playing);
+        await tester.tap(minPill);
+        await tester.pump(const Duration(milliseconds: 250));
+
         // Deleting removes note, deletes audio bytes, and hides the badge!
         await tester.tap(
           find.byKey(const ValueKey<String>('page-audio-delete')),
@@ -633,6 +673,57 @@ void main() {
         expect(nf.findNotebook(nb.id)!.audioNotes, isEmpty);
         expect(audioStorage.contains('clip-1'), isFalse);
         expect(p1Badge, findsNothing);
+
+        // Close floating bar, then tap Record on Page -> immediately starts live recording on Page 1.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('page-audio-close')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('page-audio-floating-bar')),
+          findsNothing,
+        );
+
+        await tester.ensureVisible(
+          find.byKey(const ValueKey<String>('toolbar-record-on-page')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('toolbar-record-on-page')),
+        );
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(recorder.startCount, 1);
+        expect(recorder.isRecording, isTrue);
+
+        // Draw & scroll downward toward Page 2 while recording continues uninterrupted.
+        final drawRec = await tester.startGesture(
+          page1Box.localToGlobal(const Offset(100, 240)),
+          kind: PointerDeviceKind.stylus,
+        );
+        await drawRec.moveBy(const Offset(50, 15));
+        await drawRec.up();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        final viewerFinder = find.byType(InteractiveViewer);
+        await tester.drag(viewerFinder, const Offset(0, -180));
+        await tester.pump(const Duration(milliseconds: 150));
+        expect(recorder.isRecording, isTrue);
+
+        // Verify Slide Over 320x800 fits floating bar with zero overflow, then Stop & Save -> attached to Page 1!
+        tester.view.physicalSize = const Size(320, 800);
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(tester.takeException(), isNull);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('page-audio-stop-record')),
+        );
+        await tester.pumpAndSettle();
+        expect(recorder.isRecording, isFalse);
+        final savedNotes = nf.findNotebook(nb.id)!.audioNotes;
+        expect(savedNotes, hasLength(1));
+        expect(savedNotes.single.pageId, 'p-audio-1');
+        expect(p1Badge, findsOneWidget);
+        expect(tester.takeException(), isNull);
       },
     );
   });

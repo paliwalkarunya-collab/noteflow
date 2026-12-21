@@ -227,7 +227,9 @@ void main() {
           find.byKey(const ValueKey<String>('page-audio-play-pause')),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.byTooltip('Close audio popover'));
+        await tester.tap(
+          find.byKey(const ValueKey<String>('page-audio-close')),
+        );
         await tester.pumpAndSettle();
 
         // Unmount completely -> zero leaked tickers or timers.
