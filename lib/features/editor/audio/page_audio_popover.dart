@@ -475,21 +475,23 @@ class _PageAudioFloatingBarState extends State<PageAudioFloatingBar>
   }
 
   Widget _buildRecordingDot(AppThemeTokens tokens) {
-    return AnimatedBuilder(
-      animation: _recDotController,
-      builder: (BuildContext context, _) {
-        final alpha = MotionTokens.isDisabled(context)
-            ? 1.0
-            : (0.45 + 0.55 * _recDotController.value);
-        return Container(
-          width: 10,
-          height: 10,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: tokens.destructive.withValues(alpha: alpha),
-          ),
-        );
-      },
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _recDotController,
+        builder: (BuildContext context, _) {
+          final alpha = MotionTokens.isDisabled(context)
+              ? 1.0
+              : (0.45 + 0.55 * _recDotController.value);
+          return Container(
+            width: 10,
+            height: 10,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: tokens.destructive.withValues(alpha: alpha),
+            ),
+          );
+        },
+      ),
     );
   }
 

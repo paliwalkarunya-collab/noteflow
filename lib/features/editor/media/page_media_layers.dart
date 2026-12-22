@@ -25,6 +25,7 @@ class PageImagesLayer extends StatefulWidget {
     required this.onDeleteImage,
     this.onPointerDownConsumed,
     this.onObjectDragChanged,
+    this.bytesCache,
   });
 
   final NotePage page;
@@ -41,14 +42,18 @@ class PageImagesLayer extends StatefulWidget {
   final ValueChanged<PageImage> onDeleteImage;
   final ValueChanged<int>? onPointerDownConsumed;
   final ValueChanged<bool>? onObjectDragChanged;
+  final Map<String, Uint8List?>? bytesCache;
 
   @override
   State<PageImagesLayer> createState() => _PageImagesLayerState();
 }
 
 class _PageImagesLayerState extends State<PageImagesLayer> {
-  final Map<String, Uint8List?> _bytesCache = <String, Uint8List?>{};
+  final Map<String, Uint8List?> _localBytesCache = <String, Uint8List?>{};
   final Set<String> _loadingRefs = <String>{};
+
+  Map<String, Uint8List?> get _bytesCache =>
+      widget.bytesCache ?? _localBytesCache;
 
   String? _draggingId;
   Offset _moveDelta = Offset.zero;

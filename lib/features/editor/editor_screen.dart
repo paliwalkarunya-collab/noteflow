@@ -163,6 +163,8 @@ class _EditorScreenState extends State<EditorScreen>
   final Uuid _uuid = const Uuid();
   final ValueNotifier<int> _toggleColorPaletteSignal = ValueNotifier<int>(0);
   final LayerPictureCache _pictureCache = LayerPictureCache();
+  final Map<String, Uint8List?> _sharedImageBytesCache =
+      <String, Uint8List?>{};
   String? _lastObservedPageId;
   String? _lastObservedPageSignature;
 
@@ -294,6 +296,7 @@ class _EditorScreenState extends State<EditorScreen>
     _editorController.pageJumpRequestRevision.removeListener(_onPageJumpRequested);
     _editorController.dispose();
     _pictureCache.clear();
+    _sharedImageBytesCache.clear();
     _lastObservedPageId = null;
     _lastObservedPageSignature = null;
     setState(() {
@@ -1023,6 +1026,7 @@ class _EditorScreenState extends State<EditorScreen>
     _transformationController.dispose();
     _viewportLockedNotifier.dispose();
     _pictureCache.dispose();
+    _sharedImageBytesCache.clear();
     _studyTimerController.dispose();
     _editorController.removeListener(_onEditorCommittedStateChanged);
     _editorController.pageJumpRequestRevision.removeListener(
@@ -1585,7 +1589,10 @@ class _EditorScreenState extends State<EditorScreen>
       _activePointerId = null;
       _activePointerIsStylus = false;
       _setStylusViewportLocked(false);
-      _editorController.endStroke();
+      _editorController.endStroke(
+        localPosition: event.localPosition,
+        event: event,
+      );
     }
   }
 
@@ -1751,22 +1758,10 @@ class _EditorScreenState extends State<EditorScreen>
     if (layer == null || layer.locked || !layer.visible) {
       return;
     }
-    drawStrokePoints(
+    _editorController.paintActiveStroke(
       canvas,
-      _editorController.activeStrokePoints,
-      toolType: toolType,
-      colorValue: colorValue,
-      baseWidth: baseWidth,
-      opacity: opacity,
-      brushProfile: _editorController.activeStrokeBrushProfile,
-      smoothing: _editorController.activeStrokeSmoothing,
-      pressureCurve: _editorController.activeStrokePressureCurve,
-      velocityTaper: _editorController.activeStrokeVelocityTaper,
-      tiltShading: _editorController.activeStrokeTiltShading,
-      strokePattern: _editorController.activeStrokePattern,
-      shapeKind: _editorController.activeStrokeShapeKind,
+      size,
       layerOpacity: layer.opacity,
-      bounds: Offset.zero & size,
       isDarkPaper: isDarkPaper,
     );
   }
@@ -1827,26 +1822,28 @@ class _EditorScreenState extends State<EditorScreen>
           padding: isVerticalRail
               ? const EdgeInsets.symmetric(horizontal: 4, vertical: 6)
               : const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-          child: DockableToolbar(
-            noteflowController: widget.controller,
-            editorController: _editorController,
-            onBack: _handleBack,
-            onResetZoom: _resetZoom,
-            onOpenPageGrid: () => setState(() => _isPageGridOpen = true),
-            onInsertImage: () => unawaited(_handleInsertImage()),
-            onCameraScan: () => unawaited(_handleCameraScan()),
-            onRecordOnPage: () {
-              final cur = _editorController.currentPage;
-              if (cur != null) {
-                _openPageAudioBar(
-                  cur,
-                  _editorController.currentPageIndex,
-                  autoStartRecording: true,
-                );
-              }
-            },
-            resolveStampCenter: _resolveStampCenterForPage,
-            toggleColorPaletteListenable: _toggleColorPaletteSignal,
+          child: RepaintBoundary(
+            child: DockableToolbar(
+              noteflowController: widget.controller,
+              editorController: _editorController,
+              onBack: _handleBack,
+              onResetZoom: _resetZoom,
+              onOpenPageGrid: () => setState(() => _isPageGridOpen = true),
+              onInsertImage: () => unawaited(_handleInsertImage()),
+              onCameraScan: () => unawaited(_handleCameraScan()),
+              onRecordOnPage: () {
+                final cur = _editorController.currentPage;
+                if (cur != null) {
+                  _openPageAudioBar(
+                    cur,
+                    _editorController.currentPageIndex,
+                    autoStartRecording: true,
+                  );
+                }
+              },
+              resolveStampCenter: _resolveStampCenterForPage,
+              toggleColorPaletteListenable: _toggleColorPaletteSignal,
+            ),
           ),
         );
 
@@ -1893,16 +1890,18 @@ class _EditorScreenState extends State<EditorScreen>
                         constraints: BoxConstraints(
                           maxWidth: math.max(120.0, stageSize.width - 24.0),
                         ),
-                        child: PageControlsBar(
-                          editorController: _editorController,
-                          onInsertPdf: _handleInsertPdfPages,
-                          showSmartPdfDarkToggle: page.isPdfPage &&
-                              tokens.mode == AppThemeMode.oledDark,
-                          smartPdfDarkMode:
-                              widget.controller.settings.smartPdfDarkMode,
-                          onToggleSmartPdfDarkMode: () => widget.controller
-                              .setSmartPdfDarkMode(
-                            !widget.controller.settings.smartPdfDarkMode,
+                        child: RepaintBoundary(
+                          child: PageControlsBar(
+                            editorController: _editorController,
+                            onInsertPdf: _handleInsertPdfPages,
+                            showSmartPdfDarkToggle: page.isPdfPage &&
+                                tokens.mode == AppThemeMode.oledDark,
+                            smartPdfDarkMode:
+                                widget.controller.settings.smartPdfDarkMode,
+                            onToggleSmartPdfDarkMode: () => widget.controller
+                                .setSmartPdfDarkMode(
+                              !widget.controller.settings.smartPdfDarkMode,
+                            ),
                           ),
                         ),
                       ),
@@ -1924,19 +1923,21 @@ class _EditorScreenState extends State<EditorScreen>
                               math.max(0.0, stageSize.width - 24.0),
                             ),
                           ),
-                          child: PageAudioFloatingBar(
-                            editorController: _editorController,
-                            audioStorage: widget.controller.audioStorage,
-                            pageId: _floatingAudioPageId!,
-                            pageNumber: _floatingAudioPageNumber,
-                            autoStartRecording: _floatingAudioAutoRecord,
-                            autoRecordRequestId: _floatingAudioRecordRequestId,
-                            alignment: stageSize.width >= 600
-                                ? Alignment.topRight
-                                : Alignment.topCenter,
-                            recorderService: widget.audioRecorderService,
-                            playerService: widget.audioPlayerService,
-                            onClose: _closePageAudioBar,
+                          child: RepaintBoundary(
+                            child: PageAudioFloatingBar(
+                              editorController: _editorController,
+                              audioStorage: widget.controller.audioStorage,
+                              pageId: _floatingAudioPageId!,
+                              pageNumber: _floatingAudioPageNumber,
+                              autoStartRecording: _floatingAudioAutoRecord,
+                              autoRecordRequestId: _floatingAudioRecordRequestId,
+                              alignment: stageSize.width >= 600
+                                  ? Alignment.topRight
+                                  : Alignment.topCenter,
+                              recorderService: widget.audioRecorderService,
+                              playerService: widget.audioPlayerService,
+                              onClose: _closePageAudioBar,
+                            ),
                           ),
                         ),
                       ),
@@ -1947,12 +1948,14 @@ class _EditorScreenState extends State<EditorScreen>
                       left: 12,
                       right: 12,
                       child: Center(
-                        child: AudioBar(
-                          editorController: _editorController,
-                          audioStorage: widget.controller.audioStorage,
-                          recorderService: widget.audioRecorderService,
-                          playerService: widget.audioPlayerService,
-                          onClose: () => _editorController.setAudioBarOpen(false),
+                        child: RepaintBoundary(
+                          child: AudioBar(
+                            editorController: _editorController,
+                            audioStorage: widget.controller.audioStorage,
+                            recorderService: widget.audioRecorderService,
+                            playerService: widget.audioPlayerService,
+                            onClose: () => _editorController.setAudioBarOpen(false),
+                          ),
                         ),
                       ),
                     ),
@@ -2063,27 +2066,29 @@ class _EditorScreenState extends State<EditorScreen>
               children: <Widget>[
                 Column(
                   children: <Widget>[
-                    _OpenNotebookTabsStrip(
-                      openNotebooks: openTabs,
-                      activeNotebookId: _activeNotebookId,
-                      editorController: _editorController,
-                      noteflowController: widget.controller,
-                      onBack: _handleBack,
-                      onSelectTab: (String id) => unawaited(_switchToNotebook(id)),
-                      onCloseTab: _closeTab,
-                      onCloseOtherTabs: _closeOtherTabs,
-                      onCloseAllTabs: _closeAllTabs,
-                      onSwitchOrOpenNotebook: () =>
-                          unawaited(_showSwitchOrOpenNotebookDialog()),
-                      onUploadPdfAsNewTab: () => unawaited(_uploadPdfAsNewTab()),
-                      onImportBackupAsNewTab: () =>
-                          unawaited(_importBackupAsNewTab()),
-                      onOpenPageGrid: () =>
-                          setState(() => _isPageGridOpen = true),
-                      onInsertPdf: _handleInsertPdfPages,
-                      onInsertImage: () => unawaited(_handleInsertImage()),
-                      onExportPdf: () => unawaited(_handleExportPdf()),
-                      onOpenGlobalSearch: () => unawaited(_openGlobalSearch()),
+                    RepaintBoundary(
+                      child: _OpenNotebookTabsStrip(
+                        openNotebooks: openTabs,
+                        activeNotebookId: _activeNotebookId,
+                        editorController: _editorController,
+                        noteflowController: widget.controller,
+                        onBack: _handleBack,
+                        onSelectTab: (String id) => unawaited(_switchToNotebook(id)),
+                        onCloseTab: _closeTab,
+                        onCloseOtherTabs: _closeOtherTabs,
+                        onCloseAllTabs: _closeAllTabs,
+                        onSwitchOrOpenNotebook: () =>
+                            unawaited(_showSwitchOrOpenNotebookDialog()),
+                        onUploadPdfAsNewTab: () => unawaited(_uploadPdfAsNewTab()),
+                        onImportBackupAsNewTab: () =>
+                            unawaited(_importBackupAsNewTab()),
+                        onOpenPageGrid: () =>
+                            setState(() => _isPageGridOpen = true),
+                        onInsertPdf: _handleInsertPdfPages,
+                        onInsertImage: () => unawaited(_handleInsertImage()),
+                        onExportPdf: () => unawaited(_handleExportPdf()),
+                        onOpenGlobalSearch: () => unawaited(_openGlobalSearch()),
+                      ),
                     ),
                     Expanded(child: dockBody),
                   ],
@@ -2187,17 +2192,60 @@ class _EditorScreenState extends State<EditorScreen>
                   ? page.layers.sublist(activeLayerIndex + 1)
                   : const <NoteLayer>[];
 
-              final hiddenIds = <String>{
-                if (_editorController.currentPage?.id == page.id &&
-                    _editorController.isTransformingSelection &&
-                    _editorController.lassoSelection != null)
-                  ..._editorController.lassoSelection!.strokeIds,
-                if (_editorController.selectedElementPageId == page.id &&
-                    _editorController.isTransformingSticker)
-                  for (final s
-                      in _editorController.getSelectedElementGroupStrokes())
-                    s.id,
-              };
+              final hideLasso = _editorController.currentPage?.id == page.id &&
+                  _editorController.isTransformingSelection &&
+                  _editorController.lassoSelection != null;
+              final hideSticker = _editorController.selectedElementPageId ==
+                      page.id &&
+                  _editorController.isTransformingSticker;
+              final Set<String> hiddenIds = (hideLasso || hideSticker)
+                  ? <String>{
+                      if (hideLasso) ..._editorController.lassoSelection!.strokeIds,
+                      if (hideSticker)
+                        for (final s
+                            in _editorController.getSelectedElementGroupStrokes())
+                          s.id,
+                    }
+                  : const <String>{};
+              final imagesInteractive = !_editorController.isPanMode &&
+                  _editorController.isTextMode;
+              final hasSelectedImageOnPage =
+                  _editorController.selectedImageId != null &&
+                      page.images.any(
+                        (PageImage img) =>
+                            img.id == _editorController.selectedImageId,
+                      );
+              final keepImagesInBackdrop =
+                  !imagesInteractive && !hasSelectedImageOnPage;
+              final pageImagesLayer = PageImagesLayer(
+                page: page,
+                imageStorage: widget.controller.imageStorage,
+                bytesCache: _sharedImageBytesCache,
+                selectedImageId: _editorController.selectedImageId,
+                interactive: imagesInteractive,
+                onSelectImage: (String id) {
+                  _editorController.selectPage(pageIndex);
+                  _editorController.selectImage(id);
+                },
+                onUpdateImage: (PageImage updated) =>
+                    _editorController.updatePageImage(
+                  updated,
+                  pageIndex: pageIndex,
+                ),
+                onCopyTextFromImage: _handleOcrCopyText,
+                onInsertTextFromImage: (PageImage img, Uint8List? bytes) =>
+                    _handleOcrInsertTextBox(page, pageIndex, img, bytes),
+                onCropImage: (PageImage img, Uint8List? bytes) =>
+                    _handleCropExistingImage(pageIndex, img, bytes),
+                onDeleteImage: (PageImage img) =>
+                    _editorController.deletePageImage(
+                  img.id,
+                  pageIndex: pageIndex,
+                ),
+                onPointerDownConsumed: (int pointer) =>
+                    _suppressedMediaPointers.add(pointer),
+                onObjectDragChanged: _setObjectDragActive,
+              );
               final pageAudioNotes = widget.controller
                       .findNotebook(_activeNotebookId)
                       ?.audioNotes
@@ -2206,30 +2254,35 @@ class _EditorScreenState extends State<EditorScreen>
                   const <AudioNote>[];
               return Stack(
                 children: <Widget>[
+                  // Layer (a): Static paper / PDF / non-editing PageImage backdrop.
                   RepaintBoundary(
-                    child: CustomPaint(
-                      size: logicalSize,
-                      painter: PaperTemplatePainter(
-                        template: page.template,
-                        paperColor: paperColor,
-                        lineColor: templateLineColor,
-                        spacing: page.templateSpacing,
-                        lineOpacity: page.templateLineOpacity,
-                        showMarginLine: !isInfinite && page.showMarginLine,
-                      ),
+                    child: Stack(
+                      children: <Widget>[
+                        CustomPaint(
+                          size: logicalSize,
+                          painter: PaperTemplatePainter(
+                            template: page.template,
+                            paperColor: paperColor,
+                            lineColor: templateLineColor,
+                            spacing: page.templateSpacing,
+                            lineOpacity: page.templateLineOpacity,
+                            showMarginLine: !isInfinite && page.showMarginLine,
+                          ),
+                        ),
+                        if (page.isPdfPage)
+                          PdfPageBackdrop(
+                            pdfStorage: widget.controller.pdfStorage,
+                            pdfDocumentId: page.pdfDocumentId!,
+                            pdfPageNumber: page.pdfPageNumber!,
+                            size: logicalSize,
+                            invertColors: invertPdf,
+                            fallbackPaperColor: paperColor,
+                          ),
+                        if (keepImagesInBackdrop) pageImagesLayer,
+                      ],
                     ),
                   ),
-                  if (page.isPdfPage)
-                    RepaintBoundary(
-                      child: PdfPageBackdrop(
-                        pdfStorage: widget.controller.pdfStorage,
-                        pdfDocumentId: page.pdfDocumentId!,
-                        pdfPageNumber: page.pdfPageNumber!,
-                        size: logicalSize,
-                        invertColors: invertPdf,
-                        fallbackPaperColor: paperColor,
-                      ),
-                    ),
+                  // Layer (b): Committed ink strokes backed by LayerPictureCache.
                   RepaintBoundary(
                     child: CustomPaint(
                       size: logicalSize,
@@ -2241,11 +2294,13 @@ class _EditorScreenState extends State<EditorScreen>
                       ),
                     ),
                   ),
+                  // Layer (c): Live active stroke layer (per-page listenable).
                   RepaintBoundary(
                     child: CustomPaint(
                       size: logicalSize,
                       painter: ActiveStrokePainter(
-                        repaint: _editorController.activeStrokeListenable,
+                        repaint: _editorController
+                            .activeStrokeListenableForPage(page.id),
                         paintActiveStroke: (Canvas canvas, Size size) =>
                             _paintActiveStrokeForPage(
                           page,
@@ -2272,35 +2327,7 @@ class _EditorScreenState extends State<EditorScreen>
                     tapes: page.tapes,
                     canvasSize: logicalSize,
                   ),
-                  PageImagesLayer(
-                    page: page,
-                    imageStorage: widget.controller.imageStorage,
-                    selectedImageId: _editorController.selectedImageId,
-                    interactive: !_editorController.isPanMode &&
-                        _editorController.isTextMode,
-                    onSelectImage: (String id) {
-                      _editorController.selectPage(pageIndex);
-                      _editorController.selectImage(id);
-                    },
-                    onUpdateImage: (PageImage updated) =>
-                        _editorController.updatePageImage(
-                      updated,
-                      pageIndex: pageIndex,
-                    ),
-                    onCopyTextFromImage: _handleOcrCopyText,
-                    onInsertTextFromImage: (PageImage img, Uint8List? bytes) =>
-                        _handleOcrInsertTextBox(page, pageIndex, img, bytes),
-                    onCropImage: (PageImage img, Uint8List? bytes) =>
-                        _handleCropExistingImage(pageIndex, img, bytes),
-                    onDeleteImage: (PageImage img) =>
-                        _editorController.deletePageImage(
-                      img.id,
-                      pageIndex: pageIndex,
-                    ),
-                    onPointerDownConsumed: (int pointer) =>
-                        _suppressedMediaPointers.add(pointer),
-                    onObjectDragChanged: _setObjectDragActive,
-                  ),
+                  if (!keepImagesInBackdrop) pageImagesLayer,
                   PageTextBoxesLayer(
                     page: page,
                     selectedTextBoxId: _editorController.selectedTextBoxId,
@@ -2549,19 +2576,19 @@ class _EditorScreenState extends State<EditorScreen>
           );
         }
 
-        if (pencilOnly) {
-          canvasInteractiveChild = RawGestureDetector(
-            gestures: <Type, GestureRecognizerFactory>{
-              _StylusCaptureRecognizer:
-                  GestureRecognizerFactoryWithHandlers<_StylusCaptureRecognizer>(
-                _StylusCaptureRecognizer.new,
-                (_StylusCaptureRecognizer _) {},
-              ),
-            },
-            behavior: HitTestBehavior.translucent,
-            child: canvasInteractiveChild,
-          );
-        }
+        // Always claim stylus/inverted-stylus ahead of InteractiveViewer's
+        // pan/scale gesture recognizers so stroke start is instantaneous.
+        canvasInteractiveChild = RawGestureDetector(
+          gestures: <Type, GestureRecognizerFactory>{
+            _StylusCaptureRecognizer:
+                GestureRecognizerFactoryWithHandlers<_StylusCaptureRecognizer>(
+              _StylusCaptureRecognizer.new,
+              (_StylusCaptureRecognizer _) {},
+            ),
+          },
+          behavior: HitTestBehavior.translucent,
+          child: canvasInteractiveChild,
+        );
 
         return Listener(
           behavior: HitTestBehavior.translucent,
@@ -3195,9 +3222,10 @@ class _LassoActionPillOverlay extends StatelessWidget {
         return Positioned(
           left: left,
           top: top,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: maxPillWidth),
-            child: Material(
+          child: RepaintBoundary(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: maxPillWidth),
+              child: Material(
               color: Colors.transparent,
               child: Container(
                 height: pillHeight,
@@ -3400,6 +3428,7 @@ class _LassoActionPillOverlay extends StatelessWidget {
                       ),
                     ],
                   ),
+                  ),
                 ),
               ),
             ),
@@ -3493,22 +3522,24 @@ class _PageAudioBadgeState extends State<_PageAudioBadge>
             children: <Widget>[
               if (showPulse)
                 Positioned.fill(
-                  child: AnimatedBuilder(
-                    animation: _pulseController,
-                    builder: (BuildContext context, _) {
-                      final opacity = 0.25 + (_pulseController.value * 0.65);
-                      return IgnorePointer(
-                        child: Container(
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(22),
-                            border: Border.all(
-                              color: tokens.accent.withValues(alpha: opacity),
-                              width: 2.5,
+                  child: RepaintBoundary(
+                    child: AnimatedBuilder(
+                      animation: _pulseController,
+                      builder: (BuildContext context, _) {
+                        final opacity = 0.25 + (_pulseController.value * 0.65);
+                        return IgnorePointer(
+                          child: Container(
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(22),
+                              border: Border.all(
+                                color: tokens.accent.withValues(alpha: opacity),
+                                width: 2.5,
+                              ),
                             ),
                           ),
-                        ),
-                      );
-                    },
+                        );
+                      },
+                    ),
                   ),
                 ),
               Container(

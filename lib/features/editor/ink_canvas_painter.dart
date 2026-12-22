@@ -1,5 +1,6 @@
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show listEquals, setEquals;
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/models.dart';
@@ -10,13 +11,16 @@ import 'ink/layer_picture_cache.dart';
 export 'ink/brush_engine.dart'
     show
         BrushPresetDefaults,
+        IncrementalStrokeBuilder,
         RibbonPolygon,
+        StrokeWidthRun,
         buildRibbonPath,
         buildRibbonPolygon,
         buildSmoothStrokePath,
         computeRibbonHalfWidths,
         drawStroke,
         drawStrokePoints,
+        paintBuiltStroke,
         prepareInkPoints,
         resampleCatmullRom,
         smoothStrokePoints;
@@ -78,10 +82,10 @@ class InkCanvasPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant InkCanvasPainter oldDelegate) {
-    return oldDelegate.layers != layers ||
-        oldDelegate.isDarkPaper != isDarkPaper ||
+    return oldDelegate.isDarkPaper != isDarkPaper ||
         oldDelegate.pictureCache != pictureCache ||
-        oldDelegate.hiddenStrokeIds != hiddenStrokeIds;
+        !setEquals(oldDelegate.hiddenStrokeIds, hiddenStrokeIds) ||
+        !listEquals(oldDelegate.layers, layers);
   }
 }
 

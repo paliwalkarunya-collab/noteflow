@@ -100,6 +100,531 @@ class RibbonPolygon {
   final List<double> halfWidths;
 }
 
+@immutable
+class StrokeWidthRun {
+  const StrokeWidthRun({
+    required this.width,
+    required this.path,
+  });
+
+  final double width;
+  final Path path;
+}
+
+/// Incremental O(1) handwriting curve & width builder shared identically by
+/// live active-stroke rendering and committed stroke baking.
+///
+/// Pipeline per accepted sample:
+/// 1. Finite validation + instant first-point capture.
+/// 2. Sub-pixel jitter filter (< 0.4 logical px).
+/// 3. Clamped timestamp delta (`dt` in [2, 64] ms; 8.33 ms on `dt == 0`).
+/// 4. Adaptive One-Euro velocity-aware stabilization (steadier slow, glued fast).
+/// 5. Low-pass filtered pressure/tilt/width with clamped step transitions.
+/// 6. Incremental midpoint `quadraticBezierTo` path appended to width-batched runs.
+class IncrementalStrokeBuilder {
+  IncrementalStrokeBuilder({
+    required double baseWidth,
+    required this.brushProfile,
+    required bool isHighlighter,
+    double smoothing = 0.0,
+    double pressureCurve = 1.0,
+    double velocityTaper = 0.0,
+    double tiltShading = 0.0,
+    this.strokePattern = StrokePattern.solid,
+  })  : baseWidth = baseWidth.isFinite ? baseWidth.clamp(0.5, 100.0) : 3.0,
+        isHighlighter = isHighlighter || brushProfile == BrushProfile.highlighter,
+        smoothing = smoothing.isFinite ? smoothing.clamp(0.0, 1.0) : 0.0,
+        pressureCurve =
+            pressureCurve.isFinite ? pressureCurve.clamp(0.25, 3.0) : 1.0,
+        velocityTaper =
+            velocityTaper.isFinite ? velocityTaper.clamp(0.0, 1.0) : 0.0,
+        tiltShading = tiltShading.isFinite ? tiltShading.clamp(0.0, 1.0) : 0.0;
+
+  factory IncrementalStrokeBuilder.fromPoints(
+    List<StrokePoint> points, {
+    required double baseWidth,
+    required BrushProfile brushProfile,
+    required bool isHighlighter,
+    double smoothing = 0.0,
+    double pressureCurve = 1.0,
+    double velocityTaper = 0.0,
+    double tiltShading = 0.0,
+    StrokePattern strokePattern = StrokePattern.solid,
+  }) {
+    final builder = IncrementalStrokeBuilder(
+      baseWidth: baseWidth,
+      brushProfile: brushProfile,
+      isHighlighter: isHighlighter,
+      smoothing: smoothing,
+      pressureCurve: pressureCurve,
+      velocityTaper: velocityTaper,
+      tiltShading: tiltShading,
+      strokePattern: strokePattern,
+    );
+    for (var i = 0; i < points.length; i++) {
+      builder.addPoint(points[i]);
+    }
+    return builder;
+  }
+
+  static const double minJitterDistance = 0.4;
+  static const double _minJitterDistSq = minJitterDistance * minJitterDistance;
+  static const double minDtMs = 2.0;
+  static const double maxDtMs = 64.0;
+  static const double defaultFrameDtMs = 8.333;
+  static const double widthMergeTolerance = 0.15;
+  static const double _nibAngle = math.pi / 4.0;
+
+  final double baseWidth;
+  final BrushProfile brushProfile;
+  final bool isHighlighter;
+  final double smoothing;
+  final double pressureCurve;
+  final double velocityTaper;
+  final double tiltShading;
+  final StrokePattern strokePattern;
+
+  final List<StrokeWidthRun> _runs = <StrokeWidthRun>[];
+  List<StrokePoint>? _patternedPoints;
+
+  int _pointCount = 0;
+  double _lastRawX = 0.0;
+  double _lastRawY = 0.0;
+  int _lastRawTs = 0;
+
+  double _filteredX = 0.0;
+  double _filteredY = 0.0;
+  double _filteredPressure = 0.5;
+  double _filteredTilt = 0.0;
+  double _filteredSpeed = 0.0;
+  double _filteredWidth = 1.0;
+  double _arcLength = 0.0;
+
+  Offset _lastSmoothed = Offset.zero;
+  Offset _lastMid = Offset.zero;
+  bool _hasMidSegment = false;
+
+  double _minX = double.infinity;
+  double _minY = double.infinity;
+  double _maxX = -double.infinity;
+  double _maxY = -double.infinity;
+
+  int get pointCount => _pointCount;
+  bool get isEmpty => _pointCount == 0;
+  bool get isUniformWidth => isHighlighter;
+  Offset get lastPoint => _lastSmoothed;
+  Offset get lastMid => _lastMid;
+  bool get hasMidSegment => _hasMidSegment;
+  double get currentWidth => _filteredWidth;
+  List<StrokeWidthRun> get runs => _runs;
+  List<StrokePoint> get patternedPoints =>
+      _patternedPoints ?? const <StrokePoint>[];
+
+  Rect get bounds {
+    if (_pointCount == 0 || !_minX.isFinite || !_minY.isFinite) {
+      return Rect.zero;
+    }
+    return Rect.fromLTRB(_minX, _minY, _maxX, _maxY);
+  }
+
+  static double _sanitizeDtMs(int prevTs, int currTs) {
+    final rawDt = (currTs - prevTs).abs().toDouble();
+    if (!rawDt.isFinite || rawDt <= 0.0) {
+      return defaultFrameDtMs;
+    }
+    return rawDt.clamp(minDtMs, maxDtMs).toDouble();
+  }
+
+  static double _oneEuroAlpha(double dtSec, double cutoffHz) {
+    final safeCutoff = math.max(cutoffHz, 0.5);
+    final tau = 1.0 / (2.0 * math.pi * safeCutoff);
+    final alpha = 1.0 / (1.0 + tau / math.max(dtSec, 0.001));
+    return alpha.isFinite ? alpha.clamp(0.15, 1.0).toDouble() : 1.0;
+  }
+
+  void _expandBounds(double x, double y) {
+    if (x < _minX) _minX = x;
+    if (x > _maxX) _maxX = x;
+    if (y < _minY) _minY = y;
+    if (y > _maxY) _maxY = y;
+  }
+
+  double _computeTargetWidth({
+    required double pressure,
+    required double tilt,
+    required double speedPxPerMs,
+    required double tangentAngle,
+    required double arcLength,
+    required bool isFirstPoint,
+  }) {
+    if (isHighlighter) {
+      return baseWidth;
+    }
+    final safeP = pressure.isFinite ? pressure.clamp(0.05, 1.0) : 0.5;
+    final curvedP = math.pow(safeP, pressureCurve).toDouble();
+    final speedNorm = (speedPxPerMs / 1.8).clamp(0.0, 1.0);
+    final tiltNorm = (tilt.abs() / (math.pi * 0.5)).clamp(0.0, 1.0);
+    final nibAlignment = math.sin(tangentAngle - _nibAngle).abs();
+
+    double widthScale;
+    switch (brushProfile) {
+      case BrushProfile.ballpoint:
+        final pressureScale = 0.84 + 0.34 * curvedP;
+        final speedScale = 1.0 - velocityTaper * 0.18 * speedNorm;
+        final entryDist = math.min(8.0, baseWidth * 2.5);
+        final entryT = isFirstPoint
+            ? 0.0
+            : (entryDist > 0.5 ? (arcLength / entryDist).clamp(0.0, 1.0) : 1.0);
+        final smoothEntry = entryT * entryT * (3.0 - 2.0 * entryT);
+        final taperScale = 0.86 + 0.14 * smoothEntry;
+        widthScale = pressureScale * speedScale * taperScale;
+      case BrushProfile.fountain:
+        final pressureScale = 0.38 + 1.30 * curvedP;
+        final speedScale = math.max(0.42, 1.0 - velocityTaper * 0.52 * speedNorm);
+        final tiltScale = 1.0 + tiltShading * tiltNorm * (0.22 + 0.58 * nibAlignment);
+        final entryDist = math.min(12.0, math.max(baseWidth * 3.0, 8.0));
+        final entryT = isFirstPoint
+            ? 0.0
+            : (arcLength / entryDist).clamp(0.0, 1.0);
+        final smoothEntry = entryT * entryT * (3.0 - 2.0 * entryT);
+        final taperScale = 0.48 + 0.52 * smoothEntry;
+        widthScale = pressureScale * speedScale * tiltScale * taperScale;
+      case BrushProfile.custom:
+        final pressureScale = 0.40 + 1.22 * curvedP;
+        final speedScale = math.max(0.40, 1.0 - velocityTaper * 0.50 * speedNorm);
+        final tiltScale = 1.0 + tiltShading * tiltNorm * (0.20 + 0.55 * nibAlignment);
+        final entryDist = math.min(12.0, math.max(baseWidth * 3.0, 8.0));
+        final entryT = isFirstPoint
+            ? 0.0
+            : (arcLength / entryDist).clamp(0.0, 1.0);
+        final smoothEntry = entryT * entryT * (3.0 - 2.0 * entryT);
+        final taperScale = (1.0 - 0.50 * velocityTaper) +
+            0.50 * velocityTaper * smoothEntry;
+        widthScale = pressureScale * speedScale * tiltScale * taperScale;
+      case BrushProfile.highlighter:
+        widthScale = 1.0;
+    }
+
+    final maxWidth = math.max(baseWidth * 2.4, 2.0);
+    final raw = baseWidth * widthScale;
+    if (!raw.isFinite) {
+      return baseWidth;
+    }
+    return raw.clamp(0.5, maxWidth).toDouble();
+  }
+
+  /// Appends a single raw point in O(1). Returns `true` if accepted into the
+  /// curve, or `false` if invalid or filtered as sub-pixel jitter.
+  bool addPoint(StrokePoint rawPoint, {bool forceAccept = false}) {
+    if (!rawPoint.x.isFinite || !rawPoint.y.isFinite) {
+      return false;
+    }
+    final pressure = rawPoint.pressure.isFinite
+        ? rawPoint.pressure.clamp(0.05, 1.0).toDouble()
+        : 0.5;
+    final tilt = rawPoint.tilt.isFinite
+        ? rawPoint.tilt.clamp(-math.pi * 0.5, math.pi * 0.5).toDouble()
+        : 0.0;
+    final ts = rawPoint.timestampMs;
+
+    if (_pointCount == 0) {
+      _lastRawX = rawPoint.x;
+      _lastRawY = rawPoint.y;
+      _lastRawTs = ts;
+      _filteredX = rawPoint.x;
+      _filteredY = rawPoint.y;
+      _filteredPressure = pressure;
+      _filteredTilt = tilt;
+      _filteredSpeed = 0.0;
+      _arcLength = 0.0;
+      _filteredWidth = _computeTargetWidth(
+        pressure: pressure,
+        tilt: tilt,
+        speedPxPerMs: 0.0,
+        tangentAngle: 0.0,
+        arcLength: 0.0,
+        isFirstPoint: true,
+      );
+      _lastSmoothed = Offset(rawPoint.x, rawPoint.y);
+      _lastMid = _lastSmoothed;
+      _hasMidSegment = false;
+      _pointCount = 1;
+      _expandBounds(rawPoint.x, rawPoint.y);
+      if (strokePattern != StrokePattern.solid) {
+        _patternedPoints = <StrokePoint>[
+          StrokePoint(
+            x: rawPoint.x,
+            y: rawPoint.y,
+            pressure: pressure,
+            tilt: tilt,
+            timestampMs: ts,
+          ),
+        ];
+      }
+      return true;
+    }
+
+    final rawDx = rawPoint.x - _lastRawX;
+    final rawDy = rawPoint.y - _lastRawY;
+    final rawDistSq = rawDx * rawDx + rawDy * rawDy;
+    if (!rawDistSq.isFinite || rawDistSq <= 0.0) {
+      return false;
+    }
+    if (!forceAccept && rawDistSq < _minJitterDistSq) {
+      return false;
+    }
+
+    final dtMs = _sanitizeDtMs(_lastRawTs, ts);
+    final dtSec = dtMs * 0.001;
+    final rawDist = math.sqrt(rawDistSq);
+    final instSpeed = (rawDist / dtMs).clamp(0.0, 8.0).toDouble();
+    _filteredSpeed = _filteredSpeed + (instSpeed - _filteredSpeed) * 0.35;
+
+    _lastRawX = rawPoint.x;
+    _lastRawY = rawPoint.y;
+    _lastRawTs = ts;
+
+    double fx;
+    double fy;
+    if (smoothing <= 0.001) {
+      fx = rawPoint.x;
+      fy = rawPoint.y;
+    } else {
+      // Adaptive One-Euro cutoff: steady at slow speeds, tight at fast speeds.
+      final minCutoff = 18.0 - 13.5 * smoothing;
+      final beta = 0.02 + 0.06 * (1.0 - smoothing * 0.5);
+      final speedPxPerSec = _filteredSpeed * 1000.0;
+      final cutoff = minCutoff + beta * speedPxPerSec;
+      final posAlpha = _oneEuroAlpha(dtSec, cutoff);
+      fx = _filteredX + (rawPoint.x - _filteredX) * posAlpha;
+      fy = _filteredY + (rawPoint.y - _filteredY) * posAlpha;
+      if (!fx.isFinite || !fy.isFinite) {
+        fx = rawPoint.x;
+        fy = rawPoint.y;
+      }
+    }
+    _filteredX = fx;
+    _filteredY = fy;
+
+    final fdx = fx - _lastSmoothed.dx;
+    final fdy = fy - _lastSmoothed.dy;
+    final fDistSq = fdx * fdx + fdy * fdy;
+    if (!fDistSq.isFinite || fDistSq < 0.0025) {
+      return false;
+    }
+
+    final fDist = math.sqrt(fDistSq);
+    _arcLength += fDist;
+    final tangentAngle = math.atan2(fdy, fdx);
+
+    final attrAlpha = _oneEuroAlpha(dtSec, 22.0).clamp(0.25, 0.72).toDouble();
+    _filteredPressure =
+        (_filteredPressure + (pressure - _filteredPressure) * attrAlpha)
+            .clamp(0.05, 1.0)
+            .toDouble();
+    _filteredTilt = _filteredTilt + (tilt - _filteredTilt) * attrAlpha;
+
+    double nextWidth;
+    if (isHighlighter) {
+      nextWidth = baseWidth;
+    } else {
+      final targetWidth = _computeTargetWidth(
+        pressure: _filteredPressure,
+        tilt: _filteredTilt,
+        speedPxPerMs: _filteredSpeed,
+        tangentAngle: tangentAngle,
+        arcLength: _arcLength,
+        isFirstPoint: false,
+      );
+      final widthAlpha = _oneEuroAlpha(dtSec, 28.0).clamp(0.25, 0.68).toDouble();
+      final blended = _filteredWidth + (targetWidth - _filteredWidth) * widthAlpha;
+      final maxStep = math.max(0.6, baseWidth * 0.22);
+      final maxWidth = math.max(baseWidth * 2.4, 2.0);
+      nextWidth = blended
+          .clamp(_filteredWidth - maxStep, _filteredWidth + maxStep)
+          .clamp(0.5, maxWidth)
+          .toDouble();
+      if (!nextWidth.isFinite) {
+        nextWidth = _filteredWidth;
+      }
+    }
+
+    final segWidth = (_filteredWidth + nextWidth) * 0.5;
+    final curr = Offset(fx, fy);
+    final mid = Offset(
+      (_lastSmoothed.dx + curr.dx) * 0.5,
+      (_lastSmoothed.dy + curr.dy) * 0.5,
+    );
+
+    if (!_hasMidSegment) {
+      // First segment: crisp entry line from start point to first midpoint.
+      final path = Path()
+        ..moveTo(_lastSmoothed.dx, _lastSmoothed.dy)
+        ..lineTo(mid.dx, mid.dy);
+      _runs.add(StrokeWidthRun(width: segWidth, path: path));
+      _hasMidSegment = true;
+    } else if (_runs.isNotEmpty &&
+        (isUniformWidth || (segWidth - _runs.last.width).abs() <= widthMergeTolerance)) {
+      _runs.last.path.quadraticBezierTo(
+        _lastSmoothed.dx,
+        _lastSmoothed.dy,
+        mid.dx,
+        mid.dy,
+      );
+    } else {
+      final path = Path()
+        ..moveTo(_lastMid.dx, _lastMid.dy)
+        ..quadraticBezierTo(
+          _lastSmoothed.dx,
+          _lastSmoothed.dy,
+          mid.dx,
+          mid.dy,
+        );
+      _runs.add(StrokeWidthRun(width: segWidth, path: path));
+    }
+
+    _lastSmoothed = curr;
+    _lastMid = mid;
+    _filteredWidth = nextWidth;
+    _pointCount++;
+    _expandBounds(fx, fy);
+
+    if (_patternedPoints != null) {
+      _patternedPoints!.add(
+        StrokePoint(
+          x: fx,
+          y: fy,
+          pressure: _filteredPressure,
+          tilt: _filteredTilt,
+          timestampMs: ts,
+        ),
+      );
+    }
+    return true;
+  }
+}
+
+/// Renders an [IncrementalStrokeBuilder] with identical geometry during live
+/// writing and after committing to [LayerPictureCache].
+void paintBuiltStroke(
+  Canvas canvas,
+  IncrementalStrokeBuilder builder, {
+  required int colorValue,
+  required double opacity,
+  double layerOpacity = 1.0,
+  Rect? bounds,
+  bool isDarkPaper = false,
+}) {
+  if (builder.isEmpty) {
+    return;
+  }
+
+  final safeOpacity = opacity.isFinite ? opacity.clamp(0.0, 1.0).toDouble() : 1.0;
+  final safeLayerOpacity =
+      layerOpacity.isFinite ? layerOpacity.clamp(0.0, 1.0).toDouble() : 1.0;
+  final blendMode = builder.isHighlighter
+      ? (isDarkPaper ? BlendMode.screen : BlendMode.multiply)
+      : BlendMode.srcOver;
+
+  final needsLayerAlpha = safeLayerOpacity < 0.999 && bounds != null;
+  if (needsLayerAlpha) {
+    canvas.saveLayer(
+      bounds,
+      Paint()..color = const Color(0xFFFFFFFF).withValues(alpha: safeLayerOpacity),
+    );
+  }
+
+  if (builder.strokePattern != StrokePattern.solid && builder.pointCount >= 2) {
+    _drawPatternedPolyline(
+      canvas,
+      builder.patternedPoints,
+      color: Color(colorValue).withValues(alpha: safeOpacity),
+      baseWidth: builder.baseWidth,
+      brushProfile: builder.brushProfile,
+      smoothing: 0.0,
+      pressureCurve: builder.pressureCurve,
+      velocityTaper: builder.velocityTaper,
+      tiltShading: builder.tiltShading,
+      blendMode: blendMode,
+      isDotted: builder.strokePattern == StrokePattern.dotted,
+      smooth: false,
+    );
+    if (needsLayerAlpha) {
+      canvas.restore();
+    }
+    return;
+  }
+
+  // Single tap / tiny dot: render cleanly without dropping or collapsing.
+  if (builder.pointCount == 1 || !builder.hasMidSegment) {
+    final radius = math.max(
+      builder.isHighlighter
+          ? builder.baseWidth * 0.5
+          : math.max(builder.currentWidth * 0.5, builder.baseWidth * 0.35),
+      0.5,
+    );
+    canvas.drawCircle(
+      builder.lastPoint,
+      radius,
+      Paint()
+        ..color = Color(colorValue).withValues(alpha: safeOpacity)
+        ..style = PaintingStyle.fill
+        ..blendMode = blendMode
+        ..isAntiAlias = true,
+    );
+    if (needsLayerAlpha) {
+      canvas.restore();
+    }
+    return;
+  }
+
+  // Wrap translucent strokes (e.g. highlighter) in a tight bounds saveLayer so
+  // round caps at run/tail boundaries never double-blend opacity.
+  final isTranslucent = safeOpacity < 0.999;
+  final usesStrokeSaveLayer = isTranslucent ||
+      (builder.isHighlighter && blendMode != BlendMode.srcOver);
+  if (usesStrokeSaveLayer) {
+    final pad = math.max(builder.baseWidth * 1.5, 4.0);
+    final tightBounds = builder.bounds.inflate(pad);
+    canvas.saveLayer(
+      tightBounds,
+      Paint()
+        ..color = const Color(0xFFFFFFFF).withValues(alpha: safeOpacity)
+        ..blendMode = blendMode,
+    );
+  }
+
+  final strokePaint = Paint()
+    ..color = usesStrokeSaveLayer
+        ? Color(colorValue).withValues(alpha: 1.0)
+        : Color(colorValue).withValues(alpha: safeOpacity)
+    ..style = PaintingStyle.stroke
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round
+    ..blendMode = usesStrokeSaveLayer ? BlendMode.srcOver : blendMode
+    ..isAntiAlias = true;
+
+  for (var i = 0; i < builder.runs.length; i++) {
+    final run = builder.runs[i];
+    strokePaint.strokeWidth = math.max(run.width, 0.5);
+    canvas.drawPath(run.path, strokePaint);
+  }
+
+  final tailDx = builder.lastPoint.dx - builder.lastMid.dx;
+  final tailDy = builder.lastPoint.dy - builder.lastMid.dy;
+  if (tailDx * tailDx + tailDy * tailDy > 1e-4) {
+    strokePaint.strokeWidth = math.max(builder.currentWidth, 0.5);
+    canvas.drawLine(builder.lastMid, builder.lastPoint, strokePaint);
+  }
+
+  if (usesStrokeSaveLayer) {
+    canvas.restore();
+  }
+  if (needsLayerAlpha) {
+    canvas.restore();
+  }
+}
+
 Path buildSmoothStrokePath(List<StrokePoint> points) {
   final path = Path();
   if (points.isEmpty) {
@@ -332,7 +857,8 @@ List<double> computeRibbonHalfWidths(
   if (n == 0) {
     return const <double>[];
   }
-  final halfBase = math.max(baseWidth * 0.5, 0.25);
+  final safeBaseWidth = baseWidth.isFinite ? math.max(baseWidth, 0.5) : 3.0;
+  final halfBase = math.max(safeBaseWidth * 0.5, 0.25);
   if (brushProfile == BrushProfile.highlighter) {
     return List<double>.filled(n, halfBase);
   }
@@ -342,26 +868,34 @@ List<double> computeRibbonHalfWidths(
   for (var i = 1; i < n; i++) {
     final dx = points[i].x - points[i - 1].x;
     final dy = points[i].y - points[i - 1].y;
-    final dist = math.sqrt(dx * dx + dy * dy);
+    final distSq = dx * dx + dy * dy;
+    final dist = distSq.isFinite && distSq > 0.0 ? math.sqrt(distSq) : 0.0;
     arcLengths[i] = arcLengths[i - 1] + dist;
     final rawDt = (points[i].timestampMs - points[i - 1].timestampMs).abs();
-    rawSpeeds[i] = rawDt == 0 ? (i > 1 ? rawSpeeds[i - 1] : dist / 8.0) : dist / rawDt;
+    final dtMs = rawDt == 0
+        ? 8.333
+        : rawDt.toDouble().clamp(2.0, 64.0).toDouble();
+    final speed = dist / dtMs;
+    rawSpeeds[i] = speed.isFinite ? speed.clamp(0.0, 8.0).toDouble() : 0.0;
   }
   final totalLength = arcLengths.last;
   if (n >= 2) {
     rawSpeeds[0] = rawSpeeds[1];
   }
 
-  final safeCurve = pressureCurve.clamp(0.25, 3.0);
-  final safeVelocity = velocityTaper.clamp(0.0, 1.0);
-  final safeTilt = tiltShading.clamp(0.0, 1.0);
-  final taperDist = math.min(totalLength * 0.22, math.max(baseWidth * 4.5, 16.0));
+  final safeCurve =
+      pressureCurve.isFinite ? pressureCurve.clamp(0.25, 3.0) : 1.0;
+  final safeVelocity =
+      velocityTaper.isFinite ? velocityTaper.clamp(0.0, 1.0) : 0.0;
+  final safeTilt = tiltShading.isFinite ? tiltShading.clamp(0.0, 1.0) : 0.0;
+  final taperDist =
+      math.min(totalLength * 0.22, math.max(safeBaseWidth * 4.5, 16.0));
   const nibAngle = math.pi / 4.0;
 
   final halfWidths = List<double>.filled(n, halfBase);
   for (var i = 0; i < n; i++) {
     final p = points[i];
-    final pressure = p.pressure.clamp(0.05, 1.0);
+    final pressure = p.pressure.isFinite ? p.pressure.clamp(0.05, 1.0) : 0.5;
     final curvedPressure = math.pow(pressure, safeCurve).toDouble();
 
     // 3-point moving average velocity suppresses jittery timestamps.
@@ -375,7 +909,8 @@ List<double> computeRibbonHalfWidths(
     final prev = points[i == 0 ? 0 : i - 1];
     final next = points[i == n - 1 ? n - 1 : i + 1];
     final tangentAngle = math.atan2(next.y - prev.y, next.x - prev.x);
-    final tiltNorm = (p.tilt.abs() / (math.pi * 0.5)).clamp(0.0, 1.0);
+    final safeTiltVal = p.tilt.isFinite ? p.tilt : 0.0;
+    final tiltNorm = (safeTiltVal.abs() / (math.pi * 0.5)).clamp(0.0, 1.0);
     final nibAlignment = math.sin((tangentAngle - nibAngle)).abs();
 
     double widthScale;
@@ -416,9 +951,16 @@ List<double> computeRibbonHalfWidths(
     }
 
     final hw = (halfBase * widthScale)
-        .clamp(0.25, math.max(baseWidth * 1.35, 1.0))
+        .clamp(0.25, math.max(safeBaseWidth * 1.35, 1.0))
         .toDouble();
-    halfWidths[i] = hw.isFinite ? hw : halfBase;
+    final safeHw = hw.isFinite ? hw : halfBase;
+    if (i == 0) {
+      halfWidths[i] = safeHw;
+    } else {
+      // Gentle low-pass filter prevents abrupt pinch/blob width jumps while preserving taper swells.
+      final filtered = halfWidths[i - 1] + (safeHw - halfWidths[i - 1]) * 0.85;
+      halfWidths[i] = filtered.isFinite ? filtered : safeHw;
+    }
   }
 
   return halfWidths;
@@ -775,14 +1317,6 @@ void drawStrokePoints(
           ? BrushProfile.highlighter
           : BrushProfile.ballpoint);
 
-  final needsSaveLayer = layerOpacity < 1.0 && bounds != null;
-  if (needsSaveLayer) {
-    canvas.saveLayer(
-      bounds,
-      Paint()..color = const Color(0xFFFFFFFF).withValues(alpha: layerOpacity),
-    );
-  }
-
   final isHighlighter = toolType == StrokeToolType.highlighter ||
       effectiveProfile == BrushProfile.highlighter;
   final blendMode = isHighlighter
@@ -791,6 +1325,13 @@ void drawStrokePoints(
   final color = Color(colorValue).withValues(alpha: opacity);
 
   if (shapeKind != null && points.length >= 2) {
+    final needsSaveLayer = layerOpacity < 1.0 && bounds != null;
+    if (needsSaveLayer) {
+      canvas.saveLayer(
+        bounds,
+        Paint()..color = const Color(0xFFFFFFFF).withValues(alpha: layerOpacity),
+      );
+    }
     _drawSnappedShape(
       canvas,
       points,
@@ -801,74 +1342,32 @@ void drawStrokePoints(
       strokePattern: strokePattern,
       blendMode: blendMode,
     );
-  } else if (points.length == 1) {
-    final p0 = points.first;
-    final dotPaint = Paint()
-      ..color = color
-      ..style = PaintingStyle.fill
-      ..blendMode = blendMode
-      ..isAntiAlias = true;
-    canvas.drawCircle(Offset(p0.x, p0.y), baseWidth * 0.5, dotPaint);
-  } else if (strokePattern == StrokePattern.dashed) {
-    _drawPatternedPolyline(
-      canvas,
-      points,
-      color: color,
-      baseWidth: baseWidth,
-      brushProfile: effectiveProfile,
-      smoothing: smoothing,
-      pressureCurve: pressureCurve,
-      velocityTaper: velocityTaper,
-      tiltShading: tiltShading,
-      blendMode: blendMode,
-      isDotted: false,
-    );
-  } else if (strokePattern == StrokePattern.dotted) {
-    _drawPatternedPolyline(
-      canvas,
-      points,
-      color: color,
-      baseWidth: baseWidth,
-      brushProfile: effectiveProfile,
-      smoothing: smoothing,
-      pressureCurve: pressureCurve,
-      velocityTaper: velocityTaper,
-      tiltShading: tiltShading,
-      blendMode: blendMode,
-      isDotted: true,
-    );
-  } else {
-    final ribbon = buildRibbonPolygon(
-      points,
-      baseWidth: baseWidth,
-      brushProfile: effectiveProfile,
-      smoothing: smoothing,
-      pressureCurve: pressureCurve,
-      velocityTaper: velocityTaper,
-      tiltShading: tiltShading,
-    );
-    if (ribbon != null) {
-      final path = buildRibbonPath(ribbon);
-      final fillPaint = Paint()
-        ..color = color
-        ..style = PaintingStyle.fill
-        ..blendMode = blendMode
-        ..isAntiAlias = true;
-      canvas.drawPath(path, fillPaint);
-    } else {
-      final p0 = points.first;
-      final dotPaint = Paint()
-        ..color = color
-        ..style = PaintingStyle.fill
-        ..blendMode = blendMode
-        ..isAntiAlias = true;
-      canvas.drawCircle(Offset(p0.x, p0.y), baseWidth * 0.5, dotPaint);
+    if (needsSaveLayer) {
+      canvas.restore();
     }
+    return;
   }
 
-  if (needsSaveLayer) {
-    canvas.restore();
-  }
+  final builder = IncrementalStrokeBuilder.fromPoints(
+    points,
+    baseWidth: baseWidth,
+    brushProfile: effectiveProfile,
+    isHighlighter: isHighlighter,
+    smoothing: smoothing,
+    pressureCurve: pressureCurve,
+    velocityTaper: velocityTaper,
+    tiltShading: tiltShading,
+    strokePattern: strokePattern,
+  );
+  paintBuiltStroke(
+    canvas,
+    builder,
+    colorValue: colorValue,
+    opacity: opacity,
+    layerOpacity: layerOpacity,
+    bounds: bounds,
+    isDarkPaper: isDarkPaper,
+  );
 }
 
 void _drawPatternedPolyline(

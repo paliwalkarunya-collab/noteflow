@@ -55,9 +55,14 @@ class EditorController extends ChangeNotifier {
   final Set<String> _erasedStrokeIdsInDrag = <String>{};
 
   final ValueNotifier<int> _activeStrokeRevision = ValueNotifier<int>(0);
+  final ValueNotifier<bool> isDrawingActiveNotifier = ValueNotifier<bool>(false);
+  final Map<String, ValueNotifier<int>> _pageStrokeRevisions =
+      <String, ValueNotifier<int>>{};
+  String? _lastNotifiedActivePageId;
   final ValueNotifier<double> zoomScaleNotifier = ValueNotifier<double>(1.0);
   final ValueNotifier<int> pageJumpRequestRevision = ValueNotifier<int>(0);
   final List<StrokePoint> _activePoints = <StrokePoint>[];
+  IncrementalStrokeBuilder? _activeStrokeBuilder;
   final List<Offset> _activeLassoLoop = <Offset>[];
 
   int _currentPageIndex = 0;
@@ -153,6 +158,70 @@ class EditorController extends ChangeNotifier {
   String? _activeStrokeLayerId;
 
   Listenable get activeStrokeListenable => _activeStrokeRevision;
+
+  Listenable activeStrokeListenableForPage(String pageId) {
+    return _pageStrokeRevisions.putIfAbsent(
+      pageId,
+      () => ValueNotifier<int>(0),
+    );
+  }
+
+  /// Paints the live in-progress stroke directly from the O(1) incremental
+  /// curve builder (or snapped shape preview when Hold-to-Shape fired).
+  void paintActiveStroke(
+    Canvas canvas,
+    Size size, {
+    required double layerOpacity,
+    required bool isDarkPaper,
+  }) {
+    final toolType = _activeStrokeToolType;
+    final colorValue = _activeStrokeColorValue;
+    final baseWidth = _activeStrokeBaseWidth;
+    final opacity = _activeStrokeOpacity;
+    if (toolType == null ||
+        colorValue == null ||
+        baseWidth == null ||
+        opacity == null) {
+      return;
+    }
+
+    final snapped = _snappedShapeCurrent;
+    if (snapped != null) {
+      drawStrokePoints(
+        canvas,
+        snapped.points,
+        toolType: toolType,
+        colorValue: colorValue,
+        baseWidth: baseWidth,
+        opacity: opacity,
+        brushProfile: _activeStrokeBrushProfile,
+        smoothing: _activeStrokeSmoothing,
+        pressureCurve: _activeStrokePressureCurve,
+        velocityTaper: _activeStrokeVelocityTaper,
+        tiltShading: _activeStrokeTiltShading,
+        strokePattern: _activeStrokePattern,
+        shapeKind: snapped.kind,
+        layerOpacity: layerOpacity,
+        bounds: Offset.zero & size,
+        isDarkPaper: isDarkPaper,
+      );
+      return;
+    }
+
+    final builder = _activeStrokeBuilder;
+    if (builder == null || builder.isEmpty) {
+      return;
+    }
+    paintBuiltStroke(
+      canvas,
+      builder,
+      colorValue: colorValue,
+      opacity: opacity,
+      layerOpacity: layerOpacity,
+      bounds: Offset.zero & size,
+      isDarkPaper: isDarkPaper,
+    );
+  }
   List<StrokePoint> get activeStrokePoints =>
       _snappedShapeCurrent?.points ?? _activePoints;
   StrokeToolType? get activeStrokeToolType => _activeStrokeToolType;
@@ -512,6 +581,7 @@ class EditorController extends ChangeNotifier {
     _activeStrokePageId = null;
     _activeStrokeLayerId = null;
     _activePoints.clear();
+    _activeStrokeBuilder = null;
   }
 
   void _clearEraseDragState({bool rollback = false}) {
@@ -577,8 +647,42 @@ class EditorController extends ChangeNotifier {
     );
   }
 
-  void _bumpActiveStroke() {
+  void _syncDrawingActiveFlag() {
+    if (_disposed) {
+      return;
+    }
+    final active = hasActiveStroke || isDrawingLassoLoop || isDrawingTape;
+    if (isDrawingActiveNotifier.value != active) {
+      isDrawingActiveNotifier.value = active;
+    }
+  }
+
+  void _bumpActiveStroke({String? pageId}) {
+    if (_disposed) {
+      return;
+    }
+    _syncDrawingActiveFlag();
     _activeStrokeRevision.value++;
+    final targetPageId = pageId ??
+        _activeStrokePageId ??
+        _tapeDragPageId ??
+        _eraseDragPageId ??
+        _selectedElementPageId ??
+        currentPage?.id;
+    if (targetPageId != null) {
+      final targetNotifier = _pageStrokeRevisions[targetPageId];
+      if (targetNotifier != null) {
+        targetNotifier.value++;
+      }
+    }
+    final prevPageId = _lastNotifiedActivePageId;
+    if (prevPageId != null && prevPageId != targetPageId) {
+      final prevNotifier = _pageStrokeRevisions[prevPageId];
+      if (prevNotifier != null) {
+        prevNotifier.value++;
+      }
+    }
+    _lastNotifiedActivePageId = targetPageId;
   }
 
   bool get canDrawOnActiveLayer {
@@ -1625,6 +1729,16 @@ class EditorController extends ChangeNotifier {
 
     _snappedShapeInitial = null;
     _snappedShapeCurrent = null;
+    _activeStrokeBuilder = IncrementalStrokeBuilder(
+      baseWidth: strokeWidth,
+      brushProfile: cfg.profile,
+      isHighlighter: _activeTool == StrokeToolType.highlighter,
+      smoothing: cfg.smoothing,
+      pressureCurve: cfg.pressureCurve,
+      velocityTaper: cfg.velocityTaper,
+      tiltShading: cfg.tiltShading,
+      strokePattern: cfg.pattern,
+    )..addPoint(point);
     _activePoints
       ..clear()
       ..add(point);
@@ -1642,7 +1756,7 @@ class EditorController extends ChangeNotifier {
     _activeStrokePageId = page.id;
     _activeStrokeLayerId = layer.id;
     _scheduleHoldTimer(localPosition);
-    _bumpActiveStroke();
+    _bumpActiveStroke(pageId: page.id);
   }
 
   void updateStroke(
@@ -1706,11 +1820,11 @@ class EditorController extends ChangeNotifier {
         _snappedShapeInitial!,
         localPosition,
       );
-      _bumpActiveStroke();
+      _bumpActiveStroke(pageId: targetPageId);
       return;
     }
 
-    _activePoints.add(point);
+    final accepted = _activeStrokeBuilder?.addPoint(point) ?? true;
     final anchor = _holdAnchor;
     if (_holdToShapeEnabled &&
         (anchor == null ||
@@ -1718,10 +1832,14 @@ class EditorController extends ChangeNotifier {
                 holdToShapeMoveRadius)) {
       _scheduleHoldTimer(localPosition);
     }
-    _bumpActiveStroke();
+    if (!accepted) {
+      return;
+    }
+    _activePoints.add(point);
+    _bumpActiveStroke(pageId: targetPageId);
   }
 
-  void endStroke() {
+  void endStroke({Offset? localPosition, PointerEvent? event}) {
     if (_isTapeMode || isDrawingTape) {
       final start = _tapeDragStart;
       final end = _tapeDragCurrent;
@@ -1794,12 +1912,28 @@ class EditorController extends ChangeNotifier {
     final targetPageId = _activeStrokePageId;
     final targetLayerId = _activeStrokeLayerId;
     final snapped = _snappedShapeCurrent;
+    if (localPosition != null &&
+        event != null &&
+        snapped == null &&
+        _activeStrokeBuilder != null &&
+        _activePoints.isNotEmpty) {
+      final finalPoint = StrokePoint(
+        x: localPosition.dx,
+        y: localPosition.dy,
+        pressure: event.pressure > 0 ? event.pressure : 0.5,
+        tilt: event.tilt,
+        timestampMs: event.timeStamp.inMilliseconds,
+      );
+      if (_activeStrokeBuilder!.addPoint(finalPoint)) {
+        _activePoints.add(finalPoint);
+      }
+    }
     final rawCopy = _activePoints.isEmpty
         ? const <StrokePoint>[]
         : List<StrokePoint>.unmodifiable(_activePoints);
 
     _clearActiveStrokeState();
-    _bumpActiveStroke();
+    _bumpActiveStroke(pageId: targetPageId);
 
     if (id == null ||
         toolType == null ||
@@ -4040,6 +4174,11 @@ class EditorController extends ChangeNotifier {
     _clearLassoDragState();
     _clearTapeDragState();
     _activeStrokeRevision.dispose();
+    isDrawingActiveNotifier.dispose();
+    for (final notifier in _pageStrokeRevisions.values) {
+      notifier.dispose();
+    }
+    _pageStrokeRevisions.clear();
     zoomScaleNotifier.dispose();
     pageJumpRequestRevision.dispose();
     super.dispose();
