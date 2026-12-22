@@ -193,11 +193,24 @@ void main() {
         expect(afterAdd[2].paperColorValue, 0xFFFBF7EE);
         expect(afterAdd[2].template, PaperTemplate.lined);
         expect(find.text('3 / 3'), findsOneWidget);
+        // Viewport virtualization mounts only visible ± 1 pages (Pages 2 & 3).
         expect(
           find.byWidgetPredicate(
             (Widget w) => w is CustomPaint && w.painter is InkCanvasPainter,
           ),
-          findsNWidgets(3),
+          findsNWidgets(2),
+        );
+        expect(
+          find.byKey(ValueKey<String>('page-surface-${afterAdd[0].id}')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(ValueKey<String>('page-surface-${afterAdd[1].id}')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(ValueKey<String>('page-surface-${afterAdd[2].id}')),
+          findsOneWidget,
         );
       },
     );

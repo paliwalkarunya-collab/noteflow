@@ -52,10 +52,32 @@ class NoteflowController extends ChangeNotifier {
   AppSettings _settings = AppSettings();
   bool _isLoading = false;
   bool _disposed = false;
+  bool _isWritingActive = false;
   LibraryFilterType _filterType = LibraryFilterType.all;
   String? _selectedFolderId;
   String? _selectedTag;
   String _searchQuery = '';
+
+  bool get isWritingActive => _isWritingActive;
+
+  void setWritingActive(bool active) {
+    if (_disposed || _isWritingActive == active) {
+      return;
+    }
+    _isWritingActive = active;
+    repository.setWritingActive(active);
+    if (active) {
+      _driveSyncService.deferPendingSync();
+    }
+  }
+
+  void notifyWritingActivity() {
+    if (_disposed) {
+      return;
+    }
+    repository.notifyWritingActivity();
+    _driveSyncService.deferPendingSync();
+  }
 
   List<Notebook> get notebooks => List<Notebook>.unmodifiable(_notebooks);
   List<Notebook> get activeNotebooks => List<Notebook>.unmodifiable(
@@ -322,6 +344,7 @@ class NoteflowController extends ChangeNotifier {
       updated.id,
       settingsProvider: () => _settings,
       notebookLookup: findNotebook,
+      isBusy: () => _isWritingActive,
     );
     _persistAndNotify();
   }

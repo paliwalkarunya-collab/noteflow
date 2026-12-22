@@ -144,7 +144,7 @@ class EditorScreen extends StatefulWidget {
 }
 
 class _EditorScreenState extends State<EditorScreen>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   static const Size _infiniteCanvasSize = Size(4000, 4000);
   static const double _pageGap = 10.0;
   static const double _footerHeight = 52.0;
@@ -166,13 +166,16 @@ class _EditorScreenState extends State<EditorScreen>
   final Map<String, Uint8List?> _sharedImageBytesCache =
       <String, Uint8List?>{};
   String? _lastObservedPageId;
-  String? _lastObservedPageSignature;
 
   final Set<int> _viewportDownPointers = <int>{};
   final Set<int> _downPointers = <int>{};
   final Set<int> _activeTouchPointers = <int>{};
   final Set<int> _blockedTouchPointers = <int>{};
   final ValueNotifier<bool> _viewportLockedNotifier = ValueNotifier<bool>(false);
+  final ValueNotifier<({int start, int end})> _visiblePageRangeNotifier =
+      ValueNotifier<({int start, int end})>((start: 0, end: 1));
+  final ValueNotifier<int> _structureRevision = ValueNotifier<int>(0);
+  int _lastStructureSignature = 0;
   bool _stylusActive = false;
   int? _activePointerId;
   bool _activePointerIsStylus = false;
@@ -183,6 +186,7 @@ class _EditorScreenState extends State<EditorScreen>
   List<_PageLayoutMetric> _pageMetrics = const <_PageLayoutMetric>[];
   Size _lastViewportSize = const Size(800, 600);
   double _lastTotalStackHeight = 0.0;
+  int? _pendingPageJumpIndex;
   bool _isSyncingScrollPage = false;
   bool _isImportingPdf = false;
   bool _isScanningDocument = false;
@@ -206,6 +210,7 @@ class _EditorScreenState extends State<EditorScreen>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _activeNotebookId = widget.notebookId;
     widget.controller.ensureOpenNotebookTab(_activeNotebookId, notify: false);
     _ocrService = widget.imageOcrService ?? const MethodChannelImageOcrService();
@@ -216,11 +221,20 @@ class _EditorScreenState extends State<EditorScreen>
         PageSearchIndexer(
           noteflowController: widget.controller,
           ocrService: _ocrService,
+          isWritingActive: () =>
+              _editorController.isDrawingActiveNotifier.value ||
+              _activePointerId != null,
         );
     _editorController = _createEditorController(
       _activeNotebookId,
       initialPageIndex: widget.initialPageIndex,
     );
+    _visiblePageRangeNotifier.value = (
+      start: math.max(0, widget.initialPageIndex - 1),
+      end: widget.initialPageIndex + 1,
+    );
+    _lastStructureSignature = _computeStructureSignature();
+    widget.controller.addListener(_onStructureSourceChanged);
     _syncObservedPageForSearch(scheduleIfDirty: false);
     _transformationController = _StylusLockableTransformationController()
       ..addListener(_onTransformChanged);
@@ -248,8 +262,81 @@ class _EditorScreenState extends State<EditorScreen>
     return controller;
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      widget.controller.setWritingActive(false);
+      unawaited(widget.controller.flush());
+    }
+  }
+
+  int _computeStructureSignature() {
+    final nb = _editorController.notebook;
+    if (nb == null || nb.isTrashed) {
+      return Object.hash(nb?.id, nb?.isTrashed);
+    }
+    final settings = widget.controller.settings;
+    final pages = nb.pages;
+    var pageHash = pages.length;
+    for (var i = 0; i < pages.length; i++) {
+      final p = pages[i];
+      pageHash = Object.hash(
+        pageHash,
+        p.id,
+        p.canvasMode,
+        p.pageSize,
+        p.customWidth,
+        p.customHeight,
+        p.rotationQuarterTurns,
+        p.pdfDocumentId,
+        p.pdfPageNumber,
+        p.template,
+        p.paperColorValue,
+      );
+    }
+    return Object.hashAll(<Object?>[
+      nb.id,
+      pageHash,
+      nb.audioNotes.length,
+      settings.toolbarDockEdge,
+      settings.applePencilOnly,
+      settings.smartPdfDarkMode,
+      Object.hashAll(widget.controller.openNotebookIds),
+      _editorController.isLayersDrawerOpen,
+      _editorController.isOutlineDrawerOpen,
+      _editorController.isStudyTimerOpen,
+      _editorController.isAudioBarOpen,
+      _editorController.isPanMode,
+      _editorController.isLassoMode,
+      _editorController.isTapeMode,
+      _editorController.isTextMode,
+      _editorController.selectedImageId,
+      _editorController.selectedTextBoxId,
+      _editorController.selectedElementGroupId,
+      _editorController.selectedElementPageId,
+      _editorController.activeLayerId,
+      _editorController.activeAudioPageId,
+      _editorController.lassoSelection != null,
+    ]);
+  }
+
+  void _onStructureSourceChanged() {
+    if (!mounted) {
+      return;
+    }
+    final nextSig = _computeStructureSignature();
+    if (nextSig != _lastStructureSignature) {
+      _lastStructureSignature = nextSig;
+      _structureRevision.value++;
+    }
+  }
+
   void _onEditorCommittedStateChanged() {
     _syncObservedPageForSearch(scheduleIfDirty: true);
+    _onStructureSourceChanged();
   }
 
   void _syncObservedPageForSearch({required bool scheduleIfDirty}) {
@@ -258,18 +345,14 @@ class _EditorScreenState extends State<EditorScreen>
       return;
     }
     final prevPageId = _lastObservedPageId;
-    if (prevPageId != null && prevPageId != page.id && scheduleIfDirty) {
-      // Index previous page off active drawing frame on page switch.
+    _lastObservedPageId = page.id;
+    if (!scheduleIfDirty) {
+      return;
+    }
+    if (prevPageId != null && prevPageId != page.id) {
       _searchIndexer.scheduleIndexPage(_activeNotebookId, prevPageId);
     }
-    final sig = computePageSearchSignature(page);
-    if (_lastObservedPageId != page.id || _lastObservedPageSignature != sig) {
-      _lastObservedPageId = page.id;
-      _lastObservedPageSignature = sig;
-      if (scheduleIfDirty && PageSearchIndexer.needsIndexing(page)) {
-        _searchIndexer.scheduleIndexPage(_activeNotebookId, page.id);
-      }
-    }
+    _searchIndexer.scheduleIndexPage(_activeNotebookId, page.id);
   }
 
   Future<void> _switchToNotebook(
@@ -298,12 +381,16 @@ class _EditorScreenState extends State<EditorScreen>
     _pictureCache.clear();
     _sharedImageBytesCache.clear();
     _lastObservedPageId = null;
-    _lastObservedPageSignature = null;
     setState(() {
       _activeNotebookId = notebookId;
       _editorController = _createEditorController(
         notebookId,
         initialPageIndex: initialPageIndex,
+      );
+      _lastStructureSignature = _computeStructureSignature();
+      _visiblePageRangeNotifier.value = (
+        start: math.max(0, initialPageIndex - 1),
+        end: initialPageIndex + 1,
       );
       _syncObservedPageForSearch(scheduleIfDirty: false);
       _hasInitializedViewport = false;
@@ -1018,6 +1105,9 @@ class _EditorScreenState extends State<EditorScreen>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    widget.controller.setWritingActive(false);
+    widget.controller.removeListener(_onStructureSourceChanged);
     _applePencilService.detach();
     _toggleColorPaletteSignal.dispose();
     _pageJumpAnimController.removeListener(_onPageJumpAnimationTick);
@@ -1025,6 +1115,8 @@ class _EditorScreenState extends State<EditorScreen>
     _transformationController.removeListener(_onTransformChanged);
     _transformationController.dispose();
     _viewportLockedNotifier.dispose();
+    _visiblePageRangeNotifier.dispose();
+    _structureRevision.dispose();
     _pictureCache.dispose();
     _sharedImageBytesCache.clear();
     _studyTimerController.dispose();
@@ -1080,12 +1172,16 @@ class _EditorScreenState extends State<EditorScreen>
     if (!mounted) {
       return;
     }
-    final nextMatrix = _targetMatrixForPageIndex(
-      _editorController.currentPageIndex,
-    );
+    final targetIndex = _editorController.currentPageIndex;
+    if (targetIndex >= _pageMetrics.length) {
+      _pendingPageJumpIndex = targetIndex;
+      return;
+    }
+    final nextMatrix = _targetMatrixForPageIndex(targetIndex);
     if (nextMatrix == null) {
       return;
     }
+    _pendingPageJumpIndex = null;
     _pageJumpAnimController.stop();
     _pageJumpAnimation = Matrix4Tween(
       begin: Matrix4.copy(_transformationController.value),
@@ -1101,16 +1197,84 @@ class _EditorScreenState extends State<EditorScreen>
       ..forward();
   }
 
+  static ({int start, int end}) _computeVisiblePageRange(
+    Matrix4 matrix,
+    Size viewportSize,
+    List<_PageLayoutMetric> metrics,
+  ) {
+    if (metrics.isEmpty) {
+      return (start: 0, end: -1);
+    }
+    final scale = math.max(0.1, matrix.getMaxScaleOnAxis());
+    final visibleTop = -matrix.storage[13] / scale;
+    final visibleBottom = visibleTop + viewportSize.height / scale;
+    var first = -1;
+    var last = -1;
+    for (var i = 0; i < metrics.length; i++) {
+      final m = metrics[i];
+      final bottom = m.top + m.height;
+      if (bottom >= visibleTop && m.top <= visibleBottom) {
+        if (first == -1) {
+          first = i;
+        }
+        last = i;
+      } else if (first != -1 && m.top > visibleBottom) {
+        break;
+      }
+    }
+    if (first == -1) {
+      first = 0;
+      last = 0;
+    }
+    return (
+      start: math.max(0, first - 1),
+      end: math.min(metrics.length - 1, last + 1),
+    );
+  }
+
+  void _prunePictureCacheToWindow(
+    List<_PageLayoutMetric> metrics,
+    ({int start, int end}) range,
+  ) {
+    if (metrics.isEmpty || range.end < range.start) {
+      _pictureCache.clear();
+      return;
+    }
+    final lo = range.start.clamp(0, metrics.length - 1);
+    final hi = range.end.clamp(0, metrics.length - 1);
+    final validLayerIds = <String>{};
+    for (var i = lo; i <= hi; i++) {
+      for (final l in metrics[i].page.layers) {
+        validLayerIds.add(l.id);
+      }
+    }
+    _pictureCache.retainLayerIds(validLayerIds);
+  }
+
   void _onTransformChanged() {
     final matrix = _transformationController.value;
     final scale = matrix.getMaxScaleOnAxis();
     _editorController.setZoomScale(scale);
 
-    if (_isSyncingScrollPage || _pageMetrics.isEmpty) {
+    if (_pageMetrics.isEmpty) {
       return;
     }
     final pages = _editorController.pages;
     if (pages.length == 1 && pages.first.canvasMode == CanvasMode.infiniteCanvas) {
+      return;
+    }
+    final nextRange = _computeVisiblePageRange(
+      matrix,
+      _lastViewportSize,
+      _pageMetrics,
+    );
+    final prevRange = _visiblePageRangeNotifier.value;
+    if (nextRange.start != prevRange.start || nextRange.end != prevRange.end) {
+      _visiblePageRangeNotifier.value = nextRange;
+      _prunePictureCacheToWindow(_pageMetrics, nextRange);
+    }
+
+    if (_isSyncingScrollPage) {
       return;
     }
     final viewportCenterY =
@@ -1299,6 +1463,7 @@ class _EditorScreenState extends State<EditorScreen>
       _activePointerIsStylus = false;
       _setStylusViewportLocked(false);
       _editorController.endStroke();
+      widget.controller.setWritingActive(false);
     } else {
       _syncViewportLock();
     }
@@ -1313,6 +1478,7 @@ class _EditorScreenState extends State<EditorScreen>
       _activePointerIsStylus = false;
       _setStylusViewportLocked(false);
       _editorController.cancelStroke();
+      widget.controller.setWritingActive(false);
     } else {
       _syncViewportLock();
     }
@@ -1487,6 +1653,8 @@ class _EditorScreenState extends State<EditorScreen>
     _activePointerId = event.pointer;
     _activePointerIsStylus = stylus;
     _setStylusViewportLocked(pencilOnly && stylus);
+    widget.controller.setWritingActive(true);
+    _searchIndexer.notifyWritingActivity();
     _editorController.startStroke(
       event.localPosition,
       event,
@@ -1593,6 +1761,7 @@ class _EditorScreenState extends State<EditorScreen>
         localPosition: event.localPosition,
         event: event,
       );
+      widget.controller.setWritingActive(false);
     }
   }
 
@@ -1608,6 +1777,7 @@ class _EditorScreenState extends State<EditorScreen>
       _activePointerIsStylus = false;
       _setStylusViewportLocked(false);
       _editorController.cancelStroke();
+      widget.controller.setWritingActive(false);
     }
   }
 
@@ -1774,10 +1944,7 @@ class _EditorScreenState extends State<EditorScreen>
     _handleFillColor = tokens.modalSurface;
 
     return AnimatedBuilder(
-      animation: Listenable.merge(<Listenable>[
-        widget.controller,
-        _editorController,
-      ]),
+      animation: _structureRevision,
       builder: (BuildContext context, _) {
         final notebook = _editorController.notebook;
         final pages = _editorController.pages;
@@ -1809,11 +1976,8 @@ class _EditorScreenState extends State<EditorScreen>
           );
         }
 
-        // Keep cached baked pictures across all pages of this notebook.
-        _pictureCache.retainLayerIds(<String>{
-          for (final p in pages)
-            for (final l in p.layers) l.id,
-        });
+        // Keep cached baked pictures bounded to the visible ± 1 page window.
+        _prunePictureCacheToWindow(_pageMetrics, _visiblePageRangeNotifier.value);
 
         final dockEdge = widget.controller.settings.toolbarDockEdge;
         final isVerticalRail = dockEdge == ToolbarDockEdge.left ||
@@ -1823,26 +1987,34 @@ class _EditorScreenState extends State<EditorScreen>
               ? const EdgeInsets.symmetric(horizontal: 4, vertical: 6)
               : const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
           child: RepaintBoundary(
-            child: DockableToolbar(
-              noteflowController: widget.controller,
-              editorController: _editorController,
-              onBack: _handleBack,
-              onResetZoom: _resetZoom,
-              onOpenPageGrid: () => setState(() => _isPageGridOpen = true),
-              onInsertImage: () => unawaited(_handleInsertImage()),
-              onCameraScan: () => unawaited(_handleCameraScan()),
-              onRecordOnPage: () {
-                final cur = _editorController.currentPage;
-                if (cur != null) {
-                  _openPageAudioBar(
-                    cur,
-                    _editorController.currentPageIndex,
-                    autoStartRecording: true,
-                  );
-                }
+            child: ListenableBuilder(
+              listenable: Listenable.merge(<Listenable>[
+                widget.controller,
+                _editorController,
+              ]),
+              builder: (BuildContext context, _) {
+                return DockableToolbar(
+                  noteflowController: widget.controller,
+                  editorController: _editorController,
+                  onBack: _handleBack,
+                  onResetZoom: _resetZoom,
+                  onOpenPageGrid: () => setState(() => _isPageGridOpen = true),
+                  onInsertImage: () => unawaited(_handleInsertImage()),
+                  onCameraScan: () => unawaited(_handleCameraScan()),
+                  onRecordOnPage: () {
+                    final cur = _editorController.currentPage;
+                    if (cur != null) {
+                      _openPageAudioBar(
+                        cur,
+                        _editorController.currentPageIndex,
+                        autoStartRecording: true,
+                      );
+                    }
+                  },
+                  resolveStampCenter: _resolveStampCenterForPage,
+                  toggleColorPaletteListenable: _toggleColorPaletteSignal,
+                );
               },
-              resolveStampCenter: _resolveStampCenterForPage,
-              toggleColorPaletteListenable: _toggleColorPaletteSignal,
             ),
           ),
         );
@@ -1891,17 +2063,26 @@ class _EditorScreenState extends State<EditorScreen>
                           maxWidth: math.max(120.0, stageSize.width - 24.0),
                         ),
                         child: RepaintBoundary(
-                          child: PageControlsBar(
-                            editorController: _editorController,
-                            onInsertPdf: _handleInsertPdfPages,
-                            showSmartPdfDarkToggle: page.isPdfPage &&
-                                tokens.mode == AppThemeMode.oledDark,
-                            smartPdfDarkMode:
-                                widget.controller.settings.smartPdfDarkMode,
-                            onToggleSmartPdfDarkMode: () => widget.controller
-                                .setSmartPdfDarkMode(
-                              !widget.controller.settings.smartPdfDarkMode,
-                            ),
+                          child: ListenableBuilder(
+                            listenable: Listenable.merge(<Listenable>[
+                              widget.controller,
+                              _editorController,
+                            ]),
+                            builder: (BuildContext context, _) {
+                              final curPage = _editorController.currentPage ?? page;
+                              return PageControlsBar(
+                                editorController: _editorController,
+                                onInsertPdf: _handleInsertPdfPages,
+                                showSmartPdfDarkToggle: curPage.isPdfPage &&
+                                    tokens.mode == AppThemeMode.oledDark,
+                                smartPdfDarkMode:
+                                    widget.controller.settings.smartPdfDarkMode,
+                                onToggleSmartPdfDarkMode: () => widget.controller
+                                    .setSmartPdfDarkMode(
+                                  !widget.controller.settings.smartPdfDarkMode,
+                                ),
+                              );
+                            },
                           ),
                         ),
                       ),
@@ -1960,36 +2141,50 @@ class _EditorScreenState extends State<EditorScreen>
                       ),
                     ),
                   if (dockEdge == ToolbarDockEdge.floating)
-                    FloatingToolbarHost(
-                      stageSize: stageSize,
-                      noteflowController: widget.controller,
-                      editorController: _editorController,
-                      onBack: _handleBack,
-                      onResetZoom: _resetZoom,
-                      onOpenPageGrid: () => setState(() => _isPageGridOpen = true),
-                      onInsertImage: () => unawaited(_handleInsertImage()),
-                      onCameraScan: () => unawaited(_handleCameraScan()),
-                      onRecordOnPage: () {
-                        final cur = _editorController.currentPage;
-                        if (cur != null) {
-                          _openPageAudioBar(
-                            cur,
-                            _editorController.currentPageIndex,
-                            autoStartRecording: true,
-                          );
-                        }
+                    ListenableBuilder(
+                      listenable: Listenable.merge(<Listenable>[
+                        widget.controller,
+                        _editorController,
+                      ]),
+                      builder: (BuildContext context, _) {
+                        return FloatingToolbarHost(
+                          stageSize: stageSize,
+                          noteflowController: widget.controller,
+                          editorController: _editorController,
+                          onBack: _handleBack,
+                          onResetZoom: _resetZoom,
+                          onOpenPageGrid: () =>
+                              setState(() => _isPageGridOpen = true),
+                          onInsertImage: () => unawaited(_handleInsertImage()),
+                          onCameraScan: () => unawaited(_handleCameraScan()),
+                          onRecordOnPage: () {
+                            final cur = _editorController.currentPage;
+                            if (cur != null) {
+                              _openPageAudioBar(
+                                cur,
+                                _editorController.currentPageIndex,
+                                autoStartRecording: true,
+                              );
+                            }
+                          },
+                          resolveStampCenter: _resolveStampCenterForPage,
+                          toggleColorPaletteListenable: _toggleColorPaletteSignal,
+                        );
                       },
-                      resolveStampCenter: _resolveStampCenterForPage,
-                      toggleColorPaletteListenable: _toggleColorPaletteSignal,
                     ),
                   if (_editorController.isLayersDrawerOpen)
                     Positioned(
                       top: 0,
                       bottom: 0,
                       right: 0,
-                      child: LayersDrawer(
-                        editorController: _editorController,
-                        maxWidth: maxDrawerWidth,
+                      child: ListenableBuilder(
+                        listenable: _editorController,
+                        builder: (BuildContext context, _) {
+                          return LayersDrawer(
+                            editorController: _editorController,
+                            maxWidth: maxDrawerWidth,
+                          );
+                        },
                       ),
                     ),
                   if (_editorController.isOutlineDrawerOpen)
@@ -1997,9 +2192,14 @@ class _EditorScreenState extends State<EditorScreen>
                       top: 0,
                       bottom: 0,
                       right: 0,
-                      child: OutlineDrawer(
-                        editorController: _editorController,
-                        maxWidth: maxDrawerWidth,
+                      child: ListenableBuilder(
+                        listenable: _editorController,
+                        builder: (BuildContext context, _) {
+                          return OutlineDrawer(
+                            editorController: _editorController,
+                            maxWidth: maxDrawerWidth,
+                          );
+                        },
                       ),
                     ),
                   if (_editorController.isStudyTimerOpen)
@@ -2452,13 +2652,23 @@ class _EditorScreenState extends State<EditorScreen>
                 width: tokens.hairlineWidth,
               ),
             ),
-            child: _buildPageSurface(
-              context,
-              currentPage,
-              0,
-              _infiniteCanvasSize,
-              tokens,
-              true,
+            child: ListenableBuilder(
+              key: ValueKey<String>('page-host-${currentPage.id}'),
+              listenable: _editorController.committedPageListenable(
+                currentPage.id,
+              ),
+              builder: (BuildContext context, _) {
+                final latestPage =
+                    _editorController.currentPage ?? currentPage;
+                return _buildPageSurface(
+                  context,
+                  latestPage,
+                  0,
+                  _infiniteCanvasSize,
+                  tokens,
+                  true,
+                );
+              },
             ),
           );
         } else {
@@ -2511,67 +2721,145 @@ class _EditorScreenState extends State<EditorScreen>
           }
           _pageMetrics = metrics;
           _lastTotalStackHeight = cursorY + _pageGap + _footerHeight;
+          final pendingJump = _pendingPageJumpIndex;
+          if (pendingJump != null && pendingJump < metrics.length) {
+            _pendingPageJumpIndex = null;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted) {
+                return;
+              }
+              _onPageJumpRequested();
+            });
+          } else {
+            final expectedRange = _computeVisiblePageRange(
+              _transformationController.value,
+              viewportSize,
+              metrics,
+            );
+            final currentRange = _visiblePageRangeNotifier.value;
+            if (expectedRange.start != currentRange.start ||
+                expectedRange.end != currentRange.end) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (!mounted) {
+                  return;
+                }
+                final latestRange = _computeVisiblePageRange(
+                  _transformationController.value,
+                  _lastViewportSize,
+                  _pageMetrics,
+                );
+                if (latestRange.start != _visiblePageRangeNotifier.value.start ||
+                    latestRange.end != _visiblePageRangeNotifier.value.end) {
+                  _visiblePageRangeNotifier.value = latestRange;
+                  _prunePictureCacheToWindow(_pageMetrics, latestRange);
+                }
+              });
+            }
+          }
 
           canvasInteractiveChild = SizedBox(
             width: stageWidth,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                for (var i = 0; i < metrics.length; i++) ...<Widget>[
-                  SizedBox(
-                    width: stageWidth,
-                    height: metrics[i].height,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        border: Border(
-                          bottom: BorderSide(
-                            color: tokens.hairlineDivider,
-                            width: tokens.hairlineWidth,
-                          ),
-                        ),
+            child: ValueListenableBuilder<({int start, int end})>(
+              valueListenable: _visiblePageRangeNotifier,
+              builder: (
+                BuildContext context,
+                ({int start, int end}) visibleRange,
+                _,
+              ) {
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    for (var i = 0; i < metrics.length; i++) ...<Widget>[
+                      SizedBox(
+                        width: stageWidth,
+                        height: metrics[i].height,
+                        child: (i >= visibleRange.start &&
+                                i <= visibleRange.end)
+                            ? DecoratedBox(
+                                decoration: BoxDecoration(
+                                  border: Border(
+                                    bottom: BorderSide(
+                                      color: tokens.hairlineDivider,
+                                      width: tokens.hairlineWidth,
+                                    ),
+                                  ),
+                                ),
+                                child: FittedBox(
+                                  fit: BoxFit.fill,
+                                  child: RotatedBox(
+                                    quarterTurns:
+                                        metrics[i].page.rotationQuarterTurns,
+                                    child: ListenableBuilder(
+                                      key: ValueKey<String>(
+                                        'page-host-${metrics[i].page.id}',
+                                      ),
+                                      listenable: _editorController
+                                          .committedPageListenable(
+                                        metrics[i].page.id,
+                                      ),
+                                      builder: (BuildContext context, _) {
+                                        final currentList =
+                                            _editorController.pages;
+                                        final latestPage = i < currentList.length
+                                            ? currentList[i]
+                                            : metrics[i].page;
+                                        return _buildPageSurface(
+                                          context,
+                                          latestPage,
+                                          i,
+                                          metrics[i].surfaceSize,
+                                          tokens,
+                                          false,
+                                        );
+                                      },
+                                    ),
+                                  ),
+                                ),
+                              )
+                            : DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: metrics[i].page.paperColorValue ==
+                                          kThemePaperColorSentinel
+                                      ? tokens.paperSurface
+                                      : Color(metrics[i].page.paperColorValue),
+                                  border: Border(
+                                    bottom: BorderSide(
+                                      color: tokens.hairlineDivider,
+                                      width: tokens.hairlineWidth,
+                                    ),
+                                  ),
+                                ),
+                              ),
                       ),
-                      child: FittedBox(
-                        fit: BoxFit.fill,
-                        child: RotatedBox(
-                          quarterTurns: metrics[i].page.rotationQuarterTurns,
-                          child: _buildPageSurface(
-                            context,
-                            metrics[i].page,
-                            i,
-                            metrics[i].surfaceSize,
-                            tokens,
-                            false,
+                      if (i < metrics.length - 1)
+                        const SizedBox(height: _pageGap),
+                    ],
+                    const SizedBox(height: _pageGap),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: SizedBox(
+                        height: _footerHeight,
+                        child: Center(
+                          child: OutlinedButton.icon(
+                            onPressed: _editorController.addPage,
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size(180, 44),
+                              side: BorderSide(
+                                color: tokens.hairlineDivider,
+                                width: tokens.hairlineWidth,
+                              ),
+                              backgroundColor: tokens.cardSurface,
+                            ),
+                            icon: const Icon(Icons.add, size: 18),
+                            label: const Text('+ Add Next Page'),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                  if (i < metrics.length - 1) const SizedBox(height: _pageGap),
-                ],
-                const SizedBox(height: _pageGap),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: SizedBox(
-                    height: _footerHeight,
-                    child: Center(
-                      child: OutlinedButton.icon(
-                        onPressed: _editorController.addPage,
-                        style: OutlinedButton.styleFrom(
-                          minimumSize: const Size(180, 44),
-                          side: BorderSide(
-                            color: tokens.hairlineDivider,
-                            width: tokens.hairlineWidth,
-                          ),
-                          backgroundColor: tokens.cardSurface,
-                        ),
-                        icon: const Icon(Icons.add, size: 18),
-                        label: const Text('+ Add Next Page'),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
+                  ],
+                );
+              },
             ),
           );
         }

@@ -39,16 +39,29 @@ class _CachedLayerPicture {
   }
 }
 
-/// Caches baked [ui.Picture] recordings per committed [NoteLayer] so dense
-/// pages stay at 120fps while drawing live strokes.
+/// Bounded LRU cache of baked [ui.Picture] recordings per committed [NoteLayer]
+/// so dense multi-page notebooks stay at 120fps with capped GPU memory.
 class LayerPictureCache {
+  LayerPictureCache({this.maxEntries = 8}) : assert(maxEntries >= 1);
+
+  final int maxEntries;
   final Map<String, _CachedLayerPicture> _entries =
       <String, _CachedLayerPicture>{};
 
   int cacheHits = 0;
   int cacheMisses = 0;
+  int evictedCount = 0;
 
   int get entryCount => _entries.length;
+
+  void _evictOverflow() {
+    while (_entries.length > maxEntries) {
+      final oldestKey = _entries.keys.first;
+      final removed = _entries.remove(oldestKey);
+      removed?.picture.dispose();
+      evictedCount++;
+    }
+  }
 
   ui.Picture pictureForLayer(
     NoteLayer layer,
@@ -58,11 +71,14 @@ class LayerPictureCache {
     final existing = _entries[layer.id];
     if (existing != null && existing.matches(layer, size, isDarkPaper)) {
       cacheHits++;
+      // Move hit entry to MRU position (Dart Map preserves insertion order).
+      _entries.remove(layer.id);
+      _entries[layer.id] = existing;
       return existing.picture;
     }
 
     cacheMisses++;
-    existing?.picture.dispose();
+    _entries.remove(layer.id)?.picture.dispose();
 
     final recorder = ui.PictureRecorder();
     final canvas = ui.Canvas(recorder, ui.Offset.zero & size);
@@ -91,6 +107,7 @@ class LayerPictureCache {
       size: size,
       isDarkPaper: isDarkPaper,
     );
+    _evictOverflow();
     return picture;
   }
 

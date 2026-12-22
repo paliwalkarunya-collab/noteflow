@@ -35,8 +35,108 @@ class PdfPageBackdrop extends StatefulWidget {
   State<PdfPageBackdrop> createState() => _PdfPageBackdropState();
 }
 
+class _SharedPdfEntry {
+  _SharedPdfEntry({required this.document});
+
+  final PdfDocument document;
+  int refCount = 0;
+}
+
+/// Bounded ref-counted LRU pool so visible pages from the same PDF share one
+/// opened [PdfDocument] instead of opening the entire PDF once per page.
+class _SharedPdfDocumentPool {
+  static const int maxIdleDocs = 4;
+  static final Map<String, _SharedPdfEntry> _entries =
+      <String, _SharedPdfEntry>{};
+  static final Map<String, Future<PdfDocument?>> _inFlight =
+      <String, Future<PdfDocument?>>{};
+
+  static String _cacheKey(PdfStorage storage, String pdfDocumentId) =>
+      '${identityHashCode(storage)}::$pdfDocumentId';
+
+  static Future<PdfDocument?> acquire(
+    PdfStorage pdfStorage,
+    String pdfDocumentId,
+  ) async {
+    final key = _cacheKey(pdfStorage, pdfDocumentId);
+    final existing = _entries[key];
+    if (existing != null) {
+      existing.refCount++;
+      _entries.remove(key);
+      _entries[key] = existing;
+      return existing.document;
+    }
+
+    final pending = _inFlight[key];
+    if (pending != null) {
+      final doc = await pending;
+      if (doc != null) {
+        final entry = _entries[key];
+        if (entry != null) {
+          entry.refCount++;
+        }
+      }
+      return doc;
+    }
+
+    final loadFuture = () async {
+      final bytes = await pdfStorage.loadPdfBytes(pdfDocumentId);
+      if (bytes == null || bytes.isEmpty) {
+        return null;
+      }
+      pdfrxFlutterInitialize();
+      final doc = await PdfDocument.openData(
+        bytes,
+        sourceName: 'noteflow-pdf-$pdfDocumentId',
+        useProgressiveLoading: false,
+      );
+      _entries[key] = _SharedPdfEntry(document: doc);
+      return doc;
+    }();
+    _inFlight[key] = loadFuture;
+
+    try {
+      final doc = await loadFuture;
+      if (doc != null) {
+        final entry = _entries[key];
+        if (entry != null) {
+          entry.refCount++;
+        }
+      }
+      return doc;
+    } finally {
+      _inFlight.remove(key);
+    }
+  }
+
+  static void release(PdfStorage pdfStorage, String pdfDocumentId) {
+    final key = _cacheKey(pdfStorage, pdfDocumentId);
+    final entry = _entries[key];
+    if (entry == null) {
+      return;
+    }
+    if (entry.refCount > 0) {
+      entry.refCount--;
+    }
+    // Evict oldest unused documents when idle cache exceeds limit.
+    final idleKeys = <String>[
+      for (final e in _entries.entries)
+        if (e.value.refCount == 0) e.key,
+    ];
+    final excess = idleKeys.length - maxIdleDocs;
+    for (var i = 0; i < excess; i++) {
+      final removed = _entries.remove(idleKeys[i]);
+      if (removed != null) {
+        unawaited(removed.document.dispose());
+      }
+    }
+  }
+}
+
 class _PdfPageBackdropState extends State<PdfPageBackdrop> {
   PdfDocument? _document;
+  String? _acquiredDocId;
+  PdfStorage? _acquiredStorage;
   bool _isLoading = true;
   String? _errorMessage;
   int _loadGeneration = 0;
@@ -56,24 +156,29 @@ class _PdfPageBackdropState extends State<PdfPageBackdrop> {
     }
   }
 
+  void _releaseAcquired() {
+    final prevId = _acquiredDocId;
+    final prevStorage = _acquiredStorage;
+    _acquiredDocId = null;
+    _acquiredStorage = null;
+    _document = null;
+    if (prevId != null && prevStorage != null) {
+      _SharedPdfDocumentPool.release(prevStorage, prevId);
+    }
+  }
+
   @override
   void dispose() {
     _loadGeneration++;
-    final doc = _document;
-    _document = null;
-    if (doc != null) {
-      unawaited(doc.dispose());
-    }
+    _releaseAcquired();
     super.dispose();
   }
 
   Future<void> _loadDocument() async {
     final generation = ++_loadGeneration;
-    final previous = _document;
-    _document = null;
-    if (previous != null) {
-      unawaited(previous.dispose());
-    }
+    final targetStorage = widget.pdfStorage;
+    final targetId = widget.pdfDocumentId;
+    _releaseAcquired();
 
     if (mounted) {
       setState(() {
@@ -83,11 +188,17 @@ class _PdfPageBackdropState extends State<PdfPageBackdrop> {
     }
 
     try {
-      final bytes = await widget.pdfStorage.loadPdfBytes(widget.pdfDocumentId);
+      final doc = await _SharedPdfDocumentPool.acquire(
+        targetStorage,
+        targetId,
+      );
       if (generation != _loadGeneration || !mounted) {
+        if (doc != null) {
+          _SharedPdfDocumentPool.release(targetStorage, targetId);
+        }
         return;
       }
-      if (bytes == null || bytes.isEmpty) {
+      if (doc == null) {
         setState(() {
           _isLoading = false;
           _errorMessage = 'PDF file unavailable';
@@ -95,23 +206,10 @@ class _PdfPageBackdropState extends State<PdfPageBackdrop> {
         return;
       }
 
-      pdfrxFlutterInitialize();
-      if (generation != _loadGeneration || !mounted) {
-        return;
-      }
-
-      final doc = await PdfDocument.openData(
-        bytes,
-        sourceName: 'noteflow-pdf-${widget.pdfDocumentId}',
-        useProgressiveLoading: false,
-      );
-      if (generation != _loadGeneration || !mounted) {
-        unawaited(doc.dispose());
-        return;
-      }
-
       setState(() {
         _document = doc;
+        _acquiredDocId = targetId;
+        _acquiredStorage = targetStorage;
         _isLoading = false;
         _errorMessage = null;
       });

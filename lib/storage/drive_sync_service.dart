@@ -97,6 +97,10 @@ class DriveSyncService extends ChangeNotifier {
   final Map<String, int> _retryAttempts = <String, int>{};
   Timer? _debounceTimer;
   Timer? _retryTimer;
+  Duration _lastDebounce = const Duration(seconds: 6);
+  bool Function()? _lastIsBusy;
+  AppSettings Function()? _lastSettingsProvider;
+  Notebook? Function(String id)? _lastNotebookLookup;
   bool _isSyncing = false;
   bool _disposed = false;
 
@@ -118,27 +122,19 @@ class DriveSyncService extends ChangeNotifier {
     }
   }
 
-  void queueNotebookSync(
-    String notebookId, {
-    required AppSettings Function() settingsProvider,
-    required Notebook? Function(String id) notebookLookup,
-    Duration debounce = const Duration(seconds: 2),
-  }) {
-    final settings = settingsProvider();
-    if (!isConfigured(settings)) {
-      return;
-    }
-    _pendingIds.add(notebookId);
-    _status = _status.copyWith(
-      state: _isSyncing ? DriveSyncState.syncing : DriveSyncState.queued,
-      pendingCount: _pendingIds.length,
-      clearError: true,
-    );
-    _safeNotify();
-
+  void _scheduleDebounce() {
     _debounceTimer?.cancel();
-    _debounceTimer = Timer(debounce, () {
+    _debounceTimer = Timer(_lastDebounce, () {
       if (_disposed) {
+        return;
+      }
+      if (_lastIsBusy?.call() == true) {
+        _scheduleDebounce();
+        return;
+      }
+      final settingsProvider = _lastSettingsProvider;
+      final notebookLookup = _lastNotebookLookup;
+      if (settingsProvider == null || notebookLookup == null) {
         return;
       }
       unawaited(
@@ -148,6 +144,39 @@ class DriveSyncService extends ChangeNotifier {
         ),
       );
     });
+  }
+
+  /// Pushes back any queued auto-sync while the user is actively writing.
+  void deferPendingSync() {
+    if (_disposed || _pendingIds.isEmpty || _debounceTimer == null) {
+      return;
+    }
+    _scheduleDebounce();
+  }
+
+  void queueNotebookSync(
+    String notebookId, {
+    required AppSettings Function() settingsProvider,
+    required Notebook? Function(String id) notebookLookup,
+    Duration debounce = const Duration(seconds: 6),
+    bool Function()? isBusy,
+  }) {
+    final settings = settingsProvider();
+    if (!isConfigured(settings)) {
+      return;
+    }
+    _lastDebounce = debounce;
+    _lastIsBusy = isBusy;
+    _lastSettingsProvider = settingsProvider;
+    _lastNotebookLookup = notebookLookup;
+    _pendingIds.add(notebookId);
+    _status = _status.copyWith(
+      state: _isSyncing ? DriveSyncState.syncing : DriveSyncState.queued,
+      pendingCount: _pendingIds.length,
+      clearError: true,
+    );
+    _safeNotify();
+    _scheduleDebounce();
   }
 
   Future<bool> syncNow({

@@ -144,7 +144,8 @@ class PageSearchIndexer {
     ImageOcrService? ocrService,
     this.pdfTextExtractor,
     PageStrokePngRenderer? strokeRenderer,
-    this.debounceDuration = const Duration(milliseconds: 1200),
+    this.debounceDuration = const Duration(milliseconds: 5000),
+    this.isWritingActive,
   })  : _ocrService = ocrService ?? const MethodChannelImageOcrService(),
         _strokeRenderer = strokeRenderer ?? renderPageStrokesToPngBytes;
 
@@ -153,9 +154,12 @@ class PageSearchIndexer {
   final PdfPageTextExtractor? pdfTextExtractor;
   final PageStrokePngRenderer _strokeRenderer;
   final Duration debounceDuration;
+  final bool Function()? isWritingActive;
 
   final ValueNotifier<bool> isIndexing = ValueNotifier<bool>(false);
   final Map<String, Timer> _pendingTimers = <String, Timer>{};
+  final Map<String, ({String notebookId, String pageId})> _pendingTargets =
+      <String, ({String notebookId, String pageId})>{};
   final Set<String> _inFlightPageKeys = <String>{};
   bool _disposed = false;
 
@@ -184,28 +188,49 @@ class PageSearchIndexer {
     return null;
   }
 
-  void scheduleIndexPage(String notebookId, String pageId) {
-    if (_disposed || noteflowController.isDisposed) {
-      return;
-    }
-    final page = _findPage(notebookId, pageId);
-    if (page == null || !needsIndexing(page)) {
-      return;
-    }
-    final key = _pageKey(notebookId, pageId);
+  void _startTimerForKey(String key, String notebookId, String pageId) {
+    _pendingTargets[key] = (notebookId: notebookId, pageId: pageId);
     _pendingTimers[key]?.cancel();
     _pendingTimers[key] = Timer(debounceDuration, () {
       _pendingTimers.remove(key);
       if (_disposed || noteflowController.isDisposed) {
+        _pendingTargets.remove(key);
         return;
       }
+      if (isWritingActive?.call() == true ||
+          noteflowController.isWritingActive) {
+        _startTimerForKey(key, notebookId, pageId);
+        return;
+      }
+      _pendingTargets.remove(key);
       unawaited(indexPage(notebookId, pageId));
     });
+  }
+
+  /// Pushes back any pending idle OCR indexing timers while the user writes.
+  void notifyWritingActivity() {
+    if (_disposed || _pendingTargets.isEmpty) {
+      return;
+    }
+    final targets = _pendingTargets.entries.toList(growable: false);
+    for (final entry in targets) {
+      _startTimerForKey(entry.key, entry.value.notebookId, entry.value.pageId);
+    }
+  }
+
+  void scheduleIndexPage(String notebookId, String pageId) {
+    if (_disposed || noteflowController.isDisposed) {
+      return;
+    }
+    // Defer signature hashing and OCR work until after the writing idle pause.
+    final key = _pageKey(notebookId, pageId);
+    _startTimerForKey(key, notebookId, pageId);
   }
 
   void cancelPendingForPage(String notebookId, String pageId) {
     final key = _pageKey(notebookId, pageId);
     _pendingTimers.remove(key)?.cancel();
+    _pendingTargets.remove(key);
   }
 
   Future<bool> indexPage(String notebookId, String pageId) async {
@@ -337,6 +362,7 @@ class PageSearchIndexer {
         if (updated) {
           updatedCount++;
         }
+        await Future<void>.delayed(Duration.zero);
       }
       return updatedCount;
     } finally {
@@ -375,6 +401,7 @@ class PageSearchIndexer {
           if (updated) {
             updatedCount++;
           }
+          await Future<void>.delayed(Duration.zero);
         }
       }
       return updatedCount;
@@ -472,6 +499,7 @@ class PageSearchIndexer {
       timer.cancel();
     }
     _pendingTimers.clear();
+    _pendingTargets.clear();
     isIndexing.dispose();
   }
 }

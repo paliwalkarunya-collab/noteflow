@@ -58,7 +58,10 @@ class EditorController extends ChangeNotifier {
   final ValueNotifier<bool> isDrawingActiveNotifier = ValueNotifier<bool>(false);
   final Map<String, ValueNotifier<int>> _pageStrokeRevisions =
       <String, ValueNotifier<int>>{};
+  final Map<String, ValueNotifier<int>> _pageCommittedRevisions =
+      <String, ValueNotifier<int>>{};
   String? _lastNotifiedActivePageId;
+  String? _lastCommittedPageId;
   final ValueNotifier<double> zoomScaleNotifier = ValueNotifier<double>(1.0);
   final ValueNotifier<int> pageJumpRequestRevision = ValueNotifier<int>(0);
   final List<StrokePoint> _activePoints = <StrokePoint>[];
@@ -164,6 +167,23 @@ class EditorController extends ChangeNotifier {
       pageId,
       () => ValueNotifier<int>(0),
     );
+  }
+
+  Listenable committedPageListenable(String pageId) {
+    return _pageCommittedRevisions.putIfAbsent(
+      pageId,
+      () => ValueNotifier<int>(0),
+    );
+  }
+
+  String? get lastCommittedPageId => _lastCommittedPageId;
+
+  void _bumpCommittedPage(String pageId) {
+    _lastCommittedPageId = pageId;
+    final notifier = _pageCommittedRevisions[pageId];
+    if (notifier != null && !_disposed) {
+      notifier.value++;
+    }
   }
 
   /// Paints the live in-progress stroke directly from the O(1) incremental
@@ -4159,10 +4179,16 @@ class EditorController extends ChangeNotifier {
     if (nb == null) {
       return;
     }
-    final updatedPages = nb.pages
-        .map((NotePage p) => p.id == updatedPage.id ? updatedPage : p)
-        .toList();
+    final pages = nb.pages;
+    final idx = pages.indexWhere((NotePage p) => p.id == updatedPage.id);
+    if (idx == -1) {
+      return;
+    }
+    // Structural sharing: copy only the shallow pointer list and replace page K.
+    final updatedPages = List<NotePage>.of(pages, growable: false);
+    updatedPages[idx] = updatedPage;
     _noteflowController.updateNotebook(nb.copyWith(pages: updatedPages));
+    _bumpCommittedPage(updatedPage.id);
   }
 
   @override
@@ -4179,6 +4205,10 @@ class EditorController extends ChangeNotifier {
       notifier.dispose();
     }
     _pageStrokeRevisions.clear();
+    for (final notifier in _pageCommittedRevisions.values) {
+      notifier.dispose();
+    }
+    _pageCommittedRevisions.clear();
     zoomScaleNotifier.dispose();
     pageJumpRequestRevision.dispose();
     super.dispose();
