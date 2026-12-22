@@ -331,6 +331,127 @@ void main() {
       expect(imageStorage.contains('img-empty'), isFalse);
       expect(imageStorage.contains('img-shared'), isTrue);
     });
+
+    test(
+        'permanentlyDeleteNotebook, explicit purgeExpiredTrash, and deleteFolder preserve integrity and clean orphaned assets',
+        () async {
+      final pdfStorage = InMemoryPdfStorage();
+      final imageStorage = InMemoryImageStorage();
+      final audioStorage = InMemoryAudioStorage();
+      final controller = NoteflowController(
+        repository: LocalNotebookRepository(backend: InMemoryStorageBackend()),
+        pdfStorage: pdfStorage,
+        imageStorage: imageStorage,
+        audioStorage: audioStorage,
+      );
+      await controller.initialize();
+      addTearDown(controller.dispose);
+
+      await pdfStorage.savePdfBytes('pdf-perm', Uint8List.fromList(<int>[1]));
+      await imageStorage.saveImageBytes('img-perm', Uint8List.fromList(<int>[2]));
+      await audioStorage.saveAudioBytes('aud-perm', Uint8List.fromList(<int>[3]));
+      await imageStorage.saveImageBytes('img-keep', Uint8List.fromList(<int>[4]));
+
+      final folder = controller.createFolder(name: 'Projects');
+      final nbKeep = controller.createNotebook(
+        title: 'Keep Me',
+        folderId: folder.id,
+      );
+      controller.updateNotebook(
+        nbKeep.copyWith(
+          pages: <NotePage>[
+            nbKeep.pages.first.copyWith(
+              images: <PageImage>[
+                PageImage(
+                  id: 'pi-keep',
+                  imageRefId: 'img-keep',
+                  x: 0,
+                  y: 0,
+                  width: 40,
+                  height: 40,
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+
+      final nbDelete = controller.createNotebook(
+        title: 'Delete Forever',
+        folderId: folder.id,
+      );
+      controller.updateNotebook(
+        nbDelete.copyWith(
+          pages: <NotePage>[
+            nbDelete.pages.first.copyWith(
+              pdfDocumentId: 'pdf-perm',
+              images: <PageImage>[
+                PageImage(
+                  id: 'pi-perm',
+                  imageRefId: 'img-perm',
+                  x: 0,
+                  y: 0,
+                  width: 40,
+                  height: 40,
+                ),
+                PageImage(
+                  id: 'pi-shared-keep',
+                  imageRefId: 'img-keep',
+                  x: 50,
+                  y: 0,
+                  width: 40,
+                  height: 40,
+                ),
+              ],
+            ),
+          ],
+          audioNotes: <AudioNote>[
+            AudioNote(
+              id: 'aud-perm',
+              title: 'Voice Memo',
+              createdAt: DateTime.utc(2026, 12, 20),
+              durationMs: 1200,
+            ),
+          ],
+        ),
+      );
+
+      // Deleting folder cleanly unfiles active notebook without orphaning or trashing it.
+      controller.deleteFolder(folder.id);
+      expect(controller.findNotebook(nbKeep.id)!.folderId, isNull);
+      expect(controller.findNotebook(nbKeep.id)!.isTrashed, isFalse);
+
+      // Direct permanentlyDeleteNotebook removes notebook and its unique assets only.
+      controller.moveToTrash(nbDelete.id);
+      controller.permanentlyDeleteNotebook(nbDelete.id);
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.findNotebook(nbDelete.id), isNull);
+      expect(pdfStorage.contains('pdf-perm'), isFalse);
+      expect(imageStorage.contains('img-perm'), isFalse);
+      expect(audioStorage.contains('aud-perm'), isFalse);
+      expect(imageStorage.contains('img-keep'), isTrue);
+
+      // Explicit purgeExpiredTrash honors custom reference clock & 30-day retention.
+      final nbOld = controller.createNotebook(title: 'Aged Trash');
+      final deletedTime = DateTime.utc(2026, 11, 1);
+      controller.moveToTrash(nbOld.id, now: deletedTime);
+      expect(
+        controller.purgeExpiredTrash(
+          retention: const Duration(days: 30),
+          now: deletedTime.add(const Duration(days: 29)),
+        ),
+        0,
+      );
+      expect(controller.findNotebook(nbOld.id), isNotNull);
+      expect(
+        controller.purgeExpiredTrash(
+          retention: const Duration(days: 30),
+          now: deletedTime.add(const Duration(days: 30)),
+        ),
+        1,
+      );
+      expect(controller.findNotebook(nbOld.id), isNull);
+    });
   });
 
   group('Trash Library UI', () {
