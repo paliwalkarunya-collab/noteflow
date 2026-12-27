@@ -192,6 +192,7 @@ class _EditorScreenState extends State<EditorScreen>
   bool _isScanningDocument = false;
   bool _isPageGridOpen = false;
   bool _objectDragActive = false;
+  int? _lassoTransformPointerId;
   String? _floatingAudioPageId;
   int _floatingAudioPageNumber = 1;
   bool _floatingAudioAutoRecord = false;
@@ -203,6 +204,7 @@ class _EditorScreenState extends State<EditorScreen>
   double _pendingTapMaxTravel = 0.0;
   bool _pendingTapIsTextCreate = false;
   bool _pendingTapStartedInk = false;
+  bool _pendingTapClearLasso = false;
   Color _accentColor = const Color(0xFF2F5D8C);
   Color _neutralColor = const Color(0xFF48484A);
   Color _handleFillColor = const Color(0xFFFFFFFF);
@@ -320,6 +322,7 @@ class _EditorScreenState extends State<EditorScreen>
       _editorController.activeLayerId,
       _editorController.activeAudioPageId,
       _editorController.lassoSelection != null,
+      _editorController.hasLassoClipboard,
     ]);
   }
 
@@ -1418,6 +1421,7 @@ class _EditorScreenState extends State<EditorScreen>
       _stylusActive = false;
     }
     final locked = _objectDragActive ||
+        _lassoTransformPointerId != null ||
         (pencilOnly && (_stylusActive || _blockedTouchPointers.isNotEmpty));
     _transformationController.isLocked = locked;
     if (_viewportLockedNotifier.value != locked) {
@@ -1426,6 +1430,9 @@ class _EditorScreenState extends State<EditorScreen>
   }
 
   void _onViewportPointerDown(PointerDownEvent event) {
+    if (_lassoTransformPointerId == event.pointer) {
+      return;
+    }
     final pencilOnly = widget.controller.settings.applePencilOnly;
     if (pencilOnly && !_isStylus(event.kind)) {
       _activeTouchPointers.add(event.pointer);
@@ -1458,6 +1465,18 @@ class _EditorScreenState extends State<EditorScreen>
     _activeTouchPointers.remove(event.pointer);
     _blockedTouchPointers.remove(event.pointer);
     _viewportDownPointers.remove(event.pointer);
+    if (_lassoTransformPointerId == event.pointer) {
+      _lassoTransformPointerId = null;
+      _activePointerId = null;
+      _activePointerIsStylus = false;
+      _setStylusViewportLocked(false);
+      _editorController.endStroke(
+        localPosition: event.localPosition,
+        event: event,
+      );
+      widget.controller.setWritingActive(false);
+      return;
+    }
     if (_activePointerId == event.pointer) {
       _activePointerId = null;
       _activePointerIsStylus = false;
@@ -1473,6 +1492,15 @@ class _EditorScreenState extends State<EditorScreen>
     _activeTouchPointers.remove(event.pointer);
     _blockedTouchPointers.remove(event.pointer);
     _viewportDownPointers.remove(event.pointer);
+    if (_lassoTransformPointerId == event.pointer) {
+      _lassoTransformPointerId = null;
+      _activePointerId = null;
+      _activePointerIsStylus = false;
+      _setStylusViewportLocked(false);
+      _editorController.cancelStroke();
+      widget.controller.setWritingActive(false);
+      return;
+    }
     if (_activePointerId == event.pointer) {
       _activePointerId = null;
       _activePointerIsStylus = false;
@@ -1491,6 +1519,7 @@ class _EditorScreenState extends State<EditorScreen>
     _pendingTapMaxTravel = 0.0;
     _pendingTapIsTextCreate = false;
     _pendingTapStartedInk = false;
+    _pendingTapClearLasso = false;
   }
 
   PageImage? _hitTestImage(NotePage page, Offset pos, {double slop = 8.0}) {
@@ -1516,6 +1545,9 @@ class _EditorScreenState extends State<EditorScreen>
     Offset localPosition, {
     required bool allowStickerSelect,
   }) {
+    if (_editorController.isLassoMode) {
+      return false;
+    }
     final pageList = _editorController.pages;
     if (pageIndex < 0 || pageIndex >= pageList.length) {
       return false;
@@ -1570,7 +1602,37 @@ class _EditorScreenState extends State<EditorScreen>
     final targetPage = (pageIndex >= 0 && pageIndex < pageList.length)
         ? pageList[pageIndex]
         : null;
-    if (targetPage != null) {
+    final isCurrentLassoPage = targetPage != null &&
+        _editorController.currentPage?.id == targetPage.id &&
+        _editorController.isLassoMode;
+    final hitsActiveLasso = _lassoTransformPointerId == null &&
+        isCurrentLassoPage &&
+        _editorController.lassoSelection != null &&
+        (_editorController.hitTestSelectionHandle(event.localPosition) != null ||
+            _editorController.hitTestSelectionBody(event.localPosition));
+
+    if (hitsActiveLasso) {
+      _clearPendingTap();
+      if (_editorController.selectedImageId != null ||
+          _editorController.selectedTextBoxId != null ||
+          _editorController.selectedElementGroupId != null) {
+        _editorController.clearMediaSelections();
+      }
+      _viewportDownPointers.add(event.pointer);
+      _downPointers.add(event.pointer);
+      _lassoTransformPointerId = event.pointer;
+      _activePointerId = event.pointer;
+      _activePointerIsStylus = stylus;
+      _syncViewportLock();
+      _editorController.startStroke(
+        event.localPosition,
+        event,
+        bypassPanMode: true,
+      );
+      return;
+    }
+
+    if (targetPage != null && !isCurrentLassoPage) {
       final selImgId = _editorController.selectedImageId;
       final selBoxId = _editorController.selectedTextBoxId;
       final selGroupBounds =
@@ -1614,7 +1676,8 @@ class _EditorScreenState extends State<EditorScreen>
     }
 
     // Palm rejection only blocks stray finger ink drawing — still allow
-    // stationary finger taps to select images, text boxes, or stickers.
+    // stationary finger taps to select images, text boxes, stickers, or
+    // dismiss an active lasso selection.
     if (pencilOnly && !stylus) {
       _pendingTapPointer = event.pointer;
       _pendingTapPageIndex = pageIndex;
@@ -1622,6 +1685,8 @@ class _EditorScreenState extends State<EditorScreen>
       _pendingTapMaxTravel = 0.0;
       _pendingTapIsTextCreate = false;
       _pendingTapStartedInk = false;
+      _pendingTapClearLasso =
+          isCurrentLassoPage && _editorController.lassoSelection != null;
       return;
     }
 
@@ -1630,6 +1695,7 @@ class _EditorScreenState extends State<EditorScreen>
     if (_viewportDownPointers.length > 1 || _downPointers.length > 1) {
       _activePointerId = null;
       _activePointerIsStylus = false;
+      _lassoTransformPointerId = null;
       _clearPendingTap();
       _setStylusViewportLocked(false);
       _editorController.cancelStroke();
@@ -1648,6 +1714,7 @@ class _EditorScreenState extends State<EditorScreen>
     _pendingTapMaxTravel = 0.0;
     _pendingTapIsTextCreate = false;
     _pendingTapStartedInk = true;
+    _pendingTapClearLasso = false;
 
     _editorController.selectPageForStroke(pageIndex);
     _activePointerId = event.pointer;
@@ -1672,6 +1739,14 @@ class _EditorScreenState extends State<EditorScreen>
         _clearPendingTap();
       }
     }
+    if (_lassoTransformPointerId == event.pointer) {
+      _editorController.updateStroke(
+        event.localPosition,
+        event,
+        bypassPanMode: true,
+      );
+      return;
+    }
     if (_activePointerId != event.pointer ||
         _viewportDownPointers.length != 1 ||
         _downPointers.length != 1) {
@@ -1694,12 +1769,26 @@ class _EditorScreenState extends State<EditorScreen>
       return;
     }
 
+    if (_lassoTransformPointerId == event.pointer) {
+      _lassoTransformPointerId = null;
+      _activePointerId = null;
+      _activePointerIsStylus = false;
+      _clearPendingTap();
+      _syncViewportLock();
+      _editorController.endStroke(
+        localPosition: event.localPosition,
+        event: event,
+      );
+      return;
+    }
+
     if (_pendingTapPointer == event.pointer) {
       final pageIdx = _pendingTapPageIndex;
       final tapPos = _pendingTapPosition;
       final maxTravel = _pendingTapMaxTravel;
       final isTextCreate = _pendingTapIsTextCreate;
       final startedInk = _pendingTapStartedInk;
+      final clearLasso = _pendingTapClearLasso;
       _clearPendingTap();
 
       if (isTextCreate &&
@@ -1711,6 +1800,10 @@ class _EditorScreenState extends State<EditorScreen>
       }
 
       if (!startedInk && pageIdx != null && tapPos != null && maxTravel < 6.0) {
+        if (clearLasso) {
+          _editorController.clearLassoSelection();
+          return;
+        }
         _handleStationaryObjectTap(
           pageIdx,
           tapPos,
@@ -1771,6 +1864,14 @@ class _EditorScreenState extends State<EditorScreen>
     _suppressedMediaPointers.remove(event.pointer);
     if (_pendingTapPointer == event.pointer) {
       _clearPendingTap();
+    }
+    if (_lassoTransformPointerId == event.pointer) {
+      _lassoTransformPointerId = null;
+      _activePointerId = null;
+      _activePointerIsStylus = false;
+      _syncViewportLock();
+      _editorController.cancelStroke();
+      return;
     }
     if (_activePointerId == event.pointer) {
       _activePointerId = null;
@@ -2051,6 +2152,45 @@ class _EditorScreenState extends State<EditorScreen>
                       editorController: _editorController,
                       noteflowController: widget.controller,
                       pageMetrics: _pageMetrics,
+                    ),
+                  if (_editorController.isLassoMode &&
+                      _editorController.hasLassoClipboard &&
+                      _editorController.lassoSelection == null)
+                    Positioned(
+                      left: 12,
+                      right: 12,
+                      bottom: math.max(
+                        64.0,
+                        MediaQuery.paddingOf(context).bottom + 58.0,
+                      ),
+                      child: Align(
+                        alignment: Alignment.bottomCenter,
+                        child: Material(
+                          color: Colors.transparent,
+                          child: FilledButton.icon(
+                            key: const ValueKey<String>(
+                              'canvas-paste-selection-pill',
+                            ),
+                            onPressed: () {
+                              final cur = _editorController.currentPage;
+                              final center = cur != null
+                                  ? _resolveStampCenterForPage(cur)
+                                  : null;
+                              _editorController.pasteLassoClipboard(
+                                targetCenter: center,
+                              );
+                            },
+                            style: FilledButton.styleFrom(
+                              minimumSize: const Size(116, 44),
+                            ),
+                            icon: const Icon(
+                              Icons.content_paste_rounded,
+                              size: 18,
+                            ),
+                            label: const Text('Paste'),
+                          ),
+                        ),
+                      ),
                     ),
                   Positioned(
                     left: 12,
@@ -2528,30 +2668,54 @@ class _EditorScreenState extends State<EditorScreen>
                     canvasSize: logicalSize,
                   ),
                   if (!keepImagesInBackdrop) pageImagesLayer,
-                  PageTextBoxesLayer(
-                    page: page,
-                    selectedTextBoxId: _editorController.selectedTextBoxId,
-                    interactive: !_editorController.isPanMode &&
-                        _editorController.isTextMode,
-                    onSelectTextBox: (String id) {
-                      _editorController.selectPage(pageIndex);
-                      _editorController.selectTextBox(id);
+                  AnimatedBuilder(
+                    animation: _editorController.activeStrokeListenableForPage(
+                      page.id,
+                    ),
+                    builder: (BuildContext context, _) {
+                      final isCurrentLassoPage =
+                          _editorController.currentPage?.id == page.id &&
+                              _editorController.isLassoMode;
+                      final sel = isCurrentLassoPage
+                          ? _editorController.lassoSelection
+                          : null;
+                      final isTransforming = isCurrentLassoPage &&
+                          _editorController.isTransformingSelection;
+                      return PageTextBoxesLayer(
+                        page: page,
+                        selectedTextBoxId: _editorController.selectedTextBoxId,
+                        interactive: !_editorController.isPanMode &&
+                            _editorController.isTextMode,
+                        onSelectTextBox: (String id) {
+                          _editorController.selectPage(pageIndex);
+                          _editorController.selectTextBox(id);
+                        },
+                        onUpdateTextBox: (PageTextBox updated) =>
+                            _editorController.updatePageTextBox(
+                          updated,
+                          pageIndex: pageIndex,
+                        ),
+                        onEditTextBox: (PageTextBox box) =>
+                            _handleEditTextBox(box, pageIndex),
+                        onDeleteTextBox: (PageTextBox box) =>
+                            _editorController.deletePageTextBox(
+                          box.id,
+                          pageIndex: pageIndex,
+                        ),
+                        onPointerDownConsumed: (int pointer) =>
+                            _suppressedMediaPointers.add(pointer),
+                        onObjectDragChanged: _setObjectDragActive,
+                        lassoSelectedTextBoxIds:
+                            sel?.textBoxIds ?? const <String>{},
+                        lassoPreviewDelta: isTransforming
+                            ? _editorController.lassoPreviewDelta
+                            : Offset.zero,
+                        lassoPreviewFromBounds: sel?.bounds,
+                        lassoPreviewToBounds: isTransforming
+                            ? _editorController.lassoPreviewToBounds
+                            : null,
+                      );
                     },
-                    onUpdateTextBox: (PageTextBox updated) =>
-                        _editorController.updatePageTextBox(
-                      updated,
-                      pageIndex: pageIndex,
-                    ),
-                    onEditTextBox: (PageTextBox box) =>
-                        _handleEditTextBox(box, pageIndex),
-                    onDeleteTextBox: (PageTextBox box) =>
-                        _editorController.deletePageTextBox(
-                      box.id,
-                      pageIndex: pageIndex,
-                    ),
-                    onPointerDownConsumed: (int pointer) =>
-                        _suppressedMediaPointers.add(pointer),
-                    onObjectDragChanged: _setObjectDragActive,
                   ),
                   DirectStickerOverlay(
                     page: page,
@@ -3584,6 +3748,46 @@ class _LassoActionPillOverlay extends StatelessWidget {
                         ),
                       ),
                       Tooltip(
+                        message: 'Copy selection',
+                        child: IconButton(
+                          key: const ValueKey<String>('lasso-copy-button'),
+                          onPressed: () {
+                            if (editorController.copySelection() &&
+                                context.mounted) {
+                              ScaffoldMessenger.of(context)
+                                ..hideCurrentSnackBar()
+                                ..showSnackBar(
+                                  SnackBar(
+                                    behavior: SnackBarBehavior.floating,
+                                    width: math.min(
+                                      220.0,
+                                      math.max(
+                                        120.0,
+                                        MediaQuery.sizeOf(context).width - 32.0,
+                                      ),
+                                    ),
+                                    content: const Text(
+                                      'Copied to clipboard',
+                                      textAlign: TextAlign.center,
+                                    ),
+                                    duration: const Duration(milliseconds: 1400),
+                                  ),
+                                );
+                            }
+                          },
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 44,
+                            minHeight: 44,
+                          ),
+                          icon: Icon(
+                            Icons.content_copy_rounded,
+                            size: 19,
+                            color: tokens.primaryText,
+                          ),
+                        ),
+                      ),
+                      Tooltip(
                         message: 'Duplicate selection',
                         child: IconButton(
                           onPressed: editorController.duplicateSelection,
@@ -3593,7 +3797,7 @@ class _LassoActionPillOverlay extends StatelessWidget {
                             minHeight: 44,
                           ),
                           icon: Icon(
-                            Icons.copy_outlined,
+                            Icons.copy_all_outlined,
                             size: 19,
                             color: tokens.primaryText,
                           ),
@@ -3608,7 +3812,9 @@ class _LassoActionPillOverlay extends StatelessWidget {
                           onPressed: () async {
                             final strokes =
                                 editorController.getSelectedStrokes();
-                            if (strokes.isEmpty) {
+                            final textBoxes =
+                                editorController.getSelectedTextBoxes();
+                            if (strokes.isEmpty && textBoxes.isEmpty) {
                               return;
                             }
                             final result = await showSaveElementDialog(
@@ -3626,6 +3832,7 @@ class _LassoActionPillOverlay extends StatelessWidget {
                               name: result.name,
                               category: result.category,
                               strokes: strokes,
+                              textBoxes: textBoxes,
                             );
                             if (context.mounted) {
                               ScaffoldMessenger.of(context).showSnackBar(

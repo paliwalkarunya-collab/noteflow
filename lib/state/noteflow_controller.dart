@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
 import '../core/theme/app_theme_tokens.dart';
+import '../features/editor/ink/lasso_engine.dart';
 import '../models/models.dart';
 import '../storage/audio_storage.dart';
 import '../storage/audio_storage_factory.dart';
@@ -57,6 +58,29 @@ class NoteflowController extends ChangeNotifier {
   String? _selectedFolderId;
   String? _selectedTag;
   String _searchQuery = '';
+  LassoClipboardData? _lassoClipboard;
+
+  LassoClipboardData? get lassoClipboard => _lassoClipboard;
+  bool get hasLassoClipboard =>
+      _lassoClipboard != null && !_lassoClipboard!.isEmpty;
+
+  void setLassoClipboard(LassoClipboardData? data) {
+    if (_disposed) {
+      return;
+    }
+    _lassoClipboard = (data == null || data.isEmpty) ? null : data;
+    notifyListeners();
+  }
+
+  void incrementLassoClipboardSamePagePaste() {
+    final current = _lassoClipboard;
+    if (current == null || _disposed) {
+      return;
+    }
+    _lassoClipboard = current.copyWith(
+      samePagePasteCount: current.samePagePasteCount + 1,
+    );
+  }
 
   bool get isWritingActive => _isWritingActive;
 

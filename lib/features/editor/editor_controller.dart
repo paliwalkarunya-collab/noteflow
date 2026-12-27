@@ -103,6 +103,7 @@ class EditorController extends ChangeNotifier {
   // Lasso state & live drag preview.
   bool _lassoAllLayers = false;
   LassoSelection? _lassoSelection;
+  String? _lassoSessionId;
   _LassoDragKind _lassoDragKind = _LassoDragKind.none;
   Offset? _lassoDragStart;
   LassoHandle? _lassoResizeHandle;
@@ -282,6 +283,8 @@ class EditorController extends ChangeNotifier {
   bool get isLassoMode => _isLassoMode;
   bool get lassoAllLayers => _lassoAllLayers;
   LassoSelection? get lassoSelection => _lassoSelection;
+  bool get hasLassoClipboard => _noteflowController.hasLassoClipboard;
+  LassoClipboardData? get lassoClipboard => _noteflowController.lassoClipboard;
   List<Offset> get activeLassoLoop => _activeLassoLoop;
   bool get isDrawingLassoLoop => _lassoDragKind == _LassoDragKind.drawingLoop;
   bool get isTransformingSelection =>
@@ -560,7 +563,7 @@ class EditorController extends ChangeNotifier {
   List<Stroke> getSelectedStrokes() {
     final sel = _lassoSelection;
     final page = currentPage;
-    if (sel == null || sel.isEmpty || page == null) {
+    if (sel == null || sel.strokeIds.isEmpty || page == null) {
       return const <Stroke>[];
     }
     final result = <Stroke>[];
@@ -575,6 +578,18 @@ class EditorController extends ChangeNotifier {
       }
     }
     return result;
+  }
+
+  List<PageTextBox> getSelectedTextBoxes() {
+    final sel = _lassoSelection;
+    final page = currentPage;
+    if (sel == null || sel.textBoxIds.isEmpty || page == null) {
+      return const <PageTextBox>[];
+    }
+    return <PageTextBox>[
+      for (final box in page.textBoxes)
+        if (sel.textBoxIds.contains(box.id)) box,
+    ];
   }
 
   void _cancelHoldTimer() {
@@ -775,6 +790,7 @@ class EditorController extends ChangeNotifier {
     final sel = _lassoSelection;
     if (sel == null || page == null) {
       _lassoSelection = null;
+      _lassoSessionId = null;
       return;
     }
     final validIds = <String>{};
@@ -792,13 +808,26 @@ class EditorController extends ChangeNotifier {
         }
       }
     }
-    if (validIds.isEmpty) {
+    final validTextBoxIds = <String>{};
+    final validTextBoxes = <PageTextBox>[];
+    for (final box in page.textBoxes) {
+      if (sel.textBoxIds.contains(box.id)) {
+        validTextBoxIds.add(box.id);
+        validTextBoxes.add(box);
+      }
+    }
+    if (validIds.isEmpty && validTextBoxIds.isEmpty) {
       _lassoSelection = null;
+      _lassoSessionId = null;
       return;
     }
-    final bounds = computeStrokesBounds(validStrokes);
+    final bounds = computeLassoSelectionBounds(
+      strokes: validStrokes,
+      textBoxes: validTextBoxes,
+    );
     if (bounds == null) {
       _lassoSelection = null;
+      _lassoSessionId = null;
       return;
     }
     final nextLoop = bounds == sel.bounds
@@ -814,6 +843,7 @@ class EditorController extends ChangeNotifier {
     _lassoSelection = sel.copyWith(
       strokeIds: validIds,
       strokeLayerIds: validMap,
+      textBoxIds: validTextBoxIds,
       bounds: bounds,
       loopPoints: nextLoop,
     );
@@ -849,6 +879,7 @@ class EditorController extends ChangeNotifier {
     _clearTapeDragState();
     final hadSelection = _lassoSelection != null;
     _lassoSelection = null;
+    _lassoSessionId = null;
     _isLassoMode = false;
     _isTapeMode = false;
     _isTextMode = false;
@@ -909,6 +940,7 @@ class EditorController extends ChangeNotifier {
     _clearTapeDragState();
     final hadSelection = _lassoSelection != null;
     _lassoSelection = null;
+    _lassoSessionId = null;
     _isLassoMode = false;
     _isTapeMode = true;
     _isTextMode = false;
@@ -940,6 +972,7 @@ class EditorController extends ChangeNotifier {
     _clearTapeDragState();
     final hadSelection = _lassoSelection != null;
     _lassoSelection = null;
+    _lassoSessionId = null;
     _isLassoMode = false;
     _isTapeMode = false;
     _isTextMode = true;
@@ -1100,6 +1133,7 @@ class EditorController extends ChangeNotifier {
     _selectedImageId = null;
     _selectedTextBoxId = null;
     _lassoSelection = null;
+    _lassoSessionId = null;
     _stickerPreviewDelta = Offset.zero;
     _stickerPreviewToBounds = null;
     _bumpActiveStroke();
@@ -1224,6 +1258,7 @@ class EditorController extends ChangeNotifier {
     _clearTapeDragState();
     final hadSelection = _lassoSelection != null;
     _lassoSelection = null;
+    _lassoSessionId = null;
     _isLassoMode = false;
     _isTapeMode = false;
     _isTextMode = false;
@@ -1456,6 +1491,7 @@ class EditorController extends ChangeNotifier {
     }
     _clearLassoDragState();
     _lassoSelection = null;
+    _lassoSessionId = null;
     _bumpActiveStroke();
     notifyListeners();
   }
@@ -2182,6 +2218,7 @@ class EditorController extends ChangeNotifier {
 
     final hadSelection = _lassoSelection != null;
     _lassoSelection = null;
+    _lassoSessionId = null;
     _lassoDragKind = _LassoDragKind.drawingLoop;
     _activeLassoLoop
       ..clear()
@@ -2254,8 +2291,9 @@ class EditorController extends ChangeNotifier {
 
   void _finalizeLassoSelection(List<Offset> loop) {
     final page = currentPage;
-    if (page == null || loop.length < 3) {
+    if (page == null || isTapOnlyLassoLoop(loop)) {
       _lassoSelection = null;
+      _lassoSessionId = null;
       return;
     }
 
@@ -2285,20 +2323,36 @@ class EditorController extends ChangeNotifier {
       }
     }
 
-    if (selectedIds.isEmpty) {
+    final selectedTextBoxIds = <String>{};
+    final selectedTextBoxes = <PageTextBox>[];
+    for (final box in page.textBoxes) {
+      if (textBoxMatchesLasso(box, loop)) {
+        selectedTextBoxIds.add(box.id);
+        selectedTextBoxes.add(box);
+      }
+    }
+
+    if (selectedIds.isEmpty && selectedTextBoxIds.isEmpty) {
       _lassoSelection = null;
+      _lassoSessionId = null;
       return;
     }
 
-    final bounds = computeStrokesBounds(selectedStrokes);
+    final bounds = computeLassoSelectionBounds(
+      strokes: selectedStrokes,
+      textBoxes: selectedTextBoxes,
+    );
     if (bounds == null) {
       _lassoSelection = null;
+      _lassoSessionId = null;
       return;
     }
 
+    _lassoSessionId = _uuid.v4();
     _lassoSelection = LassoSelection(
       strokeIds: selectedIds,
       strokeLayerIds: selectedLayerMap,
+      textBoxIds: selectedTextBoxIds,
       bounds: bounds,
       loopPoints: loop,
     );
@@ -2315,6 +2369,7 @@ class EditorController extends ChangeNotifier {
     Rect? fromBounds,
     Rect? toBounds,
     required String label,
+    String? coalescePrefix,
   }) {
     final sel = _lassoSelection;
     final page = currentPage;
@@ -2347,23 +2402,49 @@ class EditorController extends ChangeNotifier {
       return layerChanged ? layer.copyWith(strokes: strokes) : layer;
     }).toList();
 
+    final transformedBoxes = <PageTextBox>[];
+    final nextTextBoxes = page.textBoxes.map((PageTextBox box) {
+      if (!sel.textBoxIds.contains(box.id)) {
+        return box;
+      }
+      changed = true;
+      final updated = transformTextBox(
+        box,
+        delta: delta,
+        fromBounds: fromBounds,
+        toBounds: toBounds,
+      );
+      transformedBoxes.add(updated);
+      return updated;
+    }).toList();
+
     if (!changed) {
       return false;
     }
 
+    final coalesceKey =
+        (coalescePrefix != null && _lassoSessionId != null)
+            ? '$coalescePrefix:${page.id}:$_lassoSessionId'
+            : null;
     final nextPage = _historyForPage(page).apply(
       page,
-      LayerChangeCommand(
+      LassoSelectionChangeCommand(
         previousLayers: page.layers,
         nextLayers: nextLayers,
+        previousTextBoxes: page.textBoxes,
+        nextTextBoxes: nextTextBoxes,
         label: label,
+        coalesceKey: coalesceKey,
       ),
     );
     if (!identical(nextPage, page)) {
       _persistPageUpdate(nextPage);
     }
 
-    final nextBounds = computeStrokesBounds(transformedStrokes) ??
+    final nextBounds = computeLassoSelectionBounds(
+          strokes: transformedStrokes,
+          textBoxes: transformedBoxes,
+        ) ??
         (toBounds ?? sel.bounds.shift(delta));
     final nextLoop = <Offset>[
       for (final pt in sel.loopPoints)
@@ -2384,7 +2465,11 @@ class EditorController extends ChangeNotifier {
     if (delta == Offset.zero) {
       return false;
     }
-    return _applySelectionTransform(delta: delta, label: 'Move selection');
+    return _applySelectionTransform(
+      delta: delta,
+      label: 'Move selection',
+      coalescePrefix: 'move',
+    );
   }
 
   bool scaleSelectionToBounds(Rect targetBounds) {
@@ -2397,6 +2482,7 @@ class EditorController extends ChangeNotifier {
       fromBounds: sel.bounds,
       toBounds: targetBounds,
       label: 'Resize selection',
+      coalescePrefix: 'resize',
     );
   }
 
@@ -2425,21 +2511,217 @@ class EditorController extends ChangeNotifier {
       return layerChanged ? layer.copyWith(strokes: strokes) : layer;
     }).toList();
 
+    final nextTextBoxes = page.textBoxes.map((PageTextBox box) {
+      if (!sel.textBoxIds.contains(box.id) || box.colorValue == colorValue) {
+        return box;
+      }
+      changed = true;
+      return box.copyWith(colorValue: colorValue);
+    }).toList();
+
     if (!changed) {
       return false;
     }
 
     final nextPage = _historyForPage(page).apply(
       page,
-      LayerChangeCommand(
+      LassoSelectionChangeCommand(
         previousLayers: page.layers,
         nextLayers: nextLayers,
+        previousTextBoxes: page.textBoxes,
+        nextTextBoxes: nextTextBoxes,
         label: 'Recolor selection',
       ),
     );
     if (!identical(nextPage, page)) {
       _persistPageUpdate(nextPage);
     }
+    notifyListeners();
+    return true;
+  }
+
+  bool copySelection() {
+    final sel = _lassoSelection;
+    final page = currentPage;
+    if (sel == null || sel.isEmpty || page == null) {
+      return false;
+    }
+    final strokes = getSelectedStrokes();
+    final textBoxes = getSelectedTextBoxes();
+    if (strokes.isEmpty && textBoxes.isEmpty) {
+      return false;
+    }
+    final bounds = computeLassoSelectionBounds(
+          strokes: strokes,
+          textBoxes: textBoxes,
+        ) ??
+        sel.bounds;
+    _noteflowController.setLassoClipboard(
+      LassoClipboardData(
+        strokes: strokes,
+        textBoxes: textBoxes,
+        bounds: bounds,
+        sourcePageId: page.id,
+      ),
+    );
+    notifyListeners();
+    return true;
+  }
+
+  bool pasteLassoClipboard({
+    Offset? targetCenter,
+    int? pageIndex,
+  }) {
+    final clipboard = _noteflowController.lassoClipboard;
+    final page = _resolveTargetPage(pageIndex);
+    if (clipboard == null || clipboard.isEmpty || page == null) {
+      return false;
+    }
+
+    NoteLayer? targetLayer;
+    final active = activeLayer;
+    if (active != null && active.visible && !active.locked) {
+      targetLayer = active;
+    } else {
+      for (final candidate in page.layers) {
+        if (candidate.visible && !candidate.locked) {
+          targetLayer = candidate;
+          break;
+        }
+      }
+    }
+    if (clipboard.strokes.isNotEmpty && targetLayer == null) {
+      return false;
+    }
+
+    final logicalSize = page.effectiveLogicalSize;
+    final isSamePage = clipboard.sourcePageId == page.id;
+    final rawDelta = isSamePage
+        ? Offset(
+            20.0 * (clipboard.samePagePasteCount + 1),
+            20.0 * (clipboard.samePagePasteCount + 1),
+          )
+        : (targetCenter ??
+                Offset(logicalSize.width * 0.5, logicalSize.height * 0.5)) -
+            clipboard.bounds.center;
+
+    final minDx = 8.0 - clipboard.bounds.left;
+    final maxDx = math.max(
+      minDx,
+      logicalSize.width - 8.0 - clipboard.bounds.right,
+    );
+    final minDy = 8.0 - clipboard.bounds.top;
+    final maxDy = math.max(
+      minDy,
+      logicalSize.height - 8.0 - clipboard.bounds.bottom,
+    );
+    final delta = Offset(
+      rawDelta.dx.clamp(minDx, maxDx).toDouble(),
+      rawDelta.dy.clamp(minDy, maxDy).toDouble(),
+    );
+
+    final groupRemap = <String, String>{};
+    final pastedStrokes = <Stroke>[];
+    final pastedStrokeIds = <String>{};
+    final pastedLayerMap = <String, String>{};
+    for (final stroke in clipboard.strokes) {
+      String? nextGroupId = stroke.elementGroupId;
+      if (nextGroupId != null && nextGroupId.isNotEmpty) {
+        nextGroupId = groupRemap.putIfAbsent(nextGroupId, _uuid.v4);
+      }
+      final cloned = transformStroke(stroke, delta: delta).copyWith(
+        id: _uuid.v4(),
+        elementGroupId: nextGroupId,
+      );
+      pastedStrokes.add(cloned);
+      pastedStrokeIds.add(cloned.id);
+      if (targetLayer != null) {
+        pastedLayerMap[cloned.id] = targetLayer.id;
+      }
+    }
+
+    final pastedBoxes = <PageTextBox>[];
+    final pastedBoxIds = <String>{};
+    for (final box in clipboard.textBoxes) {
+      final cloned = transformTextBox(box, delta: delta).copyWith(
+        id: _uuid.v4(),
+      );
+      pastedBoxes.add(cloned);
+      pastedBoxIds.add(cloned.id);
+    }
+
+    if (pastedStrokes.isEmpty && pastedBoxes.isEmpty) {
+      return false;
+    }
+
+    final nextLayers = (pastedStrokes.isEmpty || targetLayer == null)
+        ? page.layers
+        : page.layers.map((NoteLayer layer) {
+            if (layer.id != targetLayer!.id) {
+              return layer;
+            }
+            return layer.copyWith(
+              strokes: <Stroke>[...layer.strokes, ...pastedStrokes],
+            );
+          }).toList();
+    final nextTextBoxes = pastedBoxes.isEmpty
+        ? page.textBoxes
+        : <PageTextBox>[...page.textBoxes, ...pastedBoxes];
+
+    final nextPage = _historyForPage(page).apply(
+      page,
+      LassoSelectionChangeCommand(
+        previousLayers: page.layers,
+        nextLayers: nextLayers,
+        previousTextBoxes: page.textBoxes,
+        nextTextBoxes: nextTextBoxes,
+        label: 'Paste selection',
+      ),
+    );
+    if (!identical(nextPage, page)) {
+      _persistPageUpdate(nextPage);
+    }
+
+    if (isSamePage) {
+      _noteflowController.incrementLassoClipboardSamePagePaste();
+    }
+
+    _clearActiveStrokeState();
+    _clearEraseDragState(rollback: true);
+    _clearLassoDragState();
+    _clearTapeDragState();
+    _isPanMode = false;
+    _isTapeMode = false;
+    _isTextMode = false;
+    _isLassoMode = true;
+    _selectedImageId = null;
+    _selectedTextBoxId = null;
+    _selectedElementGroupId = null;
+    _selectedElementPageId = null;
+    if (targetLayer != null) {
+      _activeLayerId = targetLayer.id;
+    }
+
+    final pastedBounds = computeLassoSelectionBounds(
+          strokes: pastedStrokes,
+          textBoxes: pastedBoxes,
+        ) ??
+        clipboard.bounds.shift(delta);
+
+    _lassoSessionId = _uuid.v4();
+    _lassoSelection = LassoSelection(
+      strokeIds: pastedStrokeIds,
+      strokeLayerIds: pastedLayerMap,
+      textBoxIds: pastedBoxIds,
+      bounds: pastedBounds,
+      loopPoints: <Offset>[
+        pastedBounds.topLeft,
+        pastedBounds.topRight,
+        pastedBounds.bottomRight,
+        pastedBounds.bottomLeft,
+      ],
+    );
+    _bumpActiveStroke(pageId: nextPage.id);
     notifyListeners();
     return true;
   }
@@ -2454,6 +2736,7 @@ class EditorController extends ChangeNotifier {
     final newIds = <String>{};
     final newLayerMap = <String, String>{};
     final newStrokes = <Stroke>[];
+    final groupRemap = <String, String>{};
     var changed = false;
 
     final nextLayers = page.layers.map((NoteLayer layer) {
@@ -2465,8 +2748,13 @@ class EditorController extends ChangeNotifier {
         if (!sel.strokeIds.contains(stroke.id)) {
           continue;
         }
+        String? nextGroupId = stroke.elementGroupId;
+        if (nextGroupId != null && nextGroupId.isNotEmpty) {
+          nextGroupId = groupRemap.putIfAbsent(nextGroupId, _uuid.v4);
+        }
         final cloned = transformStroke(stroke, delta: offset).copyWith(
           id: _uuid.v4(),
+          elementGroupId: nextGroupId,
         );
         clones.add(cloned);
         newIds.add(cloned.id);
@@ -2480,15 +2768,35 @@ class EditorController extends ChangeNotifier {
       return layer.copyWith(strokes: <Stroke>[...layer.strokes, ...clones]);
     }).toList();
 
+    final newBoxIds = <String>{};
+    final newBoxes = <PageTextBox>[];
+    for (final box in page.textBoxes) {
+      if (!sel.textBoxIds.contains(box.id)) {
+        continue;
+      }
+      final cloned = transformTextBox(box, delta: offset).copyWith(
+        id: _uuid.v4(),
+      );
+      newBoxes.add(cloned);
+      newBoxIds.add(cloned.id);
+      changed = true;
+    }
+
     if (!changed) {
       return false;
     }
 
+    final nextTextBoxes = newBoxes.isEmpty
+        ? page.textBoxes
+        : <PageTextBox>[...page.textBoxes, ...newBoxes];
+
     final nextPage = _historyForPage(page).apply(
       page,
-      LayerChangeCommand(
+      LassoSelectionChangeCommand(
         previousLayers: page.layers,
         nextLayers: nextLayers,
+        previousTextBoxes: page.textBoxes,
+        nextTextBoxes: nextTextBoxes,
         label: 'Duplicate selection',
       ),
     );
@@ -2496,14 +2804,19 @@ class EditorController extends ChangeNotifier {
       _persistPageUpdate(nextPage);
     }
 
-    final nextBounds =
-        computeStrokesBounds(newStrokes) ?? sel.bounds.shift(offset);
+    final nextBounds = computeLassoSelectionBounds(
+          strokes: newStrokes,
+          textBoxes: newBoxes,
+        ) ??
+        sel.bounds.shift(offset);
     final nextLoop = <Offset>[
       for (final pt in sel.loopPoints) pt + offset,
     ];
+    _lassoSessionId = _uuid.v4();
     _lassoSelection = LassoSelection(
       strokeIds: newIds,
       strokeLayerIds: newLayerMap,
+      textBoxIds: newBoxIds,
       bounds: nextBounds,
       loopPoints: nextLoop,
     );
@@ -2594,6 +2907,7 @@ class EditorController extends ChangeNotifier {
     _isPanMode = false;
     _isLassoMode = false;
     _lassoSelection = null;
+    _lassoSessionId = null;
     _isTapeMode = false;
     _isTextMode = false;
     _selectedImageId = null;
@@ -2938,15 +3252,24 @@ class EditorController extends ChangeNotifier {
       return layer.copyWith(strokes: kept);
     }).toList();
 
+    final nextTextBoxes = page.textBoxes
+        .where((PageTextBox box) => !sel.textBoxIds.contains(box.id))
+        .toList();
+    if (nextTextBoxes.length != page.textBoxes.length) {
+      changed = true;
+    }
+
     if (!changed) {
       return false;
     }
 
     final nextPage = _historyForPage(page).apply(
       page,
-      LayerChangeCommand(
+      LassoSelectionChangeCommand(
         previousLayers: page.layers,
         nextLayers: nextLayers,
+        previousTextBoxes: page.textBoxes,
+        nextTextBoxes: nextTextBoxes,
         label: 'Delete selection',
       ),
     );
@@ -2954,6 +3277,7 @@ class EditorController extends ChangeNotifier {
       _persistPageUpdate(nextPage);
     }
     _lassoSelection = null;
+    _lassoSessionId = null;
     _clearLassoDragState();
     _bumpActiveStroke();
     notifyListeners();
@@ -2977,6 +3301,7 @@ class EditorController extends ChangeNotifier {
     if (!identical(previousPage, page)) {
       _persistPageUpdate(previousPage);
     }
+    _lassoSessionId = null;
     _normalizeActiveLayer();
     _reconcileSelection();
     _bumpActiveStroke();
@@ -3000,6 +3325,7 @@ class EditorController extends ChangeNotifier {
     if (!identical(redonePage, page)) {
       _persistPageUpdate(redonePage);
     }
+    _lassoSessionId = null;
     _normalizeActiveLayer();
     _reconcileSelection();
     _bumpActiveStroke();
@@ -3222,6 +3548,7 @@ class EditorController extends ChangeNotifier {
     }
     cancelStroke();
     _lassoSelection = null;
+    _lassoSessionId = null;
 
     final base = nb.pages.isNotEmpty ? nb.pages.last : currentPage;
     final newPage = _newBlankPage(index: nb.pages.length, templateSource: base);
@@ -3326,6 +3653,7 @@ class EditorController extends ChangeNotifier {
     }
     cancelStroke();
     _lassoSelection = null;
+    _lassoSessionId = null;
     _pageListRedoStack.add((
       pages: List<NotePage>.unmodifiable(nb.pages),
       currentIndex: currentPageIndex,
@@ -3345,6 +3673,7 @@ class EditorController extends ChangeNotifier {
     }
     cancelStroke();
     _lassoSelection = null;
+    _lassoSessionId = null;
     _pageListUndoStack.add((
       pages: List<NotePage>.unmodifiable(nb.pages),
       currentIndex: currentPageIndex,
@@ -3364,6 +3693,7 @@ class EditorController extends ChangeNotifier {
     }
     cancelStroke();
     _lassoSelection = null;
+    _lassoSessionId = null;
     final safeAfter = afterIndex.clamp(-1, nb.pages.length - 1);
     final insertAt = safeAfter + 1;
     final templateSource = safeAfter >= 0
@@ -3422,6 +3752,7 @@ class EditorController extends ChangeNotifier {
     }
     cancelStroke();
     _lassoSelection = null;
+    _lassoSessionId = null;
     final insertAt = nb.pages.isEmpty
         ? 0
         : ((afterIndex ?? currentPageIndex) + 1).clamp(0, nb.pages.length);
@@ -3476,6 +3807,7 @@ class EditorController extends ChangeNotifier {
     }
     cancelStroke();
     _lassoSelection = null;
+    _lassoSessionId = null;
     final remaining = <NotePage>[
       for (var i = 0; i < nb.pages.length; i++)
         if (!targetSet.contains(i)) nb.pages[i],
@@ -3500,6 +3832,7 @@ class EditorController extends ChangeNotifier {
     }
     cancelStroke();
     _lassoSelection = null;
+    _lassoSessionId = null;
     final currentId = currentPage?.id;
     final nextPages = List<NotePage>.from(nb.pages);
     final moved = nextPages.removeAt(oldIndex);
@@ -3575,6 +3908,7 @@ class EditorController extends ChangeNotifier {
     }
     cancelStroke();
     _lassoSelection = null;
+    _lassoSessionId = null;
 
     final insertAt = nb.pages.isEmpty
         ? 0
@@ -3600,6 +3934,10 @@ class EditorController extends ChangeNotifier {
     if (index < 0 || index >= pageList.length || index == _currentPageIndex) {
       return;
     }
+    if (!isDrawingLassoLoop && !isTransformingSelection) {
+      _lassoSelection = null;
+      _lassoSessionId = null;
+    }
     _currentPageIndex = index;
     _normalizeActiveLayer();
     notifyListeners();
@@ -3611,6 +3949,7 @@ class EditorController extends ChangeNotifier {
       return;
     }
     _lassoSelection = null;
+    _lassoSessionId = null;
     _currentPageIndex = index;
     _normalizeActiveLayer();
     notifyListeners();
@@ -3623,6 +3962,7 @@ class EditorController extends ChangeNotifier {
     }
     cancelStroke();
     _lassoSelection = null;
+    _lassoSessionId = null;
     _currentPageIndex = index;
     _normalizeActiveLayer();
     pageJumpRequestRevision.value++;

@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/theme/app_theme_tokens.dart';
 import '../../../core/theme/motion_tokens.dart';
 import '../../../models/models.dart';
+import '../ink/lasso_engine.dart';
 import '../../../storage/image_storage.dart';
 
 class PageImagesLayer extends StatefulWidget {
@@ -520,6 +521,10 @@ class PageTextBoxesLayer extends StatefulWidget {
     required this.onDeleteTextBox,
     this.onPointerDownConsumed,
     this.onObjectDragChanged,
+    this.lassoSelectedTextBoxIds = const <String>{},
+    this.lassoPreviewDelta = Offset.zero,
+    this.lassoPreviewFromBounds,
+    this.lassoPreviewToBounds,
   });
 
   final NotePage page;
@@ -531,6 +536,10 @@ class PageTextBoxesLayer extends StatefulWidget {
   final ValueChanged<PageTextBox> onDeleteTextBox;
   final ValueChanged<int>? onPointerDownConsumed;
   final ValueChanged<bool>? onObjectDragChanged;
+  final Set<String> lassoSelectedTextBoxIds;
+  final Offset lassoPreviewDelta;
+  final Rect? lassoPreviewFromBounds;
+  final Rect? lassoPreviewToBounds;
 
   @override
   State<PageTextBoxesLayer> createState() => _PageTextBoxesLayerState();
@@ -570,30 +579,50 @@ class _PageTextBoxesLayerState extends State<PageTextBoxesLayer> {
     required Size pageSize,
   }) {
     final isSelected = widget.selectedTextBoxId == box.id;
-    final isDraggingThis = _draggingId == box.id;
+    final isLassoSelected = widget.lassoSelectedTextBoxIds.contains(box.id);
+    final effectiveBox = isLassoSelected &&
+            (widget.lassoPreviewToBounds != null ||
+                widget.lassoPreviewDelta != Offset.zero)
+        ? transformTextBox(
+            box,
+            delta: widget.lassoPreviewToBounds == null
+                ? widget.lassoPreviewDelta
+                : Offset.zero,
+            fromBounds: widget.lassoPreviewToBounds == null
+                ? null
+                : widget.lassoPreviewFromBounds,
+            toBounds: widget.lassoPreviewToBounds,
+          )
+        : box;
+    final isDraggingThis = _draggingId == effectiveBox.id;
     final dx = isDraggingThis ? _moveDelta.dx : 0.0;
     final dy = isDraggingThis ? _moveDelta.dy : 0.0;
     final width = isDraggingThis && _resizePreviewWidth != null
         ? _resizePreviewWidth!
-        : box.width;
-    final left = (box.x + dx)
-        .clamp(0.0, math.max(0.0, pageSize.width - 40.0))
-        .toDouble();
-    final top = (box.y + dy)
-        .clamp(0.0, math.max(0.0, pageSize.height - 24.0))
-        .toDouble();
+        : effectiveBox.width;
+    final left = isLassoSelected
+        ? effectiveBox.x
+        : (effectiveBox.x + dx)
+            .clamp(0.0, math.max(0.0, pageSize.width - 40.0))
+            .toDouble();
+    final top = isLassoSelected
+        ? effectiveBox.y
+        : (effectiveBox.y + dy)
+            .clamp(0.0, math.max(0.0, pageSize.height - 24.0))
+            .toDouble();
 
     final textWidget = SizedBox(
       width: width,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
         child: Text(
-          box.text,
+          effectiveBox.text,
           style: TextStyle(
-            color: Color(box.colorValue),
-            fontSize: box.fontSize,
-            fontWeight: box.bold ? FontWeight.w700 : FontWeight.w400,
-            fontStyle: box.italic ? FontStyle.italic : FontStyle.normal,
+            color: Color(effectiveBox.colorValue),
+            fontSize: effectiveBox.fontSize,
+            fontWeight: effectiveBox.bold ? FontWeight.w700 : FontWeight.w400,
+            fontStyle:
+                effectiveBox.italic ? FontStyle.italic : FontStyle.normal,
             height: 1.35,
           ),
         ),
@@ -602,8 +631,8 @@ class _PageTextBoxesLayerState extends State<PageTextBoxesLayer> {
 
     if (!widget.interactive && !isSelected) {
       return Positioned(
-        left: box.x,
-        top: box.y,
+        left: left,
+        top: top,
         child: KeyedSubtree(
           key: ValueKey<String>('page-textbox-${box.id}'),
           child: IgnorePointer(child: textWidget),

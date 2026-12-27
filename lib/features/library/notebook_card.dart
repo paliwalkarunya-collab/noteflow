@@ -2,6 +2,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/theme/app_theme_tokens.dart';
 import '../../models/models.dart';
+import '../../storage/pdf_storage.dart';
+import '../editor/ink_canvas_painter.dart';
+import '../editor/pdf/pdf_color_filter.dart';
+import '../editor/pdf/pdf_thumbnail_cache.dart';
 
 /// Renders a crisp miniature drafting-grid accent used by
 /// [NotebookCoverStyle.cleanGridAccent] on both cards and cover preview tiles.
@@ -52,6 +56,9 @@ class NotebookCard extends StatelessWidget {
     this.isTrashMode = false,
     this.trashDaysRemaining,
     this.onRestore,
+    this.pdfStorage,
+    this.smartPdfDarkMode = false,
+    this.pdfThumbnailCache,
   });
 
   final Notebook notebook;
@@ -67,6 +74,9 @@ class NotebookCard extends StatelessWidget {
   final bool isTrashMode;
   final int? trashDaysRemaining;
   final VoidCallback? onRestore;
+  final PdfStorage? pdfStorage;
+  final bool smartPdfDarkMode;
+  final PdfThumbnailCache? pdfThumbnailCache;
 
   String _modeAndTemplateLabel() {
     if (notebook.pages.isEmpty) {
@@ -118,11 +128,114 @@ class NotebookCard extends StatelessWidget {
     return '$daysLeft days left';
   }
 
+  Widget? _buildPdfCoverPreview(AppThemeTokens tokens) {
+    if (notebook.pages.isEmpty) {
+      return null;
+    }
+    final firstPage = notebook.pages.first;
+    final storage = pdfStorage;
+    if (!firstPage.isPdfPage || storage == null) {
+      return null;
+    }
+    final logicalSize = firstPage.effectiveLogicalSize;
+    final invertPdf = shouldApplySmartPdfDarkMode(
+      smartPdfDarkMode: smartPdfDarkMode,
+      themeMode: tokens.mode,
+    );
+    return Container(
+      key: ValueKey<String>('notebook-pdf-cover-preview-${notebook.id}'),
+      width: 54,
+      margin: const EdgeInsets.only(right: 4),
+      decoration: BoxDecoration(
+        color: invertPdf ? const Color(0xFF1A1B1E) : Colors.white,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(
+          color: tokens.hairlineDivider,
+          width: tokens.hairlineWidth,
+        ),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: tokens.shadowColor,
+            blurRadius: 4,
+            offset: const Offset(0, 1),
+          ),
+        ],
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Stack(
+        fit: StackFit.expand,
+        children: <Widget>[
+          FittedBox(
+            fit: BoxFit.contain,
+            child: RotatedBox(
+              quarterTurns: firstPage.rotationQuarterTurns,
+              child: SizedBox(
+                width: logicalSize.width,
+                height: logicalSize.height,
+                child: Stack(
+                  children: <Widget>[
+                    PdfPageThumbnail(
+                      key: ValueKey<String>(
+                        'cover-pdf-${notebook.id}-${firstPage.pdfDocumentId}-${firstPage.pdfPageNumber}',
+                      ),
+                      pdfStorage: storage,
+                      pdfDocumentId: firstPage.pdfDocumentId!,
+                      pdfPageNumber: firstPage.pdfPageNumber!,
+                      width: logicalSize.width,
+                      height: logicalSize.height,
+                      invertColors: invertPdf,
+                      fallbackColor:
+                          invertPdf ? const Color(0xFF1A1B1E) : Colors.white,
+                      targetMaxExtentPx: 160,
+                      cache: pdfThumbnailCache,
+                    ),
+                    CustomPaint(
+                      size: logicalSize,
+                      painter: InkCanvasPainter(
+                        layers: firstPage.layers,
+                        isDarkPaper: invertPdf,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            right: 3,
+            bottom: 3,
+            child: IgnorePointer(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                decoration: BoxDecoration(
+                  color: tokens.floatingToolbarSurface.withValues(alpha: 0.85),
+                  borderRadius: BorderRadius.circular(3),
+                  border: Border.all(
+                    color: tokens.hairlineDivider.withValues(alpha: 0.7),
+                  ),
+                ),
+                child: Text(
+                  'PDF',
+                  style: TextStyle(
+                    fontSize: 7.5,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.secondaryText,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final tokens = context.tokens;
     final textTheme = Theme.of(context).textTheme;
     final coverColor = Color(notebook.coverColorValue);
+    final pdfCoverPreview = _buildPdfCoverPreview(tokens);
     final borderColor =
         isSelectionMode && isSelected ? tokens.accent : tokens.hairlineDivider;
     final borderWidth =
@@ -222,73 +335,94 @@ class NotebookCard extends StatelessWidget {
                 ),
             ],
           ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: <Widget>[
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 4,
-                ),
-                decoration: BoxDecoration(
-                  color: tokens.sidebarSurface,
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(
-                    color: tokens.hairlineDivider,
-                    width: tokens.hairlineWidth,
-                  ),
-                ),
-                child: Text(
-                  _modeAndTemplateLabel(),
-                  style: textTheme.labelSmall?.copyWith(
-                    color: tokens.secondaryText,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ),
-              Text(
-                _pageCountLabel(),
-                style: textTheme.labelMedium?.copyWith(
-                  color: tokens.secondaryText,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
           Expanded(
-            child: notebook.tags.isEmpty
-                ? const SizedBox.shrink()
-                : SingleChildScrollView(
-                    physics: const NeverScrollableScrollPhysics(),
-                    child: Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: notebook.tags.map((String tag) {
-                        return Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: tokens.accentSoft,
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Text(
-                            tag,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: textTheme.labelSmall?.copyWith(
-                              color: tokens.accent,
-                              fontWeight: FontWeight.w500,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: <Widget>[
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: tokens.sidebarSurface,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                color: tokens.hairlineDivider,
+                                width: tokens.hairlineWidth,
+                              ),
+                            ),
+                            child: Text(
+                              _modeAndTemplateLabel(),
+                              style: textTheme.labelSmall?.copyWith(
+                                color: tokens.secondaryText,
+                                fontWeight: FontWeight.w500,
+                              ),
                             ),
                           ),
-                        );
-                      }).toList(),
-                    ),
+                          Text(
+                            _pageCountLabel(),
+                            style: textTheme.labelMedium?.copyWith(
+                              color: tokens.secondaryText,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Expanded(
+                        child: notebook.tags.isEmpty
+                            ? const SizedBox.shrink()
+                            : SingleChildScrollView(
+                                physics: const NeverScrollableScrollPhysics(),
+                                child: Wrap(
+                                  spacing: 6,
+                                  runSpacing: 6,
+                                  children: notebook.tags.map((String tag) {
+                                    return Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 3,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: tokens.accentSoft,
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      child: Text(
+                                        tag,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: textTheme.labelSmall?.copyWith(
+                                          color: tokens.accent,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
+                                    );
+                                  }).toList(),
+                                ),
+                              ),
+                      ),
+                    ],
                   ),
+                ),
+                if (pdfCoverPreview != null) ...<Widget>[
+                  const SizedBox(width: 8),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6, bottom: 2),
+                    child: pdfCoverPreview,
+                  ),
+                ],
+              ],
+            ),
           ),
           Row(
             children: <Widget>[

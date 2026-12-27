@@ -540,6 +540,18 @@ class _DockableToolbarState extends State<DockableToolbar> {
     final items = <Widget>[
       for (final id in toolOrder)
         if (buildConfiguredTool(id) case final Widget w) w,
+      if (editorController.hasLassoClipboard)
+        _ToolbarIconButton(
+          key: const ValueKey<String>('toolbar-paste-selection'),
+          icon: Icons.content_paste_rounded,
+          tooltip: 'Paste selection',
+          onPressed: () {
+            _closePopover(notify: false);
+            final cur = editorController.currentPage;
+            final center = cur != null ? widget.resolveStampCenter?.call(cur) : null;
+            editorController.pasteLassoClipboard(targetCenter: center);
+          },
+        ),
       _ToolbarDivider(isHorizontal: isHorizontal),
       _ToolbarIconButton(
         icon: Icons.style_outlined,
@@ -1171,7 +1183,11 @@ class _AnchoredToolPopover extends StatelessWidget {
       case _ToolPopoverKind.eraser:
         return _EraserPopoverBody(editorController: editorController);
       case _ToolPopoverKind.lasso:
-        return _LassoPopoverBody(editorController: editorController);
+        return _LassoPopoverBody(
+          editorController: editorController,
+          onDismiss: onDismiss,
+          resolveStampCenter: resolveStampCenter,
+        );
       case _ToolPopoverKind.tape:
         return _TapePopoverBody(editorController: editorController);
       case _ToolPopoverKind.text:
@@ -1553,12 +1569,19 @@ class _EraserPopoverBody extends StatelessWidget {
 }
 
 class _LassoPopoverBody extends StatelessWidget {
-  const _LassoPopoverBody({required this.editorController});
+  const _LassoPopoverBody({
+    required this.editorController,
+    required this.onDismiss,
+    this.resolveStampCenter,
+  });
 
   final EditorController editorController;
+  final VoidCallback onDismiss;
+  final Offset? Function(NotePage page)? resolveStampCenter;
 
   @override
   Widget build(BuildContext context) {
+    final hasClipboard = editorController.hasLassoClipboard;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1581,6 +1604,23 @@ class _LassoPopoverBody extends StatelessWidget {
             ),
           ],
         ),
+        if (hasClipboard) ...<Widget>[
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 44,
+            child: FilledButton.icon(
+              key: const ValueKey<String>('popover-paste-selection-button'),
+              onPressed: () {
+                final cur = editorController.currentPage;
+                final center = cur != null ? resolveStampCenter?.call(cur) : null;
+                editorController.pasteLassoClipboard(targetCenter: center);
+                onDismiss();
+              },
+              icon: const Icon(Icons.content_paste_rounded, size: 18),
+              label: const Text('Paste'),
+            ),
+          ),
+        ],
       ],
     );
   }

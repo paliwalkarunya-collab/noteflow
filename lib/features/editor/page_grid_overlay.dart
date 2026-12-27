@@ -10,10 +10,13 @@ import '../../models/models.dart';
 import '../../state/noteflow_controller.dart';
 import '../../storage/image_storage.dart';
 import '../../storage/notebook_backup.dart';
+import '../../storage/pdf_storage.dart';
 import 'editor_controller.dart';
 import 'export/pdf_export_service.dart';
 import 'ink_canvas_painter.dart';
 import 'paper_template_painter.dart';
+import 'pdf/pdf_color_filter.dart';
+import 'pdf/pdf_thumbnail_cache.dart';
 import 'study/tape_painter.dart';
 
 class PageGridOverlay extends StatefulWidget {
@@ -24,6 +27,8 @@ class PageGridOverlay extends StatefulWidget {
     required this.onClose,
     this.onOpenNotebook,
     this.imageStorage,
+    this.pdfStorage,
+    this.pdfThumbnailCache,
   });
 
   final NoteflowController noteflowController;
@@ -31,6 +36,8 @@ class PageGridOverlay extends StatefulWidget {
   final VoidCallback onClose;
   final ValueChanged<String>? onOpenNotebook;
   final ImageStorage? imageStorage;
+  final PdfStorage? pdfStorage;
+  final PdfThumbnailCache? pdfThumbnailCache;
 
   @override
   State<PageGridOverlay> createState() => _PageGridOverlayState();
@@ -44,6 +51,9 @@ class _PageGridOverlayState extends State<PageGridOverlay> {
 
   ImageStorage get _effectiveImageStorage =>
       widget.imageStorage ?? widget.noteflowController.imageStorage;
+
+  PdfStorage get _effectivePdfStorage =>
+      widget.pdfStorage ?? widget.noteflowController.pdfStorage;
 
   @override
   void initState() {
@@ -466,6 +476,8 @@ class _PageGridOverlayState extends State<PageGridOverlay> {
                             index: index,
                             page: page,
                             imageBytesCache: _imageBytesCache,
+                            pdfStorage: _effectivePdfStorage,
+                            pdfThumbnailCache: widget.pdfThumbnailCache,
                             isActive: isActive,
                             isSelecting: _isSelecting,
                             isSelected: isSelected,
@@ -637,6 +649,8 @@ class _DraggablePageGridCard extends StatefulWidget {
     required this.index,
     required this.page,
     required this.imageBytesCache,
+    required this.pdfStorage,
+    this.pdfThumbnailCache,
     required this.isActive,
     required this.isSelecting,
     required this.isSelected,
@@ -649,6 +663,8 @@ class _DraggablePageGridCard extends StatefulWidget {
   final int index;
   final NotePage page;
   final Map<String, Uint8List?> imageBytesCache;
+  final PdfStorage pdfStorage;
+  final PdfThumbnailCache? pdfThumbnailCache;
   final bool isActive;
   final bool isSelecting;
   final bool isSelected;
@@ -719,8 +735,12 @@ class _DraggablePageGridCardState extends State<_DraggablePageGridCard> {
     final lineColor = page.templateLineColorValue == null
         ? tokens.templateLineColor
         : Color(page.templateLineColorValue!);
+    final invertPdf = shouldApplySmartPdfDarkMode(
+      smartPdfDarkMode: widget.smartPdfDarkMode,
+      themeMode: tokens.mode,
+    );
     final isDarkPaper = page.isPdfPage
-        ? (widget.smartPdfDarkMode && tokens.mode == AppThemeMode.oledDark)
+        ? invertPdf
         : paperColor.computeLuminance() < 0.35;
     final logicalSize = page.effectiveLogicalSize;
     final highlightBorder = _isDragTargetHover ||
@@ -778,6 +798,22 @@ class _DraggablePageGridCardState extends State<_DraggablePageGridCard> {
                                             page.showMarginLine,
                                   ),
                                 ),
+                                if (page.isPdfPage)
+                                  PdfPageThumbnail(
+                                    key: ValueKey<String>(
+                                      'grid-page-pdf-${page.id}-${page.pdfDocumentId}-${page.pdfPageNumber}',
+                                    ),
+                                    pdfStorage: widget.pdfStorage,
+                                    pdfDocumentId: page.pdfDocumentId!,
+                                    pdfPageNumber: page.pdfPageNumber!,
+                                    width: logicalSize.width,
+                                    height: logicalSize.height,
+                                    invertColors: invertPdf,
+                                    fallbackColor: invertPdf
+                                        ? const Color(0xFF1A1B1E)
+                                        : Colors.white,
+                                    cache: widget.pdfThumbnailCache,
+                                  ),
                                 for (final img in page.images)
                                   _buildThumbnailPageImage(
                                     img: img,
@@ -838,22 +874,31 @@ class _DraggablePageGridCardState extends State<_DraggablePageGridCard> {
                       Positioned(
                         left: 6,
                         bottom: 6,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: tokens.floatingToolbarSurface,
-                            borderRadius: BorderRadius.circular(4),
-                            border: Border.all(color: tokens.hairlineDivider),
-                          ),
-                          child: Text(
-                            'PDF ${page.pdfPageNumber}',
-                            style: Theme.of(context)
-                                .textTheme
-                                .labelSmall
-                                ?.copyWith(fontSize: 9),
+                        child: IgnorePointer(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: tokens.floatingToolbarSurface
+                                  .withValues(alpha: 0.84),
+                              borderRadius: BorderRadius.circular(4),
+                              border: Border.all(
+                                color: tokens.hairlineDivider
+                                    .withValues(alpha: 0.7),
+                              ),
+                            ),
+                            child: Text(
+                              'PDF ${page.pdfPageNumber}',
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .labelSmall
+                                  ?.copyWith(
+                                    fontSize: 9,
+                                    color: tokens.secondaryText,
+                                  ),
+                            ),
                           ),
                         ),
                       ),

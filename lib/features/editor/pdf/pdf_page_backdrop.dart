@@ -44,7 +44,7 @@ class _SharedPdfEntry {
 
 /// Bounded ref-counted LRU pool so visible pages from the same PDF share one
 /// opened [PdfDocument] instead of opening the entire PDF once per page.
-class _SharedPdfDocumentPool {
+class SharedPdfDocumentPool {
   static const int maxIdleDocs = 4;
   static final Map<String, _SharedPdfEntry> _entries =
       <String, _SharedPdfEntry>{};
@@ -163,7 +163,7 @@ class _PdfPageBackdropState extends State<PdfPageBackdrop> {
     _acquiredStorage = null;
     _document = null;
     if (prevId != null && prevStorage != null) {
-      _SharedPdfDocumentPool.release(prevStorage, prevId);
+      SharedPdfDocumentPool.release(prevStorage, prevId);
     }
   }
 
@@ -188,13 +188,13 @@ class _PdfPageBackdropState extends State<PdfPageBackdrop> {
     }
 
     try {
-      final doc = await _SharedPdfDocumentPool.acquire(
+      final doc = await SharedPdfDocumentPool.acquire(
         targetStorage,
         targetId,
       );
       if (generation != _loadGeneration || !mounted) {
         if (doc != null) {
-          _SharedPdfDocumentPool.release(targetStorage, targetId);
+          SharedPdfDocumentPool.release(targetStorage, targetId);
         }
         return;
       }

@@ -350,6 +350,55 @@ class StampElementCommand implements CanvasCommand {
   }
 }
 
+class LassoSelectionChangeCommand implements CanvasCommand {
+  LassoSelectionChangeCommand({
+    required List<NoteLayer> previousLayers,
+    required List<NoteLayer> nextLayers,
+    required List<PageTextBox> previousTextBoxes,
+    required List<PageTextBox> nextTextBoxes,
+    this.label = 'Edit selection',
+    this.coalesceKey,
+  })  : previousLayers = List<NoteLayer>.unmodifiable(previousLayers),
+        nextLayers = List<NoteLayer>.unmodifiable(nextLayers),
+        previousTextBoxes = List<PageTextBox>.unmodifiable(previousTextBoxes),
+        nextTextBoxes = List<PageTextBox>.unmodifiable(nextTextBoxes);
+
+  final List<NoteLayer> previousLayers;
+  final List<NoteLayer> nextLayers;
+  final List<PageTextBox> previousTextBoxes;
+  final List<PageTextBox> nextTextBoxes;
+  final String? coalesceKey;
+
+  @override
+  final String label;
+
+  @override
+  NotePage execute(NotePage page) {
+    final resolvedLayers = nextLayers.isEmpty ? page.layers : nextLayers;
+    if (listEquals(page.layers, resolvedLayers) &&
+        listEquals(page.textBoxes, nextTextBoxes)) {
+      return page;
+    }
+    return page.copyWith(
+      layers: resolvedLayers,
+      textBoxes: nextTextBoxes,
+    );
+  }
+
+  @override
+  NotePage undo(NotePage page) {
+    final resolvedLayers = previousLayers.isEmpty ? page.layers : previousLayers;
+    if (listEquals(page.layers, resolvedLayers) &&
+        listEquals(page.textBoxes, previousTextBoxes)) {
+      return page;
+    }
+    return page.copyWith(
+      layers: resolvedLayers,
+      textBoxes: previousTextBoxes,
+    );
+  }
+}
+
 class EditorCommandHistory {
   final List<CanvasCommand> _undoStack = <CanvasCommand>[];
   final List<CanvasCommand> _redoStack = <CanvasCommand>[];
@@ -361,6 +410,24 @@ class EditorCommandHistory {
     final nextPage = command.execute(page);
     if (identical(nextPage, page)) {
       return page;
+    }
+    if (command is LassoSelectionChangeCommand &&
+        command.coalesceKey != null &&
+        _undoStack.isNotEmpty) {
+      final previous = _undoStack.last;
+      if (previous is LassoSelectionChangeCommand &&
+          previous.coalesceKey == command.coalesceKey) {
+        _undoStack[_undoStack.length - 1] = LassoSelectionChangeCommand(
+          previousLayers: previous.previousLayers,
+          nextLayers: command.nextLayers,
+          previousTextBoxes: previous.previousTextBoxes,
+          nextTextBoxes: command.nextTextBoxes,
+          label: command.label,
+          coalesceKey: command.coalesceKey,
+        );
+        _redoStack.clear();
+        return nextPage;
+      }
     }
     _undoStack.add(command);
     _redoStack.clear();

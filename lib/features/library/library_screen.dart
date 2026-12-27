@@ -1145,6 +1145,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
                           activeSelectedIds.contains(notebook.id);
                       return NotebookCard(
                         notebook: notebook,
+                        pdfStorage: widget.controller.pdfStorage,
+                        smartPdfDarkMode:
+                            widget.controller.settings.smartPdfDarkMode,
                         isSelectionMode: _isSelectionMode,
                         isSelected: isSelected,
                         isTrashMode: isTrashView,

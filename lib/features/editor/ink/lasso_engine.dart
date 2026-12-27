@@ -3,6 +3,7 @@ import 'dart:ui';
 
 import 'package:flutter/foundation.dart' show immutable;
 
+import '../../../models/page_text_box.dart';
 import '../../../models/stroke.dart';
 import 'brush_engine.dart';
 
@@ -11,32 +12,73 @@ enum LassoHandle { topLeft, topRight, bottomLeft, bottomRight }
 @immutable
 class LassoSelection {
   LassoSelection({
-    required Set<String> strokeIds,
-    required Map<String, String> strokeLayerIds,
+    Set<String> strokeIds = const <String>{},
+    Map<String, String> strokeLayerIds = const <String, String>{},
+    Set<String> textBoxIds = const <String>{},
     required this.bounds,
     required List<Offset> loopPoints,
   })  : strokeIds = Set<String>.unmodifiable(strokeIds),
         strokeLayerIds = Map<String, String>.unmodifiable(strokeLayerIds),
+        textBoxIds = Set<String>.unmodifiable(textBoxIds),
         loopPoints = List<Offset>.unmodifiable(loopPoints);
 
   final Set<String> strokeIds;
   final Map<String, String> strokeLayerIds;
+  final Set<String> textBoxIds;
   final Rect bounds;
   final List<Offset> loopPoints;
 
-  bool get isEmpty => strokeIds.isEmpty;
+  bool get isEmpty => strokeIds.isEmpty && textBoxIds.isEmpty;
 
   LassoSelection copyWith({
     Set<String>? strokeIds,
     Map<String, String>? strokeLayerIds,
+    Set<String>? textBoxIds,
     Rect? bounds,
     List<Offset>? loopPoints,
   }) {
     return LassoSelection(
       strokeIds: strokeIds ?? this.strokeIds,
       strokeLayerIds: strokeLayerIds ?? this.strokeLayerIds,
+      textBoxIds: textBoxIds ?? this.textBoxIds,
       bounds: bounds ?? this.bounds,
       loopPoints: loopPoints ?? this.loopPoints,
+    );
+  }
+}
+
+@immutable
+class LassoClipboardData {
+  LassoClipboardData({
+    List<Stroke> strokes = const <Stroke>[],
+    List<PageTextBox> textBoxes = const <PageTextBox>[],
+    required this.bounds,
+    this.sourcePageId,
+    this.samePagePasteCount = 0,
+  })  : strokes = List<Stroke>.unmodifiable(strokes),
+        textBoxes = List<PageTextBox>.unmodifiable(textBoxes);
+
+  final List<Stroke> strokes;
+  final List<PageTextBox> textBoxes;
+  final Rect bounds;
+  final String? sourcePageId;
+  final int samePagePasteCount;
+
+  bool get isEmpty => strokes.isEmpty && textBoxes.isEmpty;
+
+  LassoClipboardData copyWith({
+    List<Stroke>? strokes,
+    List<PageTextBox>? textBoxes,
+    Rect? bounds,
+    String? sourcePageId,
+    int? samePagePasteCount,
+  }) {
+    return LassoClipboardData(
+      strokes: strokes ?? this.strokes,
+      textBoxes: textBoxes ?? this.textBoxes,
+      bounds: bounds ?? this.bounds,
+      sourcePageId: sourcePageId ?? this.sourcePageId,
+      samePagePasteCount: samePagePasteCount ?? this.samePagePasteCount,
     );
   }
 }
@@ -133,6 +175,125 @@ bool strokeMatchesLasso(Stroke stroke, List<Offset> lassoPolygon) {
     }
   }
   return false;
+}
+
+bool isTapOnlyLassoLoop(List<Offset> loop, {double minSpan = 10.0}) {
+  if (loop.length < 3) {
+    return true;
+  }
+  var minX = loop.first.dx;
+  var maxX = loop.first.dx;
+  var minY = loop.first.dy;
+  var maxY = loop.first.dy;
+  for (var i = 1; i < loop.length; i++) {
+    final p = loop[i];
+    if (p.dx < minX) minX = p.dx;
+    if (p.dx > maxX) maxX = p.dx;
+    if (p.dy < minY) minY = p.dy;
+    if (p.dy > maxY) maxY = p.dy;
+  }
+  return (maxX - minX) < minSpan && (maxY - minY) < minSpan;
+}
+
+bool textBoxMatchesLasso(PageTextBox box, List<Offset> lassoPolygon) {
+  if (lassoPolygon.length < 3) {
+    return false;
+  }
+  final rect = box.approximateBounds;
+  final testPoints = <Offset>[
+    rect.center,
+    rect.topLeft,
+    rect.topRight,
+    rect.bottomRight,
+    rect.bottomLeft,
+  ];
+  for (final pt in testPoints) {
+    if (pointInPolygon(pt, lassoPolygon)) {
+      return true;
+    }
+  }
+
+  for (final pt in lassoPolygon) {
+    if (rect.contains(pt)) {
+      return true;
+    }
+  }
+
+  final rectEdges = <({Offset a, Offset b})>[
+    (a: rect.topLeft, b: rect.topRight),
+    (a: rect.topRight, b: rect.bottomRight),
+    (a: rect.bottomRight, b: rect.bottomLeft),
+    (a: rect.bottomLeft, b: rect.topLeft),
+  ];
+  final polyCount = lassoPolygon.length;
+  for (final edge in rectEdges) {
+    for (var j = 0; j < polyCount; j++) {
+      final c = lassoPolygon[j];
+      final d = lassoPolygon[(j + 1) % polyCount];
+      if (segmentsIntersect(edge.a, edge.b, c, d)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+Rect? computeTextBoxesBounds(Iterable<PageTextBox> textBoxes) {
+  Rect? union;
+  for (final box in textBoxes) {
+    final b = box.approximateBounds;
+    union = union == null ? b : union.expandToInclude(b);
+  }
+  return union;
+}
+
+Rect? computeLassoSelectionBounds({
+  Iterable<Stroke> strokes = const <Stroke>[],
+  Iterable<PageTextBox> textBoxes = const <PageTextBox>[],
+}) {
+  final strokeBounds = computeStrokesBounds(strokes);
+  final boxBounds = computeTextBoxesBounds(textBoxes);
+  if (strokeBounds == null) {
+    return boxBounds;
+  }
+  if (boxBounds == null) {
+    return strokeBounds;
+  }
+  return strokeBounds.expandToInclude(boxBounds);
+}
+
+PageTextBox transformTextBox(
+  PageTextBox box, {
+  Offset delta = Offset.zero,
+  Rect? fromBounds,
+  Rect? toBounds,
+}) {
+  if (fromBounds != null && toBounds != null) {
+    final sx = fromBounds.width.abs() > 1e-4
+        ? (toBounds.width / fromBounds.width).abs()
+        : 1.0;
+    final sy = fromBounds.height.abs() > 1e-4
+        ? (toBounds.height / fromBounds.height).abs()
+        : 1.0;
+    final mappedTopLeft = transformOffset(
+      Offset(box.x, box.y),
+      delta: delta,
+      fromBounds: fromBounds,
+      toBounds: toBounds,
+    );
+    return box.copyWith(
+      x: mappedTopLeft.dx,
+      y: mappedTopLeft.dy,
+      width: (box.width * sx).clamp(PageTextBox.minWidth, 2000.0).toDouble(),
+      fontSize: (box.fontSize * ((sx + sy) * 0.5))
+          .clamp(PageTextBox.minFontSize, PageTextBox.maxFontSize)
+          .toDouble(),
+    );
+  }
+  return box.copyWith(
+    x: box.x + delta.dx,
+    y: box.y + delta.dy,
+  );
 }
 
 Rect? computeStrokesBounds(Iterable<Stroke> strokes) {
