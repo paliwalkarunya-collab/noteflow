@@ -3,6 +3,7 @@ import 'dart:collection';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 import 'package:pdfrx/pdfrx.dart';
 
@@ -97,6 +98,14 @@ typedef PdfThumbnailRenderer = Future<ui.Image?> Function(
   bool Function() isCancelled,
 );
 
+class _InFlightRender {
+  final List<bool Function()> cancelCallbacks = <bool Function()>[];
+  late final Future<bool> future;
+
+  bool get isAllCancelled =>
+      cancelCallbacks.every((bool Function() cb) => cb());
+}
+
 /// Bounded, ref-counted LRU cache for low-resolution PDF page thumbnails.
 ///
 /// Reuses [SharedPdfDocumentPool] so scrolling a 50+ page Page Grid or Library
@@ -119,8 +128,8 @@ class PdfThumbnailCache {
 
   final LinkedHashMap<PdfThumbnailKey, PdfThumbnailHandle> _entries =
       LinkedHashMap<PdfThumbnailKey, PdfThumbnailHandle>();
-  final Map<PdfThumbnailKey, Future<bool>> _inFlight =
-      <PdfThumbnailKey, Future<bool>>{};
+  final Map<PdfThumbnailKey, _InFlightRender> _inFlight =
+      <PdfThumbnailKey, _InFlightRender>{};
   final List<Completer<void>> _renderWaiters = <Completer<void>>[];
   int _activeRenders = 0;
 
@@ -133,6 +142,12 @@ class PdfThumbnailCache {
 
   @visibleForTesting
   int get activeInFlightCount => _inFlight.length;
+
+  @visibleForTesting
+  int get activeRenderCount => _activeRenders;
+
+  @visibleForTesting
+  int get queuedWaiterCount => _renderWaiters.length;
 
   PdfThumbnailHandle? acquireIfCached(PdfThumbnailKey key) {
     final existing = _entries[key];
@@ -162,19 +177,22 @@ class PdfThumbnailCache {
 
     final existingFlight = _inFlight[key];
     if (existingFlight != null) {
-      final ready = await existingFlight;
+      existingFlight.cancelCallbacks.add(isCancelled);
+      final ready = await existingFlight.future;
       if (!ready || isCancelled()) {
         return null;
       }
       return acquireIfCached(key);
     }
 
+    final flight = _InFlightRender()..cancelCallbacks.add(isCancelled);
     final loadFuture = _enqueueAndCache(
       pdfStorage: pdfStorage,
       key: key,
-      isCancelled: isCancelled,
+      isCancelled: () => flight.isAllCancelled,
     );
-    _inFlight[key] = loadFuture;
+    flight.future = loadFuture;
+    _inFlight[key] = flight;
     try {
       final ready = await loadFuture;
       if (!ready || isCancelled()) {
@@ -182,9 +200,15 @@ class PdfThumbnailCache {
       }
       return acquireIfCached(key);
     } finally {
-      if (identical(_inFlight[key], loadFuture)) {
+      if (identical(_inFlight[key], flight)) {
         _inFlight.remove(key);
       }
+    }
+  }
+
+  void _pumpNextWaiter() {
+    if (_activeRenders < maxConcurrentRenders && _renderWaiters.isNotEmpty) {
+      _renderWaiters.removeAt(0).complete();
     }
   }
 
@@ -194,15 +218,21 @@ class PdfThumbnailCache {
     required bool Function() isCancelled,
   }) async {
     while (_activeRenders >= maxConcurrentRenders) {
+      if (isCancelled()) {
+        return false;
+      }
       final waiter = Completer<void>();
       _renderWaiters.add(waiter);
       await waiter.future;
       if (isCancelled()) {
+        // Wake the next queued waiter so cancelled waiters never strand free slots.
+        _pumpNextWaiter();
         return false;
       }
     }
 
     if (isCancelled()) {
+      _pumpNextWaiter();
       return false;
     }
 
@@ -227,9 +257,7 @@ class PdfThumbnailCache {
       return false;
     } finally {
       _activeRenders--;
-      if (_renderWaiters.isNotEmpty) {
-        _renderWaiters.removeAt(0).complete();
-      }
+      _pumpNextWaiter();
     }
   }
 
@@ -298,7 +326,7 @@ class PdfThumbnailCache {
         return null;
       }
       final page = doc.pages[key.pdfPageNumber - 1];
-      final maxExtent = key.maxExtentPx.toDouble();
+      final maxExtent = key.maxExtentPx.clamp(64, 320).toDouble();
       final scale = math.min(
         maxExtent / math.max(1.0, page.width),
         maxExtent / math.max(1.0, page.height),
@@ -306,6 +334,9 @@ class PdfThumbnailCache {
       final renderW = math.max(1.0, page.width * scale);
       final renderH = math.max(1.0, page.height * scale);
       final cancellationToken = page.createCancellationToken();
+      if (isCancelled()) {
+        return null;
+      }
       final pdfImage = await page.render(
         fullWidth: renderW,
         fullHeight: renderH,
@@ -347,6 +378,7 @@ class PdfPageThumbnail extends StatefulWidget {
     this.fallbackColor = Colors.white,
     this.targetMaxExtentPx = 280,
     this.cache,
+    this.deferLoading,
   });
 
   final PdfStorage pdfStorage;
@@ -358,6 +390,7 @@ class PdfPageThumbnail extends StatefulWidget {
   final Color fallbackColor;
   final int targetMaxExtentPx;
   final PdfThumbnailCache? cache;
+  final ValueListenable<bool>? deferLoading;
 
   @override
   State<PdfPageThumbnail> createState() => _PdfPageThumbnailState();
@@ -366,6 +399,8 @@ class PdfPageThumbnail extends StatefulWidget {
 class _PdfPageThumbnailState extends State<PdfPageThumbnail> {
   PdfThumbnailHandle? _handle;
   int _loadGeneration = 0;
+  bool _hasAttemptedInitialLoad = false;
+  ScrollPosition? _deferredScrollPosition;
 
   PdfThumbnailCache get _effectiveCache =>
       widget.cache ?? PdfThumbnailCache.shared;
@@ -377,22 +412,78 @@ class _PdfPageThumbnailState extends State<PdfPageThumbnail> {
         maxExtentPx: widget.targetMaxExtentPx,
       );
 
+  bool get _shouldDeferLoad {
+    final explicit = widget.deferLoading;
+    if (explicit != null) {
+      return explicit.value;
+    }
+    return Scrollable.recommendDeferredLoadingForContext(context);
+  }
+
   @override
   void initState() {
     super.initState();
-    _acquireOrLoad();
+    widget.deferLoading?.addListener(_onDeferralChanged);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_hasAttemptedInitialLoad) {
+      _hasAttemptedInitialLoad = true;
+      _acquireOrLoad();
+    }
   }
 
   @override
   void didUpdateWidget(covariant PdfPageThumbnail oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.deferLoading, widget.deferLoading)) {
+      oldWidget.deferLoading?.removeListener(_onDeferralChanged);
+      widget.deferLoading?.addListener(_onDeferralChanged);
+    }
     if (oldWidget.pdfDocumentId != widget.pdfDocumentId ||
         oldWidget.pdfPageNumber != widget.pdfPageNumber ||
         oldWidget.targetMaxExtentPx != widget.targetMaxExtentPx ||
         !identical(oldWidget.pdfStorage, widget.pdfStorage) ||
         !identical(oldWidget.cache, widget.cache)) {
+      _detachScrollPosition();
       _releaseHandle();
       _acquireOrLoad();
+    } else if (_handle == null &&
+        !identical(oldWidget.deferLoading, widget.deferLoading)) {
+      _acquireOrLoad();
+    }
+  }
+
+  void _onDeferralChanged() {
+    if (!mounted || _handle != null) {
+      return;
+    }
+    if (!_shouldDeferLoad) {
+      _detachScrollPosition();
+      _acquireOrLoad(notifyOnSyncHit: true);
+    }
+  }
+
+  void _attachScrollPositionForDeferral() {
+    if (widget.deferLoading != null) {
+      return;
+    }
+    final position = Scrollable.maybeOf(context)?.position;
+    if (position == null || identical(_deferredScrollPosition, position)) {
+      return;
+    }
+    _detachScrollPosition();
+    _deferredScrollPosition = position;
+    position.addListener(_onDeferralChanged);
+  }
+
+  void _detachScrollPosition() {
+    final prev = _deferredScrollPosition;
+    if (prev != null) {
+      prev.removeListener(_onDeferralChanged);
+      _deferredScrollPosition = null;
     }
   }
 
@@ -402,14 +493,25 @@ class _PdfPageThumbnailState extends State<PdfPageThumbnail> {
     prev?.release();
   }
 
-  void _acquireOrLoad() {
+  void _acquireOrLoad({bool notifyOnSyncHit = false}) {
     final generation = ++_loadGeneration;
     final key = _key;
     final cached = _effectiveCache.acquireIfCached(key);
     if (cached != null) {
-      _handle = cached;
+      _detachScrollPosition();
+      if (notifyOnSyncHit && mounted) {
+        setState(() => _handle = cached);
+      } else {
+        _handle = cached;
+      }
       return;
     }
+
+    if (_shouldDeferLoad) {
+      _attachScrollPositionForDeferral();
+      return;
+    }
+    _detachScrollPosition();
 
     unawaited(
       _effectiveCache
@@ -437,6 +539,8 @@ class _PdfPageThumbnailState extends State<PdfPageThumbnail> {
   @override
   void dispose() {
     _loadGeneration++;
+    widget.deferLoading?.removeListener(_onDeferralChanged);
+    _detachScrollPosition();
     _releaseHandle();
     super.dispose();
   }

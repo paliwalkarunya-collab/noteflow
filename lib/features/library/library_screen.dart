@@ -6,8 +6,8 @@ import '../../core/theme/app_theme_tokens.dart';
 import '../../models/models.dart';
 import '../../state/noteflow_controller.dart';
 import '../../storage/notebook_backup.dart';
-import '../editor/export/pdf_export_service.dart';
 import '../editor/pdf/pdf_import_service.dart';
+import '../export/notebook_export_coordinator.dart';
 import '../search/global_search_dialog.dart';
 import '../search/page_search_indexer.dart';
 import 'bulk_action_bar.dart';
@@ -489,29 +489,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   Future<void> _exportPdf(BuildContext context, Notebook notebook) async {
-    try {
-      final result = await exportNotebookAsPdf(
-        notebook,
-        imageStorage: widget.controller.imageStorage,
-        themeTokens: context.tokens,
-      );
-      if (!context.mounted) {
-        return;
-      }
-      final message = result.savedPath != null
-          ? 'Exported ${result.fileName} (${result.savedPath})'
-          : 'Downloaded ${result.fileName}';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(message)),
-      );
-    } catch (error) {
-      if (!context.mounted) {
-        return;
-      }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not export PDF: $error')),
-      );
-    }
+    await exportNotebookWithFormatPicker(
+      context,
+      notebook: notebook,
+      imageStorage: widget.controller.imageStorage,
+      pdfStorage: widget.controller.pdfStorage,
+      audioStorage: widget.controller.audioStorage,
+      themeTokens: context.tokens,
+    );
   }
 
   @override

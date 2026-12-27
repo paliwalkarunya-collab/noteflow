@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' show Color;
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
@@ -171,6 +172,9 @@ Future<Uint8List> buildNotebookPdfBytes(
   return doc.save();
 }
 
+@visibleForTesting
+Future<String?> Function(Uint8List bytes, String fileName)? debugPdfSaveHandler;
+
 Future<PdfExportResult> exportNotebookAsPdf(
   Notebook notebook, {
   ImageStorage? imageStorage,
@@ -184,7 +188,11 @@ Future<PdfExportResult> exportNotebookAsPdf(
     pageIndices: pageIndices,
   );
   final fileName = buildPdfExportFileName(notebook.title);
-  final savedPath = await platform.saveAndSharePdfBytes(bytes, fileName);
+  final savedPath =
+      await (debugPdfSaveHandler ?? platform.saveAndSharePdfBytes)(
+    bytes,
+    fileName,
+  );
   return PdfExportResult(
     fileName: fileName,
     byteLength: bytes.length,

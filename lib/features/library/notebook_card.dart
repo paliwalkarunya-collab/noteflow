@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_theme_tokens.dart';
 import '../../models/models.dart';
 import '../../storage/pdf_storage.dart';
+import '../editor/ink/layer_picture_cache.dart';
 import '../editor/ink_canvas_painter.dart';
 import '../editor/pdf/pdf_color_filter.dart';
 import '../editor/pdf/pdf_thumbnail_cache.dart';
@@ -59,6 +60,7 @@ class NotebookCard extends StatelessWidget {
     this.pdfStorage,
     this.smartPdfDarkMode = false,
     this.pdfThumbnailCache,
+    this.inkPictureCache,
   });
 
   final Notebook notebook;
@@ -77,6 +79,7 @@ class NotebookCard extends StatelessWidget {
   final PdfStorage? pdfStorage;
   final bool smartPdfDarkMode;
   final PdfThumbnailCache? pdfThumbnailCache;
+  final LayerPictureCache? inkPictureCache;
 
   String _modeAndTemplateLabel() {
     if (notebook.pages.isEmpty) {
@@ -137,96 +140,14 @@ class NotebookCard extends StatelessWidget {
     if (!firstPage.isPdfPage || storage == null) {
       return null;
     }
-    final logicalSize = firstPage.effectiveLogicalSize;
-    final invertPdf = shouldApplySmartPdfDarkMode(
+    return _PdfCoverPreview(
+      notebookId: notebook.id,
+      firstPage: firstPage,
+      pdfStorage: storage,
+      tokens: tokens,
       smartPdfDarkMode: smartPdfDarkMode,
-      themeMode: tokens.mode,
-    );
-    return Container(
-      key: ValueKey<String>('notebook-pdf-cover-preview-${notebook.id}'),
-      width: 54,
-      margin: const EdgeInsets.only(right: 4),
-      decoration: BoxDecoration(
-        color: invertPdf ? const Color(0xFF1A1B1E) : Colors.white,
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(
-          color: tokens.hairlineDivider,
-          width: tokens.hairlineWidth,
-        ),
-        boxShadow: <BoxShadow>[
-          BoxShadow(
-            color: tokens.shadowColor,
-            blurRadius: 4,
-            offset: const Offset(0, 1),
-          ),
-        ],
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Stack(
-        fit: StackFit.expand,
-        children: <Widget>[
-          FittedBox(
-            fit: BoxFit.contain,
-            child: RotatedBox(
-              quarterTurns: firstPage.rotationQuarterTurns,
-              child: SizedBox(
-                width: logicalSize.width,
-                height: logicalSize.height,
-                child: Stack(
-                  children: <Widget>[
-                    PdfPageThumbnail(
-                      key: ValueKey<String>(
-                        'cover-pdf-${notebook.id}-${firstPage.pdfDocumentId}-${firstPage.pdfPageNumber}',
-                      ),
-                      pdfStorage: storage,
-                      pdfDocumentId: firstPage.pdfDocumentId!,
-                      pdfPageNumber: firstPage.pdfPageNumber!,
-                      width: logicalSize.width,
-                      height: logicalSize.height,
-                      invertColors: invertPdf,
-                      fallbackColor:
-                          invertPdf ? const Color(0xFF1A1B1E) : Colors.white,
-                      targetMaxExtentPx: 160,
-                      cache: pdfThumbnailCache,
-                    ),
-                    CustomPaint(
-                      size: logicalSize,
-                      painter: InkCanvasPainter(
-                        layers: firstPage.layers,
-                        isDarkPaper: invertPdf,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          Positioned(
-            right: 3,
-            bottom: 3,
-            child: IgnorePointer(
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                decoration: BoxDecoration(
-                  color: tokens.floatingToolbarSurface.withValues(alpha: 0.85),
-                  borderRadius: BorderRadius.circular(3),
-                  border: Border.all(
-                    color: tokens.hairlineDivider.withValues(alpha: 0.7),
-                  ),
-                ),
-                child: Text(
-                  'PDF',
-                  style: TextStyle(
-                    fontSize: 7.5,
-                    fontWeight: FontWeight.w600,
-                    color: tokens.secondaryText,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
+      pdfThumbnailCache: pdfThumbnailCache,
+      inkPictureCache: inkPictureCache,
     );
   }
 
@@ -516,11 +437,11 @@ class NotebookCard extends StatelessWidget {
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: <Widget>[
-                                Icon(Icons.picture_as_pdf_outlined, size: 18),
+                                Icon(Icons.ios_share_outlined, size: 18),
                                 SizedBox(width: 10),
                                 Flexible(
                                   child: Text(
-                                    'Export as PDF',
+                                    'Export (PDF / HTML)',
                                     overflow: TextOverflow.ellipsis,
                                   ),
                                 ),
@@ -645,23 +566,204 @@ class NotebookCard extends StatelessWidget {
         ),
     };
 
-    return Material(
-      color: isSelectionMode && isSelected
-          ? tokens.accentSoft.withValues(alpha: 0.35)
-          : tokens.cardSurface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(
-          color: borderColor,
-          width: borderWidth,
+    return RepaintBoundary(
+      child: Material(
+        color: isSelectionMode && isSelected
+            ? tokens.accentSoft.withValues(alpha: 0.35)
+            : tokens.cardSurface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(
+            color: borderColor,
+            width: borderWidth,
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          onLongPress: onLongPress,
+          borderRadius: BorderRadius.circular(12),
+          child: innerLayout,
         ),
       ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        onLongPress: onLongPress,
-        borderRadius: BorderRadius.circular(12),
-        child: innerLayout,
+    );
+  }
+}
+
+class _PdfCoverPreview extends StatefulWidget {
+  const _PdfCoverPreview({
+    required this.notebookId,
+    required this.firstPage,
+    required this.pdfStorage,
+    required this.tokens,
+    required this.smartPdfDarkMode,
+    this.pdfThumbnailCache,
+    this.inkPictureCache,
+  });
+
+  final String notebookId;
+  final NotePage firstPage;
+  final PdfStorage pdfStorage;
+  final AppThemeTokens tokens;
+  final bool smartPdfDarkMode;
+  final PdfThumbnailCache? pdfThumbnailCache;
+  final LayerPictureCache? inkPictureCache;
+
+  @override
+  State<_PdfCoverPreview> createState() => _PdfCoverPreviewState();
+}
+
+class _PdfCoverPreviewState extends State<_PdfCoverPreview> {
+  static final LayerPictureCache _sharedCoverInkCache =
+      LayerPictureCache(maxEntries: 28);
+  static int _activeSharedCoverUsers = 0;
+
+  bool _retainedSharedCache = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.inkPictureCache == null) {
+      _retainSharedCache();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _PdfCoverPreview oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final needsShared = widget.inkPictureCache == null;
+    if (needsShared && !_retainedSharedCache) {
+      _retainSharedCache();
+    } else if (!needsShared && _retainedSharedCache) {
+      _releaseSharedCache();
+    }
+  }
+
+  void _retainSharedCache() {
+    _retainedSharedCache = true;
+    _activeSharedCoverUsers++;
+  }
+
+  void _releaseSharedCache() {
+    if (!_retainedSharedCache) {
+      return;
+    }
+    _retainedSharedCache = false;
+    _activeSharedCoverUsers--;
+    if (_activeSharedCoverUsers <= 0) {
+      _activeSharedCoverUsers = 0;
+      _sharedCoverInkCache.clear();
+    }
+  }
+
+  @override
+  void dispose() {
+    _releaseSharedCache();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final firstPage = widget.firstPage;
+    final tokens = widget.tokens;
+    final logicalSize = firstPage.effectiveLogicalSize;
+    final invertPdf = shouldApplySmartPdfDarkMode(
+      smartPdfDarkMode: widget.smartPdfDarkMode,
+      themeMode: tokens.mode,
+    );
+    final effectiveInkCache = (widget.inkPictureCache ?? _sharedCoverInkCache)
+        .scoped('${widget.notebookId}:${firstPage.id}');
+
+    return RepaintBoundary(
+      child: Container(
+        key: ValueKey<String>('notebook-pdf-cover-preview-${widget.notebookId}'),
+        width: 54,
+        margin: const EdgeInsets.only(right: 4),
+        decoration: BoxDecoration(
+          color: invertPdf ? const Color(0xFF1A1B1E) : Colors.white,
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(
+            color: tokens.hairlineDivider,
+            width: tokens.hairlineWidth,
+          ),
+          boxShadow: <BoxShadow>[
+            BoxShadow(
+              color: tokens.shadowColor,
+              blurRadius: 4,
+              offset: const Offset(0, 1),
+            ),
+          ],
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            FittedBox(
+              fit: BoxFit.contain,
+              child: RotatedBox(
+                quarterTurns: firstPage.rotationQuarterTurns,
+                child: SizedBox(
+                  width: logicalSize.width,
+                  height: logicalSize.height,
+                  child: Stack(
+                    children: <Widget>[
+                      PdfPageThumbnail(
+                        key: ValueKey<String>(
+                          'cover-pdf-${widget.notebookId}-${firstPage.pdfDocumentId}-${firstPage.pdfPageNumber}',
+                        ),
+                        pdfStorage: widget.pdfStorage,
+                        pdfDocumentId: firstPage.pdfDocumentId!,
+                        pdfPageNumber: firstPage.pdfPageNumber!,
+                        width: logicalSize.width,
+                        height: logicalSize.height,
+                        invertColors: invertPdf,
+                        fallbackColor: invertPdf
+                            ? const Color(0xFF1A1B1E)
+                            : Colors.white,
+                        targetMaxExtentPx: 160,
+                        cache: widget.pdfThumbnailCache,
+                      ),
+                      CustomPaint(
+                        size: logicalSize,
+                        painter: InkCanvasPainter(
+                          layers: firstPage.layers,
+                          pictureCache: effectiveInkCache,
+                          isDarkPaper: invertPdf,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
+              right: 3,
+              bottom: 3,
+              child: IgnorePointer(
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                  decoration: BoxDecoration(
+                    color:
+                        tokens.floatingToolbarSurface.withValues(alpha: 0.85),
+                    borderRadius: BorderRadius.circular(3),
+                    border: Border.all(
+                      color: tokens.hairlineDivider.withValues(alpha: 0.7),
+                    ),
+                  ),
+                  child: Text(
+                    'PDF',
+                    style: TextStyle(
+                      fontSize: 7.5,
+                      fontWeight: FontWeight.w600,
+                      color: tokens.secondaryText,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

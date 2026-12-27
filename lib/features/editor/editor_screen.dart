@@ -13,6 +13,7 @@ import '../../core/theme/motion_tokens.dart';
 import '../../models/models.dart';
 import '../../state/noteflow_controller.dart';
 import '../../storage/notebook_backup.dart';
+import '../export/notebook_export_coordinator.dart';
 import '../search/global_search_dialog.dart';
 import '../search/page_search_indexer.dart';
 import 'audio/audio_bar.dart';
@@ -22,7 +23,6 @@ import 'dockable_toolbar.dart';
 import 'editor_controller.dart';
 import 'elements/direct_sticker_overlay.dart';
 import 'elements/save_element_dialog.dart';
-import 'export/pdf_export_service.dart';
 import 'hardware/apple_pencil_service.dart';
 import 'hardware/apple_pencil_settings_dialog.dart';
 import 'ink/lasso_engine.dart';
@@ -994,29 +994,14 @@ class _EditorScreenState extends State<EditorScreen>
     if (nb == null) {
       return;
     }
-    try {
-      final result = await exportNotebookAsPdf(
-        nb,
-        imageStorage: widget.controller.imageStorage,
-        themeTokens: context.tokens,
-      );
-      if (!mounted) {
-        return;
-      }
-      final msg = result.savedPath != null
-          ? 'Exported ${result.fileName} (${result.savedPath})'
-          : 'Downloaded ${result.fileName}';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(msg)),
-      );
-    } catch (error) {
-      if (!mounted) {
-        return;
-      }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not export PDF: $error')),
-      );
-    }
+    await exportNotebookWithFormatPicker(
+      context,
+      notebook: nb,
+      imageStorage: widget.controller.imageStorage,
+      pdfStorage: widget.controller.pdfStorage,
+      audioStorage: widget.controller.audioStorage,
+      themeTokens: context.tokens,
+    );
   }
 
   Future<void> _showSwitchOrOpenNotebookDialog() async {
@@ -3348,7 +3333,7 @@ class _OpenNotebookTabsStrip extends StatelessWidget {
               ),
               PopupMenuItem<String>(
                 value: 'export_pdf',
-                child: Text('Export as PDF'),
+                child: Text('Export (PDF / HTML)'),
               ),
               PopupMenuItem<String>(
                 value: 'customize_paper',
