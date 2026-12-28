@@ -4,10 +4,13 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
+import '../core/theme/app_theme_tokens.dart';
+import '../core/theme/paper_color_resolver.dart';
 import '../features/editor/export/pdf_export_service.dart';
 import '../models/models.dart';
 import 'image_storage.dart';
 import 'notebook_backup.dart';
+import 'pdf_storage.dart';
 
 const String kGoogleAppsScriptBridgeTemplate = r'''
 // NoteFlow Google Drive Sync Bridge (Deploy -> Web App, Anyone can access)
@@ -22,7 +25,9 @@ function doPost(e) {
     }
     var folderId = payload.folderId || DEFAULT_FOLDER_ID;
     var folder = folderId ? DriveApp.getFolderById(folderId) : DriveApp.getRootFolder();
-    upsertFile(folder, payload.jsonFileName, payload.jsonContent, 'application/json');
+    if (payload.jsonContent && payload.jsonFileName) {
+      upsertFile(folder, payload.jsonFileName, payload.jsonContent, 'application/json');
+    }
     if (payload.pdfBase64 && payload.pdfFileName) {
       var pdfBytes = Utilities.base64Decode(payload.pdfBase64);
       var blob = Utilities.newBlob(pdfBytes, 'application/pdf', payload.pdfFileName);
@@ -85,6 +90,8 @@ class DriveSyncService extends ChangeNotifier {
   DriveSyncService({
     http.Client? client,
     this.imageStorage,
+    this.pdfStorage,
+    this.themeTokensProvider,
     bool ownsClient = false,
   })  : _client = client ?? http.Client(),
         _ownsClient = ownsClient || client == null;
@@ -92,6 +99,8 @@ class DriveSyncService extends ChangeNotifier {
   final http.Client _client;
   final bool _ownsClient;
   final ImageStorage? imageStorage;
+  final PdfStorage? pdfStorage;
+  final AppThemeTokens Function()? themeTokensProvider;
 
   final Set<String> _pendingIds = <String>{};
   final Map<String, int> _retryAttempts = <String, int>{};
@@ -277,12 +286,26 @@ class DriveSyncService extends ChangeNotifier {
   Future<void> uploadNotebook(
     Notebook notebook, {
     required AppSettings settings,
+    AppThemeTokens? themeTokens,
+    Brightness? brightness,
   }) async {
-    final jsonContent = encodeNotebookBackup(notebook);
-    final jsonFileName = _buildJsonFileName(notebook.title);
+    final includeJson = settings.driveIncludeJsonBackup;
+    final jsonContent = includeJson ? encodeNotebookBackup(notebook) : null;
+    final jsonFileName = includeJson ? _buildJsonFileName(notebook.title) : null;
+    final effectiveTokens = themeTokens ??
+        themeTokensProvider?.call() ??
+        AppThemeTokens.fromMode(
+          settings.themeMode,
+          oledTrueBlack: settings.oledTrueBlack,
+        );
+    final effectiveBrightness =
+        brightness ?? brightnessForThemeTokens(effectiveTokens);
     final pdfBytes = await buildNotebookPdfBytes(
       notebook,
       imageStorage: imageStorage,
+      pdfStorage: pdfStorage,
+      brightness: effectiveBrightness,
+      themeTokens: effectiveTokens,
     );
     final pdfFileName = buildPdfExportFileName(notebook.title);
 
@@ -310,8 +333,8 @@ class DriveSyncService extends ChangeNotifier {
   Future<void> _uploadViaAppsScript({
     required Notebook notebook,
     required AppSettings settings,
-    required String jsonFileName,
-    required String jsonContent,
+    String? jsonFileName,
+    String? jsonContent,
     required String pdfFileName,
     required Uint8List pdfBytes,
   }) async {
@@ -322,8 +345,10 @@ class DriveSyncService extends ChangeNotifier {
       'folderId': settings.driveFolderId?.trim() ?? '',
       'notebookId': notebook.id,
       'title': notebook.title,
-      'jsonFileName': jsonFileName,
-      'jsonContent': jsonContent,
+      if (jsonFileName != null && jsonContent != null) ...<String, dynamic>{
+        'jsonFileName': jsonFileName,
+        'jsonContent': jsonContent,
+      },
       'pdfFileName': pdfFileName,
       'pdfBase64': base64Encode(pdfBytes),
     });
@@ -350,8 +375,8 @@ class DriveSyncService extends ChangeNotifier {
 
   Future<void> _uploadViaOAuth({
     required AppSettings settings,
-    required String jsonFileName,
-    required String jsonContent,
+    String? jsonFileName,
+    String? jsonContent,
     required String pdfFileName,
     required Uint8List pdfBytes,
   }) async {
@@ -360,13 +385,15 @@ class DriveSyncService extends ChangeNotifier {
       throw StateError('Google Drive OAuth token is empty.');
     }
     final folderId = settings.driveFolderId?.trim() ?? '';
-    await _multipartDriveUpload(
-      token: token,
-      folderId: folderId,
-      fileName: jsonFileName,
-      mimeType: 'application/json',
-      bytes: utf8.encode(jsonContent),
-    );
+    if (jsonFileName != null && jsonContent != null) {
+      await _multipartDriveUpload(
+        token: token,
+        folderId: folderId,
+        fileName: jsonFileName,
+        mimeType: 'application/json',
+        bytes: utf8.encode(jsonContent),
+      );
+    }
     await _multipartDriveUpload(
       token: token,
       folderId: folderId,

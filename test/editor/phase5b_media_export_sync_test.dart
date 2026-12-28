@@ -383,6 +383,7 @@ void main() {
       pages: <NotePage>[NotePage(id: 'sp1', index: 0)],
     );
 
+    // Mode A (default includeJsonBackup = false): Apps Script uploads PDF only.
     final scriptSettings = AppSettings(
       driveSyncEnabled: true,
       driveSyncMode: DriveSyncMode.appsScriptBridge,
@@ -407,7 +408,7 @@ void main() {
     expect(syncService.status.state, DriveSyncState.error);
     expect(syncService.pendingNotebookIds, contains(nb.id));
 
-    // Retry succeeds -> queue clears.
+    // Retry succeeds -> queue clears; PDF only (no JSON payload).
     shouldFail = false;
     final ok2 = await syncService.flushQueue(
       settings: scriptSettings,
@@ -420,9 +421,10 @@ void main() {
     final decoded = jsonDecode(postedBodies.last) as Map<String, dynamic>;
     expect(decoded['secret'], 'sec123');
     expect(decoded['pdfFileName'], 'Chemistry Notes.pdf');
-    expect(decoded['jsonFileName'], 'Chemistry Notes.noteflow.json');
+    expect(decoded.containsKey('jsonFileName'), isFalse);
+    expect(decoded.containsKey('jsonContent'), isFalse);
 
-    // Mode B: OAuth Bearer uploads both JSON and PDF via Drive v3 multipart.
+    // Mode B with includeJsonBackup = true: OAuth Bearer uploads both JSON & PDF.
     postedUrls.clear();
     postedHeaders.clear();
     final oauthSettings = AppSettings(
@@ -430,6 +432,7 @@ void main() {
       driveSyncMode: DriveSyncMode.oauthBearer,
       driveOAuthToken: 'ya29.test-token',
       driveFolderId: 'drive-folder-9',
+      driveIncludeJsonBackup: true,
     );
     final ok3 = await syncService.syncNow(
       settings: oauthSettings,
@@ -490,6 +493,14 @@ void main() {
       find.byKey(const ValueKey<String>('drive-copy-script-button')),
       findsOneWidget,
     );
+    final jsonSwitchFinder = find.byKey(
+      const ValueKey<String>('drive-include-json-backup-switch'),
+    );
+    expect(jsonSwitchFinder, findsOneWidget);
+    expect(tester.getSize(jsonSwitchFinder).height, greaterThanOrEqualTo(44.0));
+    await tester.tap(jsonSwitchFinder);
+    await tester.pumpAndSettle();
+
     await tester.tap(
       find.byKey(const ValueKey<String>('drive-sync-enable-switch')),
     );
@@ -500,6 +511,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pumpAndSettle();
     expect(nf.settings.driveSyncEnabled, isTrue);
+    expect(nf.settings.driveIncludeJsonBackup, isTrue);
     expect(errors, isEmpty);
   });
 }

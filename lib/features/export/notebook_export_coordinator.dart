@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/theme/app_theme_tokens.dart';
+import '../../core/theme/paper_color_resolver.dart';
 import '../../models/models.dart';
 import '../../storage/audio_storage.dart';
 import '../../storage/image_storage.dart';
@@ -28,6 +29,7 @@ Future<bool> exportNotebookWithFormatPicker(
   PdfStorage? pdfStorage,
   AudioStorage? audioStorage,
   AppThemeTokens? themeTokens,
+  Brightness? brightness,
   List<int>? pageIndices,
   String? titleOverride,
   ExportFormatSelector? formatSelector,
@@ -46,6 +48,10 @@ Future<bool> exportNotebookWithFormatPicker(
   final exportTarget = titleOverride == null
       ? notebook
       : notebook.copyWith(title: titleOverride);
+  final effectiveBrightness = brightness ??
+      (themeTokens != null
+          ? brightnessForThemeTokens(themeTokens)
+          : Theme.of(context).brightness);
 
   try {
     final String message;
@@ -54,6 +60,8 @@ Future<bool> exportNotebookWithFormatPicker(
         final result = await exportNotebookAsPdf(
           exportTarget,
           imageStorage: imageStorage,
+          pdfStorage: pdfStorage,
+          brightness: effectiveBrightness,
           themeTokens: themeTokens,
           pageIndices: pageIndices,
         );
@@ -66,6 +74,7 @@ Future<bool> exportNotebookWithFormatPicker(
           imageStorage: imageStorage,
           pdfStorage: pdfStorage,
           audioStorage: audioStorage,
+          brightness: effectiveBrightness,
           themeTokens: themeTokens,
           pageIndices: pageIndices,
         );

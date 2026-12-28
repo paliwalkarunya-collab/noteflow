@@ -149,6 +149,7 @@ class AppSettings {
     this.driveAppsScriptUrl,
     this.driveAppsScriptSecret,
     this.driveLastSyncAt,
+    this.driveIncludeJsonBackup = false,
   })  : customPaletteColors = List<int>.unmodifiable(
           customPaletteColors.isEmpty
               ? defaultPaletteColors
@@ -215,6 +216,7 @@ class AppSettings {
       driveAppsScriptSecret: json['driveAppsScriptSecret'] as String?,
       driveLastSyncAt:
           rawLastSync == null ? null : DateTime.tryParse(rawLastSync),
+      driveIncludeJsonBackup: json['driveIncludeJsonBackup'] as bool? ?? false,
     );
   }
 
@@ -248,6 +250,7 @@ class AppSettings {
   final String? driveAppsScriptUrl;
   final String? driveAppsScriptSecret;
   final DateTime? driveLastSyncAt;
+  final bool driveIncludeJsonBackup;
 
   AppSettings copyWith({
     AppThemeMode? themeMode,
@@ -276,6 +279,7 @@ class AppSettings {
     String? driveAppsScriptSecret,
     bool clearDriveAppsScriptSecret = false,
     DateTime? driveLastSyncAt,
+    bool? driveIncludeJsonBackup,
   }) {
     return AppSettings(
       themeMode: themeMode ?? this.themeMode,
@@ -311,6 +315,8 @@ class AppSettings {
           ? null
           : (driveAppsScriptSecret ?? this.driveAppsScriptSecret),
       driveLastSyncAt: driveLastSyncAt ?? this.driveLastSyncAt,
+      driveIncludeJsonBackup:
+          driveIncludeJsonBackup ?? this.driveIncludeJsonBackup,
     );
   }
 
@@ -343,6 +349,8 @@ class AppSettings {
         'driveAppsScriptSecret': driveAppsScriptSecret,
       if (driveLastSyncAt != null)
         'driveLastSyncAt': driveLastSyncAt!.toIso8601String(),
+      if (driveIncludeJsonBackup)
+        'driveIncludeJsonBackup': driveIncludeJsonBackup,
     };
   }
 
@@ -372,7 +380,8 @@ class AppSettings {
         other.driveFolderId == driveFolderId &&
         other.driveAppsScriptUrl == driveAppsScriptUrl &&
         other.driveAppsScriptSecret == driveAppsScriptSecret &&
-        other.driveLastSyncAt == driveLastSyncAt;
+        other.driveLastSyncAt == driveLastSyncAt &&
+        other.driveIncludeJsonBackup == driveIncludeJsonBackup;
   }
 
   @override
@@ -399,6 +408,7 @@ class AppSettings {
           driveAppsScriptUrl,
           driveAppsScriptSecret,
           driveLastSyncAt,
+          driveIncludeJsonBackup,
         ),
       );
 }

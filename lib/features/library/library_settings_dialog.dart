@@ -33,6 +33,7 @@ class _LibrarySettingsDialog extends StatefulWidget {
 
 class _LibrarySettingsDialogState extends State<_LibrarySettingsDialog> {
   late bool _enabled;
+  late bool _includeJsonBackup;
   late DriveSyncMode _mode;
   late TextEditingController _urlController;
   late TextEditingController _secretController;
@@ -55,6 +56,7 @@ class _LibrarySettingsDialogState extends State<_LibrarySettingsDialog> {
     super.initState();
     final settings = widget.controller.settings;
     _enabled = settings.driveSyncEnabled;
+    _includeJsonBackup = settings.driveIncludeJsonBackup;
     _mode = settings.driveSyncMode;
     _urlController = TextEditingController(
       text: settings.driveAppsScriptUrl ?? '',
@@ -120,6 +122,7 @@ class _LibrarySettingsDialogState extends State<_LibrarySettingsDialog> {
     widget.controller.updateDriveSyncSettings(
       enabled: _enabled,
       mode: _mode,
+      includeJsonBackup: _includeJsonBackup,
       appsScriptUrl: url.isEmpty ? null : url,
       clearAppsScriptUrl: url.isEmpty,
       appsScriptSecret: secret.isEmpty ? null : secret,
@@ -257,7 +260,9 @@ class _LibrarySettingsDialogState extends State<_LibrarySettingsDialog> {
       SnackBar(
         content: Text(
           ok
-              ? 'Synced notebooks (.pdf + .noteflow.json) to Google Drive.'
+              ? (_includeJsonBackup
+                  ? 'Synced notebooks (.pdf + .noteflow.json) to Google Drive.'
+                  : 'Synced notebooks (.pdf) to Google Drive.')
               : widget.controller.driveSyncService.status.lastError ??
                   'Drive sync queued for retry.',
         ),
@@ -329,11 +334,28 @@ class _LibrarySettingsDialogState extends State<_LibrarySettingsDialog> {
                   key: const ValueKey<String>('drive-sync-enable-switch'),
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Auto-sync updated notebooks'),
-                  subtitle: const Text(
-                    'Uploads .pdf and .noteflow.json backups on save/close with retry.',
+                  subtitle: Text(
+                    _includeJsonBackup
+                        ? 'Uploads .pdf and .noteflow.json backups on save/close with retry.'
+                        : 'Uploads clean .pdf exports on save/close with retry.',
                   ),
                   value: _enabled,
                   onChanged: (bool value) => setState(() => _enabled = value),
+                ),
+                SwitchListTile.adaptive(
+                  key: const ValueKey<String>(
+                    'drive-include-json-backup-switch',
+                  ),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text(
+                    'Include editable backup (.noteflow.json)',
+                  ),
+                  subtitle: const Text(
+                    'Off by default: syncs lightweight PDF files only.',
+                  ),
+                  value: _includeJsonBackup,
+                  onChanged: (bool value) =>
+                      setState(() => _includeJsonBackup = value),
                 ),
                 const SizedBox(height: 8),
                 Wrap(

@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/theme/app_theme_tokens.dart';
+import '../../../core/theme/paper_color_resolver.dart';
 import '../../../models/note_page.dart';
 import '../editor_controller.dart';
 import '../paper_template_painter.dart';
@@ -139,12 +140,16 @@ class _PaperCustomizerDialogState extends State<_PaperCustomizerDialog> {
           return const SizedBox.shrink();
         }
         final isInfinite = page.canvasMode == CanvasMode.infiniteCanvas;
-        final paperColor = page.paperColorValue == kThemePaperColorSentinel
-            ? tokens.paperSurface
-            : Color(page.paperColorValue);
-        final lineColor = page.templateLineColorValue == null
-            ? tokens.templateLineColor
-            : Color(page.templateLineColorValue!);
+        final paperColor = resolvePagePaperColor(
+          page,
+          brightnessForThemeTokens(tokens),
+          themeTokens: tokens,
+        );
+        final lineColor = resolveTemplateLineColor(
+          paperColor,
+          page: page,
+          themeTokens: tokens,
+        );
         final spacing = page.effectiveTemplateSpacing;
         final defaultSpacing =
             page.template == PaperTemplate.lined ? 28.0 : 24.0;

@@ -1,4 +1,7 @@
 import 'dart:async' show unawaited;
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:pdfrx/pdfrx.dart';
@@ -6,6 +9,79 @@ import 'package:pdfrx/pdfrx.dart';
 import '../../../core/theme/app_theme_tokens.dart';
 import '../../../storage/pdf_storage.dart';
 import 'pdf_color_filter.dart';
+
+/// Renders a single PDF page to PNG bytes for export (PDF / HTML) without
+/// painting an opaque background over the original PDF content.
+typedef PdfPagePngRenderer = Future<Uint8List?> Function(
+  String pdfDocumentId,
+  int pdfPageNumber,
+  int targetWidth,
+  int targetHeight,
+);
+
+/// Computes crisp export raster dimensions matching the page aspect ratio.
+({int width, int height}) computePdfBackdropRenderDimensions(
+  Size baseSize, {
+  double targetWidth = 1190.0,
+  double maxDimension = 1800.0,
+}) {
+  final safeW = math.max(1.0, baseSize.width);
+  final safeH = math.max(1.0, baseSize.height);
+  var scale = targetWidth / safeW;
+  if (safeH * scale > maxDimension) {
+    scale = maxDimension / safeH;
+  }
+  return (
+    width: math.max(1, (safeW * scale).round()),
+    height: math.max(1, (safeH * scale).round()),
+  );
+}
+
+/// Renders page [pdfPageNumber] of [pdfDocumentId] via [SharedPdfDocumentPool]
+/// into PNG bytes for PDF and HTML export.
+Future<Uint8List?> renderPdfPageBackdropPng(
+  PdfStorage pdfStorage,
+  String pdfDocumentId,
+  int pdfPageNumber,
+  int targetWidth,
+  int targetHeight,
+) async {
+  PdfDocument? doc;
+  try {
+    doc = await SharedPdfDocumentPool.acquire(pdfStorage, pdfDocumentId);
+    if (doc == null || pdfPageNumber < 1 || pdfPageNumber > doc.pages.length) {
+      return null;
+    }
+    final page = doc.pages[pdfPageNumber - 1];
+    final pdfImage = await page.render(
+      fullWidth: targetWidth.toDouble(),
+      fullHeight: targetHeight.toDouble(),
+      backgroundColor: 0xFFFFFFFF,
+    );
+    if (pdfImage == null) {
+      return null;
+    }
+    try {
+      final uiImage = await pdfImage.createImage();
+      try {
+        final byteData = await uiImage.toByteData(
+          format: ui.ImageByteFormat.png,
+        );
+        return byteData?.buffer.asUint8List();
+      } finally {
+        uiImage.dispose();
+      }
+    } finally {
+      pdfImage.dispose();
+    }
+  } catch (_) {
+    return null;
+  } finally {
+    if (doc != null) {
+      SharedPdfDocumentPool.release(pdfStorage, pdfDocumentId);
+    }
+  }
+}
 
 /// Renders a single PDF page strictly underneath NoteFlow's ink layers.
 ///

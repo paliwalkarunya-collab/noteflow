@@ -6,6 +6,7 @@ import 'package:flutter/services.dart' show MissingPluginException;
 import 'package:http/http.dart' as http;
 
 import '../core/theme/app_theme_tokens.dart';
+import '../core/theme/paper_color_resolver.dart';
 import '../features/export/html_export_service.dart';
 import '../models/models.dart';
 import 'audio_storage.dart';
@@ -309,6 +310,7 @@ class CloudReaderSyncService extends ChangeNotifier {
     this.pdfStorage,
     this.pdfPagePngRenderer,
     this.themeTokens,
+    this.themeTokensProvider,
     this._audioBytesReader,
     LocalFileBytesReader? fileBytesReader,
     this._folderNameResolver,
@@ -359,7 +361,11 @@ class CloudReaderSyncService extends ChangeNotifier {
   final PdfStorage? pdfStorage;
   final PdfPagePngRenderer? pdfPagePngRenderer;
   final AppThemeTokens? themeTokens;
+  final AppThemeTokens Function()? themeTokensProvider;
   final AudioBytesReader? _audioBytesReader;
+
+  AppThemeTokens? get _activeThemeTokens =>
+      themeTokensProvider?.call() ?? themeTokens;
   final LocalFileBytesReader _fileBytesReader;
   final String? Function(String? folderId)? _folderNameResolver;
   final Notebook? Function(String id)? _notebookLookup;
@@ -994,9 +1000,22 @@ class CloudReaderSyncService extends ChangeNotifier {
     Notebook notebook, {
     String? folderName,
   }) {
-    return computeNotebookContentHash(
+    final baseHash = computeNotebookContentHash(
       notebook,
       folderName: _resolveFolderName(notebook, explicitFolderName: folderName),
+    );
+    final activeTokens = _activeThemeTokens;
+    final hasLegacyThemePage = notebook.pages.any(
+      (NotePage page) =>
+          !page.isPdfPage && page.paperColorValue == kThemePaperColorSentinel,
+    );
+    if (activeTokens == null || !hasLegacyThemePage) {
+      return baseHash;
+    }
+    return computeDigest128Hex(
+      utf8.encode(
+        '$baseHash:${activeTokens.mode.name}:${activeTokens.oledTrueBlack}',
+      ),
     );
   }
 
@@ -1029,7 +1048,7 @@ class CloudReaderSyncService extends ChangeNotifier {
         notebook,
         explicitFolderName: folderName,
       );
-      final hash = computeNotebookContentHash(
+      final hash = computeHashForNotebook(
         notebook,
         folderName: resolvedFolder,
       );
@@ -1163,7 +1182,7 @@ class CloudReaderSyncService extends ChangeNotifier {
           nb,
           overrideResolver: folderNameLookup,
         );
-        final hash = computeNotebookContentHash(nb, folderName: folder);
+        final hash = computeHashForNotebook(nb, folderName: folder);
         if (!force && _lastPublishedHashes[nb.id] == hash) {
           _removePendingOps(
             nb.id,
@@ -1438,7 +1457,7 @@ class CloudReaderSyncService extends ChangeNotifier {
                   explicitFolderName: op.folderName,
                   overrideResolver: folderNameLookup,
                 );
-                final hash = computeNotebookContentHash(
+                final hash = computeHashForNotebook(
                   nb,
                   folderName: resolvedFolder,
                 );
@@ -1540,11 +1559,14 @@ class CloudReaderSyncService extends ChangeNotifier {
     }
 
     // 2. Generate placeholder HTML (NO embedded Base64 audio) and upload UTF-8 bytes.
+    final activeTokens = _activeThemeTokens;
     final html = await buildNotebookHtmlString(
       notebook,
       imageStorage: imageStorage,
       pdfStorage: pdfStorage,
-      themeTokens: themeTokens,
+      themeTokens: activeTokens,
+      brightness:
+          activeTokens != null ? brightnessForThemeTokens(activeTokens) : null,
       pdfPagePngRenderer: pdfPagePngRenderer,
       embedAudioAsPlaceholders: true,
     );

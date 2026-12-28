@@ -10,6 +10,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../core/theme/app_theme_tokens.dart';
 import '../../core/theme/motion_tokens.dart';
+import '../../core/theme/paper_color_resolver.dart';
 import '../../models/models.dart';
 import '../../state/noteflow_controller.dart';
 import '../../storage/notebook_backup.dart';
@@ -1906,23 +1907,6 @@ class _EditorScreenState extends State<EditorScreen>
     }
   }
 
-  static bool _isDarkPaperForPage(
-    NotePage page,
-    AppThemeTokens tokens,
-    bool smartPdfDarkMode,
-  ) {
-    final paperColor = page.paperColorValue == kThemePaperColorSentinel
-        ? tokens.paperSurface
-        : Color(page.paperColorValue);
-    final invertPdf = shouldApplySmartPdfDarkMode(
-      smartPdfDarkMode: smartPdfDarkMode,
-      themeMode: tokens.mode,
-    );
-    return page.isPdfPage
-        ? invertPdf
-        : paperColor.computeLuminance() < 0.35;
-  }
-
   void _paintActiveStrokeForPage(
     NotePage page,
     bool isDarkPaper,
@@ -2515,18 +2499,27 @@ class _EditorScreenState extends State<EditorScreen>
     AppThemeTokens tokens,
     bool isInfinite,
   ) {
-    final paperColor = page.paperColorValue == kThemePaperColorSentinel
-        ? tokens.paperSurface
-        : Color(page.paperColorValue);
-    final templateLineColor = page.templateLineColorValue == null
-        ? tokens.templateLineColor
-        : Color(page.templateLineColorValue!);
+    final paperColor = resolvePagePaperColor(
+      page,
+      brightnessForThemeTokens(tokens),
+      themeTokens: tokens,
+    );
+    final templateLineColor = resolveTemplateLineColor(
+      paperColor,
+      page: page,
+      themeTokens: tokens,
+    );
     final smartDark = widget.controller.settings.smartPdfDarkMode;
     final invertPdf = shouldApplySmartPdfDarkMode(
       smartPdfDarkMode: smartDark,
       themeMode: tokens.mode,
     );
-    final isDarkPaper = _isDarkPaperForPage(page, tokens, smartDark);
+    final isDarkPaper = isDarkPaperInkContext(
+      page,
+      resolvedPaperColor: paperColor,
+      themeTokens: tokens,
+      smartPdfDarkMode: smartDark,
+    );
 
     return Listener(
       key: ValueKey<String>('page-surface-${page.id}'),
@@ -3007,10 +3000,11 @@ class _EditorScreenState extends State<EditorScreen>
                               )
                             : DecoratedBox(
                                 decoration: BoxDecoration(
-                                  color: metrics[i].page.paperColorValue ==
-                                          kThemePaperColorSentinel
-                                      ? tokens.paperSurface
-                                      : Color(metrics[i].page.paperColorValue),
+                                  color: resolvePagePaperColor(
+                                    metrics[i].page,
+                                    brightnessForThemeTokens(tokens),
+                                    themeTokens: tokens,
+                                  ),
                                   border: Border(
                                     bottom: BorderSide(
                                       color: tokens.hairlineDivider,

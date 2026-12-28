@@ -4,9 +4,9 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
-import 'package:pdfrx/pdfrx.dart';
 
 import '../../core/theme/app_theme_tokens.dart';
+import '../../core/theme/paper_color_resolver.dart';
 import '../../models/models.dart';
 import '../../storage/audio_storage.dart';
 import '../../storage/image_storage.dart';
@@ -14,6 +14,8 @@ import '../../storage/pdf_storage.dart';
 import '../editor/ink/brush_engine.dart';
 import '../editor/pdf/pdf_page_backdrop.dart';
 import 'html_export_platform.dart' as platform;
+
+export '../editor/pdf/pdf_page_backdrop.dart' show PdfPagePngRenderer;
 
 class CloudAudioManifestEntry {
   const CloudAudioManifestEntry({
@@ -109,6 +111,7 @@ class HtmlExportService {
     PdfStorage? pdfStorage,
     AudioStorage? audioStorage,
     AppThemeTokens? themeTokens,
+    ui.Brightness? brightness,
     List<int>? pageIndices,
     PdfPagePngRenderer? pdfPagePngRenderer,
     bool embedAudioAsPlaceholders = false,
@@ -119,6 +122,7 @@ class HtmlExportService {
       pdfStorage: pdfStorage,
       audioStorage: audioStorage,
       themeTokens: themeTokens,
+      brightness: brightness,
       pageIndices: pageIndices,
       pdfPagePngRenderer: pdfPagePngRenderer,
       embedAudioAsPlaceholders: embedAudioAsPlaceholders,
@@ -131,6 +135,7 @@ class HtmlExportService {
     PdfStorage? pdfStorage,
     AudioStorage? audioStorage,
     AppThemeTokens? themeTokens,
+    ui.Brightness? brightness,
     List<int>? pageIndices,
     PdfPagePngRenderer? pdfPagePngRenderer,
     bool embedAudioAsPlaceholders = false,
@@ -141,6 +146,7 @@ class HtmlExportService {
       pdfStorage: pdfStorage,
       audioStorage: audioStorage,
       themeTokens: themeTokens,
+      brightness: brightness,
       pageIndices: pageIndices,
       pdfPagePngRenderer: pdfPagePngRenderer,
       embedAudioAsPlaceholders: embedAudioAsPlaceholders,
@@ -153,6 +159,7 @@ class HtmlExportService {
     PdfStorage? pdfStorage,
     AudioStorage? audioStorage,
     AppThemeTokens? themeTokens,
+    ui.Brightness? brightness,
     List<int>? pageIndices,
     PdfPagePngRenderer? pdfPagePngRenderer,
     HtmlSaveAndShareHandler? saveHandler,
@@ -164,6 +171,7 @@ class HtmlExportService {
       pdfStorage: pdfStorage,
       audioStorage: audioStorage,
       themeTokens: themeTokens,
+      brightness: brightness,
       pageIndices: pageIndices,
       pdfPagePngRenderer: pdfPagePngRenderer,
       saveHandler: saveHandler,
@@ -202,13 +210,6 @@ class HtmlExportResult {
   final int missingAudioCount;
 }
 
-typedef PdfPagePngRenderer = Future<Uint8List?> Function(
-  String pdfDocumentId,
-  int pdfPageNumber,
-  int targetWidth,
-  int targetHeight,
-);
-
 typedef HtmlSaveAndShareHandler = Future<String?> Function(
   Uint8List bytes,
   String fileName,
@@ -234,6 +235,7 @@ Future<String> buildNotebookHtmlString(
   PdfStorage? pdfStorage,
   AudioStorage? audioStorage,
   AppThemeTokens? themeTokens,
+  ui.Brightness? brightness,
   List<int>? pageIndices,
   PdfPagePngRenderer? pdfPagePngRenderer,
   bool embedAudioAsPlaceholders = false,
@@ -244,6 +246,7 @@ Future<String> buildNotebookHtmlString(
     pdfStorage: pdfStorage,
     audioStorage: audioStorage,
     themeTokens: themeTokens,
+    brightness: brightness,
     pageIndices: pageIndices,
     pdfPagePngRenderer: pdfPagePngRenderer,
     embedAudioAsPlaceholders: embedAudioAsPlaceholders,
@@ -257,6 +260,7 @@ Future<Uint8List> buildNotebookHtmlBytes(
   PdfStorage? pdfStorage,
   AudioStorage? audioStorage,
   AppThemeTokens? themeTokens,
+  ui.Brightness? brightness,
   List<int>? pageIndices,
   PdfPagePngRenderer? pdfPagePngRenderer,
   bool embedAudioAsPlaceholders = false,
@@ -267,6 +271,7 @@ Future<Uint8List> buildNotebookHtmlBytes(
     pdfStorage: pdfStorage,
     audioStorage: audioStorage,
     themeTokens: themeTokens,
+    brightness: brightness,
     pageIndices: pageIndices,
     pdfPagePngRenderer: pdfPagePngRenderer,
     embedAudioAsPlaceholders: embedAudioAsPlaceholders,
@@ -280,6 +285,7 @@ Future<HtmlExportResult> exportNotebookAsHtml(
   PdfStorage? pdfStorage,
   AudioStorage? audioStorage,
   AppThemeTokens? themeTokens,
+  ui.Brightness? brightness,
   List<int>? pageIndices,
   PdfPagePngRenderer? pdfPagePngRenderer,
   HtmlSaveAndShareHandler? saveHandler,
@@ -291,6 +297,7 @@ Future<HtmlExportResult> exportNotebookAsHtml(
     pdfStorage: pdfStorage,
     audioStorage: audioStorage,
     themeTokens: themeTokens,
+    brightness: brightness,
     pageIndices: pageIndices,
     pdfPagePngRenderer: pdfPagePngRenderer,
     embedAudioAsPlaceholders: embedAudioAsPlaceholders,
@@ -495,75 +502,6 @@ String _sanitizeAudioMimeType(String rawMime) {
   return 'audio/mp4';
 }
 
-Future<Uint8List?> _renderPdfPageWithPool(
-  PdfStorage pdfStorage,
-  String pdfDocumentId,
-  int pdfPageNumber,
-  int targetWidth,
-  int targetHeight,
-) async {
-  PdfDocument? doc;
-  try {
-    doc = await SharedPdfDocumentPool.acquire(pdfStorage, pdfDocumentId);
-    if (doc == null || pdfPageNumber < 1 || pdfPageNumber > doc.pages.length) {
-      return null;
-    }
-    final page = doc.pages[pdfPageNumber - 1];
-    final pdfImage = await page.render(
-      fullWidth: targetWidth.toDouble(),
-      fullHeight: targetHeight.toDouble(),
-      backgroundColor: 0xFFFFFFFF,
-    );
-    if (pdfImage == null) {
-      return null;
-    }
-    try {
-      final uiImage = await pdfImage.createImage();
-      try {
-        final byteData = await uiImage.toByteData(
-          format: ui.ImageByteFormat.png,
-        );
-        return byteData?.buffer.asUint8List();
-      } finally {
-        uiImage.dispose();
-      }
-    } finally {
-      pdfImage.dispose();
-    }
-  } catch (_) {
-    return null;
-  } finally {
-    if (doc != null) {
-      SharedPdfDocumentPool.release(pdfStorage, pdfDocumentId);
-    }
-  }
-}
-
-ui.Color _resolvePaperColor(NotePage page, AppThemeTokens? tokens) {
-  if (page.paperColorValue != kThemePaperColorSentinel) {
-    return ui.Color(page.paperColorValue);
-  }
-  return tokens?.paperSurface ?? const ui.Color(0xFFFFFFFF);
-}
-
-ui.Color _resolveTemplateLineColor(
-  NotePage page, {
-  required ui.Color resolvedPaperColor,
-  AppThemeTokens? themeTokens,
-}) {
-  if (page.templateLineColorValue != null) {
-    return ui.Color(page.templateLineColorValue!);
-  }
-  final isDarkPaper = resolvedPaperColor.computeLuminance() < 0.35;
-  if (page.paperColorValue == kThemePaperColorSentinel &&
-      themeTokens != null) {
-    return themeTokens.templateLineColor;
-  }
-  return isDarkPaper
-      ? const ui.Color(0xFF3A3A3E)
-      : const ui.Color(0xFFD0D5DD);
-}
-
 Map<String, List<AudioNote>> _mapAudioNotesToPages(
   Notebook notebook,
   List<NotePage> pagesToExport, {
@@ -629,10 +567,17 @@ Future<_PreparedHtmlExport> _buildPreparedHtml(
   PdfStorage? pdfStorage,
   AudioStorage? audioStorage,
   AppThemeTokens? themeTokens,
+  ui.Brightness? brightness,
   List<int>? pageIndices,
   PdfPagePngRenderer? pdfPagePngRenderer,
   bool embedAudioAsPlaceholders = false,
 }) async {
+  final effectiveTokens = resolveEffectiveThemeTokens(
+    themeTokens: themeTokens,
+    brightness: brightness,
+  );
+  final effectiveBrightness =
+      brightness ?? brightnessForThemeTokens(effectiveTokens);
   final pagesToExport = _selectPagesToExport(notebook, pageIndices);
 
   // Preload page images once per unique imageRefId.
@@ -663,7 +608,7 @@ Future<_PreparedHtmlExport> _buildPreparedHtml(
   final PdfPagePngRenderer? effectivePdfRenderer = pdfPagePngRenderer ??
       (pdfStorage != null
           ? (String docId, int pageNum, int targetW, int targetH) =>
-              _renderPdfPageWithPool(
+              renderPdfPageBackdropPng(
                 pdfStorage,
                 docId,
                 pageNum,
@@ -680,7 +625,7 @@ Future<_PreparedHtmlExport> _buildPreparedHtml(
       }
       hasAnyPdfPage = true;
       final size = page.effectiveLogicalSize;
-      final renderDims = _computePdfRenderDimensions(size);
+      final renderDims = computePdfBackdropRenderDimensions(size);
       final cacheKey =
           '${page.pdfDocumentId}::${page.pdfPageNumber}::${renderDims.width}x${renderDims.height}';
       if (pdfBackdropCache.containsKey(cacheKey)) {
@@ -752,7 +697,7 @@ Future<_PreparedHtmlExport> _buildPreparedHtml(
       ? encodedAudioById.length
       : embeddedAudioCount + missingAudioCount;
   final initialTheme =
-      themeTokens?.mode == AppThemeMode.oledDark ? 'dark' : 'light';
+      effectiveBrightness == ui.Brightness.dark ? 'dark' : 'light';
   final displayTitle = notebook.title.trim().isEmpty
       ? 'NoteFlow Notebook'
       : notebook.title.trim();
@@ -792,7 +737,7 @@ Future<_PreparedHtmlExport> _buildPreparedHtml(
   final buf = StringBuffer();
   buf.writeln('<!DOCTYPE html>');
   buf.writeln(
-    '<html lang="en" data-theme="$initialTheme" data-smart-pdf="on">',
+    '<html lang="en" data-theme="$initialTheme" data-smart-pdf="off">',
   );
   buf.writeln('<head>');
   buf.writeln('<meta charset="utf-8">');
@@ -840,7 +785,7 @@ Future<_PreparedHtmlExport> _buildPreparedHtml(
         for (final n in pageNotes) encodedAudioById[n.id]!,
       ];
       final size = page.effectiveLogicalSize;
-      final dims = _computePdfRenderDimensions(size);
+      final dims = computePdfBackdropRenderDimensions(size);
       final pdfCacheKey = page.isPdfPage
           ? '${page.pdfDocumentId}::${page.pdfPageNumber}::${dims.width}x${dims.height}'
           : null;
@@ -852,7 +797,8 @@ Future<_PreparedHtmlExport> _buildPreparedHtml(
         pageIndexInExport: i,
         totalExportedPages: pagesToExport.length,
         page: page,
-        themeTokens: themeTokens,
+        themeTokens: effectiveTokens,
+        brightness: effectiveBrightness,
         pdfDataUri: pdfDataUri,
         imageDataUriCache: imageDataUriCache,
         pageClips: pageClips,
@@ -876,21 +822,6 @@ Future<_PreparedHtmlExport> _buildPreparedHtml(
     exportedPageCount: pagesToExport.length,
     embeddedAudioCount: embeddedAudioCount,
     missingAudioCount: missingAudioCount,
-  );
-}
-
-({int width, int height}) _computePdfRenderDimensions(ui.Size baseSize) {
-  const targetReaderWidth = 1190.0;
-  const maxRenderDimension = 1800.0;
-  final safeW = math.max(1.0, baseSize.width);
-  final safeH = math.max(1.0, baseSize.height);
-  var scale = targetReaderWidth / safeW;
-  if (safeH * scale > maxRenderDimension) {
-    scale = maxRenderDimension / safeH;
-  }
-  return (
-    width: math.max(1, (safeW * scale).round()),
-    height: math.max(1, (safeH * scale).round()),
   );
 }
 
@@ -977,7 +908,7 @@ void _writeHeader(
 
   if (hasAnyPdfPage) {
     buf.writeln(
-      '<button type="button" class="toggle-btn" id="smart-pdf-btn" aria-pressed="true" title="Invert PDF pages in dark mode">Invert PDF</button>',
+      '<button type="button" class="toggle-btn" id="smart-pdf-btn" aria-pressed="false" title="Invert PDF pages in dark mode">Invert PDF</button>',
     );
   }
 
@@ -1003,6 +934,7 @@ void _writePageCard(
   required int totalExportedPages,
   required NotePage page,
   required AppThemeTokens? themeTokens,
+  required ui.Brightness brightness,
   required String? pdfDataUri,
   required Map<String, String?> imageDataUriCache,
   required List<_EncodedAudioClip> pageClips,
@@ -1011,13 +943,20 @@ void _writePageCard(
   final baseSize = page.effectiveLogicalSize;
   final outSize = page.displayLogicalSize;
   final quarterTurns = page.rotationQuarterTurns % 4;
-  final paperColor = _resolvePaperColor(page, themeTokens);
-  final templateLineColor = _resolveTemplateLineColor(
+  final isPdfPage = page.isPdfPage;
+  final paperColor = resolvePagePaperColor(
     page,
-    resolvedPaperColor: paperColor,
+    brightness,
     themeTokens: themeTokens,
   );
-  final isDarkPaper = paperColor.computeLuminance() < 0.35;
+  final templateLineColor = resolveTemplateLineColor(
+    paperColor,
+    page: page,
+    themeTokens: themeTokens,
+  );
+  final isDarkPaper = !isPdfPage && isDarkPaperColor(paperColor);
+  final surfaceBgCss =
+      isPdfPage ? '' : 'background-color:${_colorToHexRgb(paperColor)};';
   final concealedTapeCount =
       page.tapes.where((StudyTape t) => !t.revealed).length;
 
@@ -1075,7 +1014,7 @@ void _writePageCard(
     '<div class="page-stage" data-base-w="${_fmt(outSize.width)}" data-base-h="${_fmt(outSize.height)}" style="width:${_fmt(outSize.width)}px;height:${_fmt(outSize.height)}px;">',
   );
   buf.writeln(
-    '<div class="page-surface" style="width:${_fmt(outSize.width)}px;height:${_fmt(outSize.height)}px;">',
+    '<div class="page-surface" style="width:${_fmt(outSize.width)}px;height:${_fmt(outSize.height)}px;$surfaceBgCss">',
   );
 
   final rotationCss = switch (quarterTurns) {
@@ -1092,16 +1031,17 @@ void _writePageCard(
     '<div class="page-unrotated" style="width:${_fmt(baseSize.width)}px;height:${_fmt(baseSize.height)}px;$rotationCss">',
   );
 
-  // 1. Paper background + vector template SVG
-  _writePaperTemplateSvg(
-    buf,
-    pageIndexInExport: pageIndexInExport,
-    page: page,
-    size: baseSize,
-    paperColor: paperColor,
-    lineColor: templateLineColor,
-    hasRenderedPdfBackdrop: pdfDataUri != null,
-  );
+  // 1. Paper background + vector template SVG (skipped for imported PDF pages)
+  if (!isPdfPage) {
+    _writePaperTemplateSvg(
+      buf,
+      pageIndexInExport: pageIndexInExport,
+      page: page,
+      size: baseSize,
+      paperColor: paperColor,
+      lineColor: templateLineColor,
+    );
+  }
 
   // 2. Imported PDF page backdrop (underneath annotations)
   if (page.isPdfPage) {
@@ -1283,7 +1223,6 @@ void _writePaperTemplateSvg(
   required ui.Size size,
   required ui.Color paperColor,
   required ui.Color lineColor,
-  required bool hasRenderedPdfBackdrop,
 }) {
   final w = _fmt(size.width);
   final h = _fmt(size.height);
@@ -1297,7 +1236,7 @@ void _writePaperTemplateSvg(
   );
   buf.writeln('<rect x="0" y="0" width="$w" height="$h" fill="$paperHex"/>');
 
-  if (!hasRenderedPdfBackdrop && page.template != PaperTemplate.blank) {
+  if (page.template != PaperTemplate.blank) {
     final step = page.effectiveTemplateSpacing;
     final opStr = _fmt(lineOpacity);
     switch (page.template) {

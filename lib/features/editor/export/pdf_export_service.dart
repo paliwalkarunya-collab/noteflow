@@ -1,14 +1,17 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
-import 'dart:ui' show Color;
+import 'dart:ui' show Brightness, Color;
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import '../../../core/theme/app_theme_tokens.dart';
+import '../../../core/theme/paper_color_resolver.dart';
 import '../../../models/models.dart';
 import '../../../storage/image_storage.dart';
+import '../../../storage/pdf_storage.dart';
+import '../pdf/pdf_page_backdrop.dart';
 import 'pdf_export_platform.dart' as platform;
 
 class PdfExportResult {
@@ -35,6 +38,9 @@ String buildPdfExportFileName(String title) {
 Future<Uint8List> buildNotebookPdfBytes(
   Notebook notebook, {
   ImageStorage? imageStorage,
+  PdfStorage? pdfStorage,
+  PdfPagePngRenderer? pdfPagePngRenderer,
+  Brightness? brightness,
   AppThemeTokens? themeTokens,
   List<int>? pageIndices,
 }) async {
@@ -42,6 +48,13 @@ Future<Uint8List> buildNotebookPdfBytes(
     title: notebook.title,
     creator: 'NoteFlow',
   );
+
+  final effectiveTokens = resolveEffectiveThemeTokens(
+    themeTokens: themeTokens,
+    brightness: brightness,
+  );
+  final effectiveBrightness =
+      brightness ?? brightnessForThemeTokens(effectiveTokens);
 
   final pagesToExport = <NotePage>[
     if (pageIndices == null)
@@ -70,17 +83,70 @@ Future<Uint8List> buildNotebookPdfBytes(
     }
   }
 
+  // Preload original PDF backdrops once per unique (doc, page, WxH).
+  final pdfBackdropCache = <String, pw.MemoryImage?>{};
+  final PdfPagePngRenderer? effectivePdfRenderer = pdfPagePngRenderer ??
+      (pdfStorage != null
+          ? (String docId, int pageNum, int targetW, int targetH) =>
+              renderPdfPageBackdropPng(
+                pdfStorage,
+                docId,
+                pageNum,
+                targetW,
+                targetH,
+              )
+          : null);
+  if (effectivePdfRenderer != null) {
+    for (final page in pagesToExport) {
+      if (!page.isPdfPage) {
+        continue;
+      }
+      final baseSize = page.effectiveLogicalSize;
+      final dims = computePdfBackdropRenderDimensions(baseSize);
+      final cacheKey =
+          '${page.pdfDocumentId}::${page.pdfPageNumber}::${dims.width}x${dims.height}';
+      if (pdfBackdropCache.containsKey(cacheKey)) {
+        continue;
+      }
+      try {
+        final pngBytes = await effectivePdfRenderer(
+          page.pdfDocumentId!,
+          page.pdfPageNumber!,
+          dims.width,
+          dims.height,
+        );
+        pdfBackdropCache[cacheKey] =
+            (pngBytes != null && pngBytes.isNotEmpty)
+                ? pw.MemoryImage(pngBytes)
+                : null;
+      } catch (_) {
+        pdfBackdropCache[cacheKey] = null;
+      }
+    }
+  }
+
   for (final page in pagesToExport) {
     final baseSize = page.effectiveLogicalSize;
     final outSize = page.displayLogicalSize;
     final quarterTurns = page.rotationQuarterTurns % 4;
+    final isPdfPage = page.isPdfPage;
 
-    final resolvedPaperColor = _resolvePaperColor(page, themeTokens);
-    final resolvedLineColor = _resolveTemplateLineColor(
+    final resolvedPaperColor = resolvePagePaperColor(
       page,
-      resolvedPaperColor: resolvedPaperColor,
-      themeTokens: themeTokens,
+      effectiveBrightness,
+      themeTokens: effectiveTokens,
     );
+    final resolvedLineColor = resolveTemplateLineColor(
+      resolvedPaperColor,
+      page: page,
+      themeTokens: effectiveTokens,
+    );
+    final dims =
+        isPdfPage ? computePdfBackdropRenderDimensions(baseSize) : null;
+    final pdfBackdropImage = isPdfPage && dims != null
+        ? pdfBackdropCache[
+            '${page.pdfDocumentId}::${page.pdfPageNumber}::${dims.width}x${dims.height}']
+        : null;
 
     doc.addPage(
       pw.Page(
@@ -95,22 +161,30 @@ Future<Uint8List> buildNotebookPdfBytes(
             height: baseSize.height,
             child: pw.Stack(
               children: <pw.Widget>[
-                pw.Positioned.fill(
-                  child: pw.CustomPaint(
-                    size: PdfPoint(baseSize.width, baseSize.height),
-                    painter: (PdfGraphics canvas, PdfPoint size) {
-                      _paintPageBackgroundAndTemplate(
-                        canvas,
-                        size,
-                        page: page,
-                        paperColor: resolvedPaperColor,
-                        lineColor: resolvedLineColor,
-                      );
-                      _paintStrokes(canvas, size, page);
-                      _paintStudyTapes(canvas, size, page);
-                    },
+                // 1. Non-PDF full-page paper rect & template OR original PDF backdrop.
+                if (!isPdfPage)
+                  pw.Positioned.fill(
+                    child: pw.CustomPaint(
+                      size: PdfPoint(baseSize.width, baseSize.height),
+                      painter: (PdfGraphics canvas, PdfPoint size) {
+                        _paintPageBackgroundAndTemplate(
+                          canvas,
+                          size,
+                          page: page,
+                          paperColor: resolvedPaperColor,
+                          lineColor: resolvedLineColor,
+                        );
+                      },
+                    ),
+                  )
+                else if (pdfBackdropImage != null)
+                  pw.Positioned.fill(
+                    child: pw.Image(
+                      pdfBackdropImage,
+                      fit: pw.BoxFit.fill,
+                    ),
                   ),
-                ),
+                // 2. Cropped images (underneath ink & tapes).
                 for (final img in page.images)
                   if (imageCache.containsKey(img.imageRefId))
                     pw.Positioned(
@@ -132,6 +206,17 @@ Future<Uint8List> buildNotebookPdfBytes(
                         },
                       ),
                     ),
+                // 3. Committed strokes & study tapes.
+                pw.Positioned.fill(
+                  child: pw.CustomPaint(
+                    size: PdfPoint(baseSize.width, baseSize.height),
+                    painter: (PdfGraphics canvas, PdfPoint size) {
+                      _paintStrokes(canvas, size, page);
+                      _paintStudyTapes(canvas, size, page);
+                    },
+                  ),
+                ),
+                // 4. Text boxes on top.
                 for (final box in page.textBoxes)
                   pw.Positioned(
                     left: box.x,
@@ -178,12 +263,18 @@ Future<String?> Function(Uint8List bytes, String fileName)? debugPdfSaveHandler;
 Future<PdfExportResult> exportNotebookAsPdf(
   Notebook notebook, {
   ImageStorage? imageStorage,
+  PdfStorage? pdfStorage,
+  PdfPagePngRenderer? pdfPagePngRenderer,
+  Brightness? brightness,
   AppThemeTokens? themeTokens,
   List<int>? pageIndices,
 }) async {
   final bytes = await buildNotebookPdfBytes(
     notebook,
     imageStorage: imageStorage,
+    pdfStorage: pdfStorage,
+    pdfPagePngRenderer: pdfPagePngRenderer,
+    brightness: brightness,
     themeTokens: themeTokens,
     pageIndices: pageIndices,
   );
@@ -198,29 +289,6 @@ Future<PdfExportResult> exportNotebookAsPdf(
     byteLength: bytes.length,
     savedPath: savedPath,
   );
-}
-
-Color _resolvePaperColor(NotePage page, AppThemeTokens? tokens) {
-  if (page.paperColorValue != kThemePaperColorSentinel) {
-    return Color(page.paperColorValue);
-  }
-  return tokens?.paperSurface ?? const Color(0xFFFFFFFF);
-}
-
-Color _resolveTemplateLineColor(
-  NotePage page, {
-  required Color resolvedPaperColor,
-  AppThemeTokens? themeTokens,
-}) {
-  if (page.templateLineColorValue != null) {
-    return Color(page.templateLineColorValue!);
-  }
-  final isDarkPaper = resolvedPaperColor.computeLuminance() < 0.35;
-  if (page.paperColorValue == kThemePaperColorSentinel &&
-      themeTokens != null) {
-    return themeTokens.templateLineColor;
-  }
-  return isDarkPaper ? const Color(0xFF3A3A3E) : const Color(0xFFD0D5DD);
 }
 
 PdfColor _toPdfColor(int argb, {double? alphaOverride}) {
@@ -303,7 +371,12 @@ void _paintPageBackgroundAndTemplate(
       canvas.strokePath();
       if (page.showMarginLine && size.x > 64) {
         canvas
-          ..setStrokeColor(PdfColor(0.84, 0.36, 0.36, opacity))
+          ..setStrokeColor(
+            _colorToPdf(
+              lineColor,
+              alphaMultiplier: (opacity * 0.75).clamp(0.05, 1.0),
+            ),
+          )
           ..setLineWidth(1.0)
           ..moveTo(56.0, 0)
           ..lineTo(56.0, size.y)

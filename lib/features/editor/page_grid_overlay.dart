@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/theme/app_theme_tokens.dart';
 import '../../core/theme/motion_tokens.dart';
+import '../../core/theme/paper_color_resolver.dart';
 import '../../models/models.dart';
 import '../../state/noteflow_controller.dart';
 import '../../storage/image_storage.dart';
@@ -1053,19 +1054,26 @@ class _DraggablePageGridCardState extends State<_DraggablePageGridCard> {
     NotePage page,
     AppThemeTokens tokens,
   ) {
-    final paperColor = page.paperColorValue == kThemePaperColorSentinel
-        ? tokens.paperSurface
-        : Color(page.paperColorValue);
-    final lineColor = page.templateLineColorValue == null
-        ? tokens.templateLineColor
-        : Color(page.templateLineColorValue!);
+    final paperColor = resolvePagePaperColor(
+      page,
+      brightnessForThemeTokens(tokens),
+      themeTokens: tokens,
+    );
+    final lineColor = resolveTemplateLineColor(
+      paperColor,
+      page: page,
+      themeTokens: tokens,
+    );
     final invertPdf = shouldApplySmartPdfDarkMode(
       smartPdfDarkMode: widget.smartPdfDarkMode,
       themeMode: tokens.mode,
     );
-    final isDarkPaper = page.isPdfPage
-        ? invertPdf
-        : paperColor.computeLuminance() < 0.35;
+    final isDarkPaper = isDarkPaperInkContext(
+      page,
+      resolvedPaperColor: paperColor,
+      themeTokens: tokens,
+      smartPdfDarkMode: widget.smartPdfDarkMode,
+    );
     final logicalSize = page.effectiveLogicalSize;
 
     final previewClip = ClipRRect(

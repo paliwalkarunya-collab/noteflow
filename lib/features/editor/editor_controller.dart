@@ -5,6 +5,7 @@ import 'package:flutter/services.dart' show Clipboard;
 import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../core/theme/paper_color_resolver.dart';
 import '../../models/models.dart';
 import '../../state/noteflow_controller.dart';
 import 'canvas_commands.dart';
@@ -3563,6 +3564,16 @@ class EditorController extends ChangeNotifier {
   }
 
   NotePage _newBlankPage({required int index, NotePage? templateSource}) {
+    final inheritedPaperColor = templateSource?.paperColorValue;
+    final persistedPaperColor =
+        (inheritedPaperColor != null &&
+                inheritedPaperColor != kThemePaperColorSentinel)
+            ? inheritedPaperColor
+            : resolvePagePaperColor(
+                NotePage(id: '', index: index),
+                _noteflowController.activeBrightness,
+                themeTokens: _noteflowController.activeThemeTokens,
+              ).toARGB32();
     return NotePage(
       id: _uuid.v4(),
       index: index,
@@ -3573,8 +3584,7 @@ class EditorController extends ChangeNotifier {
       templateLineOpacity: templateSource?.templateLineOpacity ?? 1.0,
       templateLineColorValue: templateSource?.templateLineColorValue,
       showMarginLine: templateSource?.showMarginLine ?? true,
-      paperColorValue:
-          templateSource?.paperColorValue ?? kThemePaperColorSentinel,
+      paperColorValue: persistedPaperColor,
       customWidth: templateSource?.customWidth,
       customHeight: templateSource?.customHeight,
       layers: <NoteLayer>[
@@ -4447,8 +4457,12 @@ class EditorController extends ChangeNotifier {
     final defaultY = (90.0 + stagger)
         .clamp(20.0, math.max(20.0, logical.height - 80.0))
         .toDouble();
-    final isDarkPaper = page.paperColorValue != kThemePaperColorSentinel &&
-        Color(page.paperColorValue).computeLuminance() < 0.35;
+    final resolvedPaperColor = resolvePagePaperColor(
+      page,
+      _noteflowController.activeBrightness,
+      themeTokens: _noteflowController.activeThemeTokens,
+    );
+    final isDarkPaper = !page.isPdfPage && isDarkPaperColor(resolvedPaperColor);
     final resolvedColor =
         isDarkPaper && _activeTextColorValue == 0xFF1C1C1E
             ? 0xFFF5F5F7

@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
 import '../core/theme/app_theme_tokens.dart';
+import '../core/theme/paper_color_resolver.dart';
 import '../features/editor/ink/lasso_engine.dart';
 import '../features/export/html_export_service.dart'
     show buildCloudAudioStoragePath;
@@ -48,7 +49,11 @@ class NoteflowController extends ChangeNotifier {
         _imageStorage = imageStorage ?? createDefaultImageStorage(),
         _uuid = uuid ?? const Uuid() {
     _driveSyncService = driveSyncService ??
-        DriveSyncService(imageStorage: _imageStorage, ownsClient: true);
+        DriveSyncService(
+          imageStorage: _imageStorage,
+          pdfStorage: _pdfStorage,
+          ownsClient: true,
+        );
     _driveSyncService.addListener(_onDriveSyncChanged);
     _cloudReaderSyncService = cloudReaderSyncService ??
         CloudReaderSyncService(
@@ -61,6 +66,7 @@ class NoteflowController extends ChangeNotifier {
           audioStorage: _audioStorage,
           imageStorage: _imageStorage,
           pdfStorage: _pdfStorage,
+          themeTokensProvider: () => activeThemeTokens,
           folderNameResolver: _resolveFolderNameById,
           notebookLookup: findNotebook,
           ownsClient: true,
@@ -182,6 +188,12 @@ class NoteflowController extends ChangeNotifier {
           if (findNotebook(id) case final Notebook nb when !nb.isTrashed) nb,
       ];
   AppSettings get settings => _settings;
+  AppThemeTokens get activeThemeTokens => AppThemeTokens.fromMode(
+        _settings.themeMode,
+        oledTrueBlack: _settings.oledTrueBlack,
+      );
+  Brightness get activeBrightness =>
+      brightnessForThemeTokens(activeThemeTokens);
   bool get isLoading => _isLoading;
   bool get isDisposed => _disposed;
   LibraryFilterType get filterType => _filterType;
@@ -280,6 +292,7 @@ class NoteflowController extends ChangeNotifier {
           canvasMode: canvasMode,
           pageSize: pageSize,
           template: template,
+          paperColorValue: activeThemeTokens.paperSurface.toARGB32(),
           layers: <NoteLayer>[
             NoteLayer(
               id: _uuid.v4(),
@@ -1313,6 +1326,7 @@ class NoteflowController extends ChangeNotifier {
   void updateDriveSyncSettings({
     bool? enabled,
     DriveSyncMode? mode,
+    bool? includeJsonBackup,
     String? oauthToken,
     bool clearOAuthToken = false,
     String? folderId,
@@ -1325,6 +1339,7 @@ class NoteflowController extends ChangeNotifier {
     _settings = _settings.copyWith(
       driveSyncEnabled: enabled,
       driveSyncMode: mode,
+      driveIncludeJsonBackup: includeJsonBackup,
       driveOAuthToken: oauthToken,
       clearDriveOAuthToken: clearOAuthToken,
       driveFolderId: folderId,
