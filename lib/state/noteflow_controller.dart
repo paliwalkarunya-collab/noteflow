@@ -19,6 +19,7 @@ import '../storage/in_memory_storage_backend.dart';
 import '../storage/notebook_repository.dart';
 import '../storage/pdf_storage.dart';
 import '../storage/pdf_storage_factory.dart';
+import '../storage/storage_backend_factory.dart';
 
 enum LibraryFilterType { all, pinned, folder, tag, trash }
 
@@ -59,8 +60,9 @@ class NoteflowController extends ChangeNotifier {
         CloudReaderSyncService(
           stateBackend: switch (repository) {
             final LocalNotebookRepository localRepo
-                when !localRepo.usesCustomBackend =>
-              null,
+                when !localRepo.usesCustomBackend ||
+                    isPersistentStorageBackend(localRepo.backend) =>
+              localRepo.backend,
             _ => InMemoryStorageBackend(),
           },
           audioStorage: _audioStorage,

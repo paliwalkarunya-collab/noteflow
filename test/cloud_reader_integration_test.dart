@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -17,6 +18,7 @@ import 'package:noteflow/storage/in_memory_audio_storage.dart';
 import 'package:noteflow/storage/in_memory_image_storage.dart';
 import 'package:noteflow/storage/in_memory_storage_backend.dart';
 import 'package:noteflow/storage/notebook_repository.dart';
+import 'package:noteflow/storage/storage_backend_io.dart';
 
 class _CapturedRequest {
   _CapturedRequest({
@@ -492,5 +494,279 @@ void main() {
 
     FlutterError.onError = prevOnError;
     expect(errors, isEmpty);
+  });
+
+  test(
+      'NoteflowController shares IoStorageBackend with auto-created CloudReaderSyncService',
+      () async {
+    final tempDir = await Directory.systemTemp.createTemp('noteflow_ctrl_io_');
+    addTearDown(() async {
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    final io1 = IoStorageBackend(directoryProvider: () async => tempDir);
+    final nf1 = NoteflowController(
+      repository: LocalNotebookRepository(backend: io1),
+    );
+    await nf1.initialize();
+    await nf1.cloudReaderSyncService.configure(
+      readerUrl: 'https://custom-reader.example.com',
+      autoPublishOnClose: false,
+    );
+    nf1.dispose();
+
+    final io2 = IoStorageBackend(directoryProvider: () async => tempDir);
+    final nf2 = NoteflowController(
+      repository: LocalNotebookRepository(backend: io2),
+    );
+    addTearDown(nf2.dispose);
+    await nf2.initialize();
+    expect(
+      nf2.cloudReaderSyncService.readerUrl,
+      'https://custom-reader.example.com',
+    );
+    expect(nf2.cloudReaderSyncService.autoPublishOnClose, isFalse);
+  });
+
+  testWidgets(
+      'True cold restart on filesystem temp dir persists session across dispose, Save, offline expired-token boot, and re-publish 409 recovery',
+      (WidgetTester tester) async {
+    late Directory tempDir;
+    await tester.runAsync(() async {
+      tempDir =
+          await Directory.systemTemp.createTemp('noteflow_cold_restart_ui_');
+    });
+    addTearDown(() {
+      try {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      } on FileSystemException {
+        // Best-effort cleanup on Windows temp dir.
+      }
+    });
+
+    var now = DateTime.utc(2026, 6, 1, 12, 0);
+    var offlineRefresh = false;
+    var simulateServer409Once = false;
+    final seenAuthTokens = <String>[];
+    final metadataRequests = <({Uri url, Map<String, String> headers})>[];
+
+    http.Client buildClient() => MockClient((http.Request req) async {
+          final auth = req.headers['Authorization'];
+          if (auth != null) {
+            seenAuthTokens.add(auth);
+          }
+          if (req.url.path.endsWith('/auth/v1/token') &&
+              req.url.queryParameters['grant_type'] == 'password') {
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'access_token': 'persist-jwt-1',
+                'refresh_token': 'persist-refresh-1',
+                'expires_in': 3600,
+                'user': <String, dynamic>{
+                  'id': 'u-persist',
+                  'email': 'reader@example.com',
+                },
+              }),
+              200,
+            );
+          }
+          if (req.url.path.endsWith('/auth/v1/token') &&
+              req.url.queryParameters['grant_type'] == 'refresh_token') {
+            if (offlineRefresh) {
+              throw const SocketException('Network unreachable');
+            }
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'access_token': 'persist-jwt-2',
+                'refresh_token': 'persist-refresh-2',
+                'expires_in': 3600,
+                'user': <String, dynamic>{
+                  'id': 'u-persist',
+                  'email': 'reader@example.com',
+                },
+              }),
+              200,
+            );
+          }
+          if (req.url.path.contains('/storage/v1/object/noteflow-reader/')) {
+            if (req.method == 'POST' && simulateServer409Once) {
+              simulateServer409Once = false;
+              return http.Response(
+                jsonEncode(<String, dynamic>{
+                  'error': 'Duplicate',
+                  'message': 'The resource already exists',
+                }),
+                409,
+              );
+            }
+            return http.Response(jsonEncode(<String, dynamic>{'Key': req.url.path}), 200);
+          }
+          if (req.url.path.endsWith('/rest/v1/noteflow_cloud_notebooks')) {
+            metadataRequests.add((
+              url: req.url,
+              headers: Map<String, String>.from(req.headers),
+            ));
+            return http.Response('[]', 200);
+          }
+          return http.Response('', 200);
+        });
+
+    Future<NoteflowController> bootFromDisk() async {
+      final ioBackend = IoStorageBackend(directoryProvider: () async => tempDir);
+      final repo = LocalNotebookRepository(backend: ioBackend);
+      final images = InMemoryImageStorage();
+      final audio = InMemoryAudioStorage();
+      late NoteflowController ctrl;
+      final cloud = CloudReaderSyncService(
+        client: buildClient(),
+        stateBackend: ioBackend,
+        audioStorage: audio,
+        imageStorage: images,
+        notebookLookup: (String id) => ctrl.findNotebook(id),
+        clock: () => now,
+        retryDelay: (_) async {},
+      );
+      ctrl = NoteflowController(
+        repository: repo,
+        audioStorage: audio,
+        imageStorage: images,
+        cloudReaderSyncService: cloud,
+      );
+      await ctrl.initialize();
+      return ctrl;
+    }
+
+    Future<void> pumpRealIo([bool Function()? condition]) async {
+      for (var i = 0; i < 60; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        if (condition != null && condition()) {
+          await tester.pumpAndSettle();
+          return;
+        }
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+      }
+      await tester.pumpAndSettle();
+    }
+
+    // Boot 1: Open Settings, Sign In, and close via Cancel (WITHOUT tapping Save).
+    final nf1 = (await tester.runAsync(bootFromDisk))!;
+    await tester.pumpWidget(NoteFlowApp(key: UniqueKey(), controller: nf1));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey<String>('library-settings-button')));
+    await tester.pumpAndSettle();
+    await _centerScrollTo(
+      tester,
+      find.byKey(const ValueKey<String>('web-reader-email')),
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey<String>('web-reader-email')),
+      'reader@example.com',
+    );
+    await _centerScrollTo(
+      tester,
+      find.byKey(const ValueKey<String>('web-reader-password')),
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey<String>('web-reader-password')),
+      'secret-pass',
+    );
+    await _centerScrollTo(
+      tester,
+      find.byKey(const ValueKey<String>('web-reader-signin-button')),
+    );
+    await tester.tap(
+      find.byKey(const ValueKey<String>('web-reader-signin-button')),
+    );
+    await pumpRealIo(
+      () =>
+          nf1.cloudReaderSyncService.isAuthenticated &&
+          find.text('Signed in: reader@example.com').evaluate().isNotEmpty &&
+          find.text('Signing In...').evaluate().isEmpty,
+    );
+    expect(find.text('Signed in: reader@example.com'), findsOneWidget);
+
+    await tester.tap(find.text('Cancel'));
+    await pumpRealIo(
+      () => find.byKey(const ValueKey<String>('web-reader-sync-section')).evaluate().isEmpty,
+    );
+    await tester.runAsync(() => nf1.flush());
+
+    // Unmount widget tree and dispose controller/service completely.
+    await tester.pumpWidget(const SizedBox.shrink());
+    nf1.dispose();
+
+    // Boot 2: Fresh controller & service initialized from the same tempDir.
+    final nf2 = (await tester.runAsync(bootFromDisk))!;
+    expect(nf2.cloudReaderSyncService.isAuthenticated, isTrue);
+    expect(nf2.cloudReaderSyncService.userEmail, 'reader@example.com');
+    expect(nf2.cloudReaderSyncService.hasRefreshToken, isTrue);
+
+    await tester.pumpWidget(NoteFlowApp(key: UniqueKey(), controller: nf2));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey<String>('library-settings-button')));
+    await tester.pumpAndSettle();
+    await _centerScrollTo(
+      tester,
+      find.byKey(const ValueKey<String>('web-reader-signed-in-email')),
+    );
+    expect(find.text('Signed in: reader@example.com'), findsOneWidget);
+
+    // Tapping Save must NOT clear or overwrite the active session.
+    await tester.tap(find.byKey(const ValueKey<String>('drive-save-button')));
+    await pumpRealIo(
+      () => find.byKey(const ValueKey<String>('web-reader-sync-section')).evaluate().isEmpty,
+    );
+    await tester.runAsync(() => nf2.flush());
+    expect(nf2.cloudReaderSyncService.isAuthenticated, isTrue);
+    expect(nf2.cloudReaderSyncService.userEmail, 'reader@example.com');
+
+    // Verify restored token works and recovers from a server 409 on re-publish.
+    simulateServer409Once = true;
+    seenAuthTokens.clear();
+    bool? publishedOk;
+    final publishFuture = nf2.publishAllToCloudReaderNow().then((bool value) {
+      publishedOk = value;
+    });
+    await pumpRealIo(() => publishedOk != null);
+    await publishFuture;
+    expect(publishedOk, isTrue);
+    expect(seenAuthTokens, contains('Bearer persist-jwt-1'));
+    expect(metadataRequests, hasLength(1));
+    expect(
+      metadataRequests.single.url.queryParameters['on_conflict'],
+      'user_id,notebook_id',
+    );
+    expect(
+      metadataRequests.single.headers['Prefer'],
+      'resolution=merge-duplicates,return=representation',
+    );
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    nf2.dispose();
+
+    // Boot 3: Cold restart with EXPIRED token while OFFLINE must remain signed in.
+    now = now.add(const Duration(hours: 2));
+    offlineRefresh = true;
+    final nf3 = (await tester.runAsync(bootFromDisk))!;
+    addTearDown(nf3.dispose);
+    expect(nf3.cloudReaderSyncService.isAuthenticated, isTrue);
+    expect(nf3.cloudReaderSyncService.userEmail, 'reader@example.com');
+
+    await tester.pumpWidget(NoteFlowApp(key: UniqueKey(), controller: nf3));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey<String>('library-settings-button')));
+    await tester.pumpAndSettle();
+    await _centerScrollTo(
+      tester,
+      find.byKey(const ValueKey<String>('web-reader-signed-in-email')),
+    );
+    expect(find.text('Signed in: reader@example.com'), findsOneWidget);
   });
 }

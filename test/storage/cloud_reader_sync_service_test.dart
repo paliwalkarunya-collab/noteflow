@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -9,6 +10,7 @@ import 'package:noteflow/models/models.dart';
 import 'package:noteflow/storage/cloud_reader_sync_service.dart';
 import 'package:noteflow/storage/in_memory_audio_storage.dart';
 import 'package:noteflow/storage/in_memory_storage_backend.dart';
+import 'package:noteflow/storage/storage_backend_io.dart';
 
 class _RecordedCall {
   _RecordedCall({
@@ -307,7 +309,7 @@ void main() {
     );
     expect(
       calls[2].headers['Prefer'],
-      'resolution=merge-duplicates,return=minimal',
+      'resolution=merge-duplicates,return=representation',
     );
     final row = jsonDecode(calls[2].bodyText) as Map<String, dynamic>;
     expect(row['user_id'], 'u-abc');
@@ -1074,7 +1076,612 @@ void main() {
     expect(await service.publishNotebook(smallNb), isFalse);
     expect(uploadCalls, 4);
     expect(service.lastError, contains('MB)'));
+    expect(service.lastError, contains('[storage upload]'));
     expect(service.lastError, contains('Connection reset by peer'));
+  });
+
+  test(
+      'true cold restart on IoStorageBackend restores session/hashes and preserves session on offline/5xx refresh failures',
+      () async {
+    final tempDir = await Directory.systemTemp.createTemp('noteflow_cold_sync_');
+    addTearDown(() async {
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    var now = DateTime.utc(2026, 6, 1, 10, 0);
+    String refreshMode = 'ok';
+    final seenAuthHeaders = <String>[];
+
+    http.Client buildClient() => MockClient((http.Request req) async {
+          final auth = req.headers['Authorization'];
+          if (auth != null) {
+            seenAuthHeaders.add(auth);
+          }
+          if (req.url.path.endsWith('/auth/v1/token') &&
+              req.url.queryParameters['grant_type'] == 'password') {
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'access_token': 'cold-jwt-1',
+                'refresh_token': 'cold-refresh-1',
+                'expires_in': 3600,
+                'user': <String, dynamic>{
+                  'id': 'u-cold',
+                  'email': 'cold@example.com',
+                },
+              }),
+              200,
+            );
+          }
+          if (req.url.path.endsWith('/auth/v1/token') &&
+              req.url.queryParameters['grant_type'] == 'refresh_token') {
+            switch (refreshMode) {
+              case 'socket':
+                throw const SocketException('Offline during cold start');
+              case 'timeout':
+                throw TimeoutException('Refresh timed out');
+              case '503':
+                return http.Response('Service Unavailable', 503);
+              case '400':
+                return http.Response(
+                  jsonEncode(<String, dynamic>{
+                    'error': 'invalid_grant',
+                    'error_description': 'Invalid Refresh Token: Revoked',
+                  }),
+                  400,
+                );
+              default:
+                return http.Response(
+                  jsonEncode(<String, dynamic>{
+                    'access_token': 'cold-jwt-2',
+                    'refresh_token': 'cold-refresh-2',
+                    'expires_in': 3600,
+                    'user': <String, dynamic>{
+                      'id': 'u-cold',
+                      'email': 'cold@example.com',
+                    },
+                  }),
+                  200,
+                );
+            }
+          }
+          if (req.url.path.endsWith('/auth/v1/logout')) {
+            return http.Response('', 204);
+          }
+          return http.Response('', 200);
+        });
+
+    final audio1 = InMemoryAudioStorage();
+    await audio1.saveAudioBytes('clip-1', Uint8List.fromList(<int>[1, 2, 3]));
+    final service1 = CloudReaderSyncService(
+      client: buildClient(),
+      stateBackend: IoStorageBackend(directoryProvider: () async => tempDir),
+      audioStorage: audio1,
+      clock: () => now,
+      retryDelay: (_) async {},
+    );
+    await service1.initialize();
+    expect(await service1.signIn('cold@example.com', 'pw'), isTrue);
+    final nb = _buildNotebook();
+    expect(await service1.publishNotebook(nb), isTrue);
+    service1.dispose();
+
+    // Verify full session + manifest fields on disk in Documents/noteflow/.
+    final persistedFile = File(
+      '${tempDir.path}${Platform.pathSeparator}noteflow${Platform.pathSeparator}noteflow_cloud_reader_sync_v1.json',
+    );
+    expect(await persistedFile.exists(), isTrue);
+    final savedMap =
+        jsonDecode(await persistedFile.readAsString()) as Map<String, dynamic>;
+    expect(savedMap['accessToken'], 'cold-jwt-1');
+    expect(savedMap['refreshToken'], 'cold-refresh-1');
+    expect(savedMap['userId'], 'u-cold');
+    expect(savedMap['userEmail'], 'cold@example.com');
+    expect(savedMap['expiresAt'], isA<String>());
+    expect(savedMap['lastPublishedHashes'], isA<Map<String, dynamic>>());
+    expect(savedMap['uploadedClipIds'], contains('clip-1'));
+
+    // Cold restart #1 (still valid token): session & tokens restored, publishes with cold-jwt-1.
+    seenAuthHeaders.clear();
+    final service2 = CloudReaderSyncService(
+      client: buildClient(),
+      stateBackend: IoStorageBackend(directoryProvider: () async => tempDir),
+      clock: () => now,
+      retryDelay: (_) async {},
+    );
+    await service2.initialize();
+    expect(service2.isAuthenticated, isTrue);
+    expect(service2.userEmail, 'cold@example.com');
+    expect(service2.userId, 'u-cold');
+    expect(service2.hasRefreshToken, isTrue);
+    expect(service2.tokenExpiresAt, isNotNull);
+    expect(service2.uploadedClipIds, contains('clip-1'));
+    expect(await service2.publishNotebook(nb.copyWith(title: 'Updated')), isTrue);
+    expect(seenAuthHeaders, contains('Bearer cold-jwt-1'));
+    service2.dispose();
+
+    // Cold restart #2 with EXPIRED token while offline (SocketException, TimeoutException, 503):
+    // must NEVER clear the saved session.
+    now = now.add(const Duration(hours: 3));
+    for (final mode in const <String>['socket', 'timeout', '503']) {
+      refreshMode = mode;
+      final offlineService = CloudReaderSyncService(
+        client: buildClient(),
+        stateBackend: IoStorageBackend(directoryProvider: () async => tempDir),
+        clock: () => now,
+        retryDelay: (_) async {},
+      );
+      await offlineService.initialize();
+      expect(offlineService.isAuthenticated, isTrue, reason: 'mode=$mode');
+      expect(offlineService.userEmail, 'cold@example.com');
+      expect(offlineService.hasRefreshToken, isTrue);
+
+      // Attempting a publish/refresh offline fails gracefully without logging out.
+      expect(
+        await offlineService.publishNotebook(
+          nb.copyWith(title: 'Offline edit $mode'),
+        ),
+        isFalse,
+      );
+      expect(offlineService.isAuthenticated, isTrue, reason: 'mode=$mode');
+      expect(offlineService.userEmail, 'cold@example.com');
+      expect(offlineService.hasRefreshToken, isTrue);
+      offlineService.dispose();
+    }
+
+    // Confirmed 400 invalid/revoked refresh token from Auth DOES clear session.
+    refreshMode = '400';
+    final revokedService = CloudReaderSyncService(
+      client: buildClient(),
+      stateBackend: IoStorageBackend(directoryProvider: () async => tempDir),
+      clock: () => now,
+      retryDelay: (_) async {},
+    );
+    await revokedService.initialize();
+    expect(await revokedService.refreshSession(), isFalse);
+    expect(revokedService.isAuthenticated, isFalse);
+    expect(revokedService.hasRefreshToken, isFalse);
+    revokedService.dispose();
+
+    // Re-verifies logged-out state stays persisted across restart.
+    final afterRevoke = CloudReaderSyncService(
+      client: buildClient(),
+      stateBackend: IoStorageBackend(directoryProvider: () async => tempDir),
+      clock: () => now,
+    );
+    await afterRevoke.initialize();
+    expect(afterRevoke.isAuthenticated, isFalse);
+    afterRevoke.dispose();
+  });
+
+  test(
+      '409 recovery: standard duplicate audio & mutable HTML delete+reupload, plus metadata upsert 409 fallback and stage errors',
+      () async {
+    final calls = <_RecordedCall>[];
+    var htmlFirstPost409 = true;
+    var metadataFirstPost409 = true;
+
+    final client = MockClient((http.Request req) async {
+      calls.add(
+        _RecordedCall(
+          method: req.method,
+          url: req.url,
+          headers: Map<String, String>.from(req.headers),
+          bodyBytes: Uint8List.fromList(req.bodyBytes),
+        ),
+      );
+      if (req.url.path.endsWith('/auth/v1/token')) {
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'access_token': 'jwt-409-std',
+            'refresh_token': 'ref-409-std',
+            'expires_in': 3600,
+            'user': <String, dynamic>{'id': 'u-409', 'email': 'u@409.com'},
+          }),
+          200,
+        );
+      }
+      if (req.method == 'POST' && req.url.path.endsWith('/audio/clip-1.m4a')) {
+        // Content-addressed audio already exists on server after local cache reset.
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'statusCode': '409',
+            'error': 'Duplicate',
+            'message': 'The resource already exists',
+          }),
+          409,
+        );
+      }
+      if (req.method == 'POST' && req.url.path.endsWith('/index.html')) {
+        expect(req.headers['x-upsert'], 'true');
+        if (htmlFirstPost409) {
+          htmlFirstPost409 = false;
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'statusCode': '409',
+              'error': 'Duplicate',
+              'message': 'The resource already exists',
+            }),
+            409,
+          );
+        }
+        return http.Response(jsonEncode(<String, dynamic>{'Key': req.url.path}), 200);
+      }
+      if (req.method == 'DELETE' && req.url.path.endsWith('/index.html')) {
+        return http.Response('', 200);
+      }
+      if (req.method == 'POST' &&
+          req.url.path.endsWith('/rest/v1/noteflow_cloud_notebooks')) {
+        expect(req.url.queryParameters['on_conflict'], 'user_id,notebook_id');
+        expect(
+          req.headers['Prefer'],
+          'resolution=merge-duplicates,return=representation',
+        );
+        if (metadataFirstPost409) {
+          metadataFirstPost409 = false;
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'code': '23505',
+              'message': 'duplicate key value violates unique constraint',
+            }),
+            409,
+          );
+        }
+        return http.Response('[]', 200);
+      }
+      if (req.method == 'PATCH' &&
+          req.url.path.endsWith('/rest/v1/noteflow_cloud_notebooks')) {
+        return http.Response('[]', 200);
+      }
+      return http.Response('', 200);
+    });
+
+    final audio = InMemoryAudioStorage();
+    await audio.saveAudioBytes('clip-1', Uint8List.fromList(<int>[1, 2, 3, 4]));
+    final service = CloudReaderSyncService(
+      client: client,
+      stateBackend: InMemoryStorageBackend(),
+      audioStorage: audio,
+      retryDelay: (_) async {},
+    );
+    addTearDown(service.dispose);
+    await service.signIn('u@409.com', 'pw');
+    calls.clear();
+
+    final nb = _buildNotebook();
+    expect(await service.publishNotebook(nb), isTrue);
+    expect(service.uploadedClipIds, contains('clip-1'));
+    expect(
+      calls.any((c) => c.method == 'DELETE' && c.url.path.endsWith('/index.html')),
+      isTrue,
+    );
+    expect(
+      calls.where((c) => c.method == 'POST' && c.url.path.endsWith('/index.html')),
+      hasLength(2),
+    );
+    expect(
+      calls.any(
+        (c) =>
+            c.method == 'PATCH' &&
+            c.url.path.endsWith('/rest/v1/noteflow_cloud_notebooks'),
+      ),
+      isTrue,
+    );
+
+    // Unrecoverable 409 on metadata upsert surfaces exact 'metadata upsert' stage + server msg.
+    final failMetaService = CloudReaderSyncService(
+      client: MockClient((http.Request req) async {
+        if (req.url.path.endsWith('/auth/v1/token')) {
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'access_token': 'jwt-meta-409',
+              'refresh_token': 'ref-meta-409',
+              'expires_in': 3600,
+              'user': <String, dynamic>{'id': 'u-m', 'email': 'm@m.com'},
+            }),
+            200,
+          );
+        }
+        if (req.url.path.endsWith('/rest/v1/noteflow_cloud_notebooks')) {
+          return http.Response(
+            jsonEncode(<String, dynamic>{'message': 'row conflict persisted'}),
+            409,
+          );
+        }
+        return http.Response('', 200);
+      }),
+      stateBackend: InMemoryStorageBackend(),
+      retryDelay: (_) async {},
+    );
+    addTearDown(failMetaService.dispose);
+    await failMetaService.signIn('m@m.com', 'pw');
+    expect(
+      await failMetaService.publishNotebook(
+        _buildNotebook(audioNotes: const <AudioNote>[]),
+      ),
+      isFalse,
+    );
+    expect(failMetaService.lastError, contains('metadata upsert'));
+    expect(failMetaService.lastError, contains('row conflict persisted'));
+  });
+
+  test(
+      '409 recovery on TUS: POST 409 deletes stale object/TUS lock and retries; PATCH 409 resyncs via HEAD and falls back to recreate',
+      () async {
+    final largeAudio = Uint8List(kCloudTusChunkSizeBytes + 256 * 1024);
+    for (var i = 0; i < largeAudio.length; i++) {
+      largeAudio[i] = (i * 7) % 251;
+    }
+
+    // Scenario A: POST 409 (with stale Location) -> DELETE TUS + DELETE object -> retry POST -> PATCH 409 -> HEAD resync (server offset 0) -> completes.
+    final callsA = <_RecordedCall>[];
+    final uploadedChunksA = <int, Uint8List>{};
+    var tusInitAttemptsA = 0;
+    var patchConflictInjectedA = false;
+
+    final clientA = MockClient((http.Request req) async {
+      callsA.add(
+        _RecordedCall(
+          method: req.method,
+          url: req.url,
+          headers: Map<String, String>.from(req.headers),
+          bodyBytes: Uint8List.fromList(req.bodyBytes),
+        ),
+      );
+      if (req.url.path.endsWith('/auth/v1/token')) {
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'access_token': 'jwt-tus-409',
+            'refresh_token': 'ref-tus-409',
+            'expires_in': 3600,
+            'user': <String, dynamic>{'id': 'u-tus409', 'email': 't@409.com'},
+          }),
+          200,
+        );
+      }
+      if (req.method == 'POST' &&
+          req.url.path == '/storage/v1/upload/resumable') {
+        tusInitAttemptsA++;
+        if (tusInitAttemptsA == 1) {
+          return http.Response(
+            jsonEncode(<String, dynamic>{'message': 'The resource already exists'}),
+            409,
+            headers: const <String, String>{
+              'location':
+                  'https://myprojref.storage.supabase.co/storage/v1/upload/resumable/stale-lock-1',
+            },
+          );
+        }
+        return http.Response(
+          '',
+          201,
+          headers: const <String, String>{
+            'location':
+                'https://myprojref.storage.supabase.co/storage/v1/upload/resumable/fresh-sess-2',
+          },
+        );
+      }
+      if (req.method == 'DELETE' &&
+          req.url.path == '/storage/v1/upload/resumable/stale-lock-1') {
+        expect(req.headers['Tus-Resumable'], '1.0.0');
+        return http.Response('', 204);
+      }
+      if (req.method == 'DELETE' &&
+          req.url.path.contains('/storage/v1/object/noteflow-reader/')) {
+        return http.Response('', 404);
+      }
+      if (req.method == 'PATCH' &&
+          req.url.path == '/storage/v1/upload/resumable/fresh-sess-2') {
+        final offset = int.parse(req.headers['Upload-Offset']!);
+        if (offset == kCloudTusChunkSizeBytes && !patchConflictInjectedA) {
+          patchConflictInjectedA = true;
+          return http.Response('Offset conflict', 409);
+        }
+        uploadedChunksA[offset] = Uint8List.fromList(req.bodyBytes);
+        return http.Response(
+          '',
+          204,
+          headers: <String, String>{
+            'upload-offset': '${offset + req.bodyBytes.length}',
+          },
+        );
+      }
+      if (req.method == 'HEAD' &&
+          req.url.path == '/storage/v1/upload/resumable/fresh-sess-2') {
+        // Server reports offset 0 (needs chunk 0 resent cleanly even though client was at 6MB).
+        return http.Response(
+          '',
+          200,
+          headers: const <String, String>{'upload-offset': '0'},
+        );
+      }
+      return http.Response('', 200);
+    });
+
+    final audioA = InMemoryAudioStorage();
+    await audioA.saveAudioBytes('clip-tus-409', largeAudio);
+    final serviceA = CloudReaderSyncService(
+      client: clientA,
+      supabaseUrl: 'https://myprojref.supabase.co',
+      stateBackend: InMemoryStorageBackend(),
+      audioStorage: audioA,
+      retryDelay: (_) async {},
+    );
+    addTearDown(serviceA.dispose);
+    await serviceA.signIn('t@409.com', 'pw');
+    callsA.clear();
+
+    final nbA = _buildNotebook(
+      audioNotes: <AudioNote>[
+        AudioNote(
+          id: 'clip-tus-409',
+          title: 'Big Clip',
+          createdAt: DateTime.utc(2026, 6, 1),
+          durationMs: 120000,
+          mimeType: 'audio/mp4',
+          pageId: 'p1',
+        ),
+      ],
+    );
+    expect(await serviceA.publishNotebook(nbA), isTrue);
+    expect(tusInitAttemptsA, 2);
+    expect(
+      callsA.any(
+        (c) =>
+            c.method == 'DELETE' &&
+            c.url.path == '/storage/v1/upload/resumable/stale-lock-1',
+      ),
+      isTrue,
+    );
+    expect(
+      callsA.any(
+        (c) =>
+            c.method == 'DELETE' &&
+            c.url.path ==
+                '/storage/v1/object/noteflow-reader/u-tus409/audio/clip-tus-409.m4a',
+      ),
+      isTrue,
+    );
+    expect(
+      callsA.any(
+        (c) =>
+            c.method == 'HEAD' &&
+            c.url.path == '/storage/v1/upload/resumable/fresh-sess-2',
+      ),
+      isTrue,
+    );
+    final rebuiltA = BytesBuilder()
+      ..add(uploadedChunksA[0]!)
+      ..add(uploadedChunksA[kCloudTusChunkSizeBytes]!);
+    expect(rebuiltA.toBytes(), equals(largeAudio));
+
+    // Scenario B: Unrecoverable PATCH 409 (HEAD 404) terminates stale TUS session, deletes object, and recreates once.
+    var tusInitB = 0;
+    final uploadedChunksB = <int, Uint8List>{};
+    final callsB = <_RecordedCall>[];
+    final clientB = MockClient((http.Request req) async {
+      callsB.add(
+        _RecordedCall(
+          method: req.method,
+          url: req.url,
+          headers: Map<String, String>.from(req.headers),
+          bodyBytes: Uint8List.fromList(req.bodyBytes),
+        ),
+      );
+      if (req.url.path.endsWith('/auth/v1/token')) {
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'access_token': 'jwt-tus-b',
+            'refresh_token': 'ref-tus-b',
+            'expires_in': 3600,
+            'user': <String, dynamic>{'id': 'u-tusb', 'email': 'b@409.com'},
+          }),
+          200,
+        );
+      }
+      if (req.method == 'POST' &&
+          req.url.path == '/storage/v1/upload/resumable') {
+        tusInitB++;
+        return http.Response(
+          '',
+          201,
+          headers: <String, String>{
+            'location':
+                'https://myprojref.storage.supabase.co/storage/v1/upload/resumable/sess-b-$tusInitB',
+          },
+        );
+      }
+      if (req.method == 'PATCH' &&
+          req.url.path == '/storage/v1/upload/resumable/sess-b-1') {
+        return http.Response('Locked upload', 409);
+      }
+      if (req.method == 'HEAD' &&
+          req.url.path == '/storage/v1/upload/resumable/sess-b-1') {
+        return http.Response('', 404);
+      }
+      if (req.method == 'DELETE') {
+        return http.Response('', 204);
+      }
+      if (req.method == 'PATCH' &&
+          req.url.path == '/storage/v1/upload/resumable/sess-b-2') {
+        final offset = int.parse(req.headers['Upload-Offset']!);
+        uploadedChunksB[offset] = Uint8List.fromList(req.bodyBytes);
+        return http.Response(
+          '',
+          204,
+          headers: <String, String>{
+            'upload-offset': '${offset + req.bodyBytes.length}',
+          },
+        );
+      }
+      return http.Response('', 200);
+    });
+
+    final audioB = InMemoryAudioStorage();
+    await audioB.saveAudioBytes('clip-tus-409', largeAudio);
+    final serviceB = CloudReaderSyncService(
+      client: clientB,
+      supabaseUrl: 'https://myprojref.supabase.co',
+      stateBackend: InMemoryStorageBackend(),
+      audioStorage: audioB,
+      retryDelay: (_) async {},
+    );
+    addTearDown(serviceB.dispose);
+    await serviceB.signIn('b@409.com', 'pw');
+    expect(await serviceB.publishNotebook(nbA), isTrue);
+    expect(tusInitB, 2);
+    expect(
+      callsB.any(
+        (c) =>
+            c.method == 'DELETE' &&
+            c.url.path == '/storage/v1/upload/resumable/sess-b-1',
+      ),
+      isTrue,
+    );
+    final rebuiltB = BytesBuilder()
+      ..add(uploadedChunksB[0]!)
+      ..add(uploadedChunksB[kCloudTusChunkSizeBytes]!);
+    expect(rebuiltB.toBytes(), equals(largeAudio));
+
+    // Scenario C: Persistent TUS POST 409 after retry surfaces exact 'TUS init' stage & server message.
+    final failTusService = CloudReaderSyncService(
+      client: MockClient((http.Request req) async {
+        if (req.url.path.endsWith('/auth/v1/token')) {
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'access_token': 'jwt-tus-c',
+              'refresh_token': 'ref-tus-c',
+              'expires_in': 3600,
+              'user': <String, dynamic>{'id': 'u-tusc', 'email': 'c@409.com'},
+            }),
+            200,
+          );
+        }
+        if (req.method == 'POST' &&
+            req.url.path == '/storage/v1/upload/resumable') {
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'message': 'The resource already exists',
+            }),
+            409,
+          );
+        }
+        if (req.method == 'DELETE') {
+          return http.Response('', 404);
+        }
+        return http.Response('', 200);
+      }),
+      supabaseUrl: 'https://myprojref.supabase.co',
+      stateBackend: InMemoryStorageBackend(),
+      audioStorage: audioB,
+      retryDelay: (_) async {},
+    );
+    addTearDown(failTusService.dispose);
+    await failTusService.signIn('c@409.com', 'pw');
+    expect(await failTusService.publishNotebook(nbA), isFalse);
+    expect(failTusService.lastError, contains('TUS init'));
+    expect(failTusService.lastError, contains('The resource already exists'));
   });
 }
 

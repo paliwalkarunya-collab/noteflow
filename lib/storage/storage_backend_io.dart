@@ -7,6 +7,9 @@ import 'storage_backend.dart';
 
 StorageBackend createDefaultStorageBackend() => IoStorageBackend();
 
+bool isPersistentStorageBackend(StorageBackend backend) =>
+    backend is IoStorageBackend;
+
 class IoStorageBackend implements StorageBackend {
   IoStorageBackend({
     Future<Directory> Function()? directoryProvider,
@@ -15,6 +18,7 @@ class IoStorageBackend implements StorageBackend {
 
   final Future<Directory> Function() _directoryProvider;
   final Map<String, Future<void>> _keyQueues = <String, Future<void>>{};
+  int _tempSeq = 0;
 
   String _sanitizeKey(String key) {
     final sanitized = key.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
@@ -69,12 +73,29 @@ class IoStorageBackend implements StorageBackend {
   Future<void> writeString(String key, String value) {
     return _enqueue<void>(key, () async {
       final file = await _resolveFile(key);
-      final tempFile = File('${file.path}.tmp');
-      await tempFile.writeAsString(value, flush: true);
-      if (Platform.isWindows && await file.exists()) {
-        await file.delete();
+      final tempFile = File('${file.path}.${_tempSeq++}.tmp');
+      try {
+        await tempFile.writeAsString(value, flush: true);
+        if (Platform.isWindows) {
+          try {
+            await tempFile.rename(file.path);
+          } on FileSystemException {
+            // Windows AV/indexers can briefly hold a handle on newly flushed
+            // temp files (ERROR_SHARING_VIOLATION / 32); fall back in-place.
+            await file.writeAsString(value, flush: true);
+          }
+        } else {
+          await tempFile.rename(file.path);
+        }
+      } finally {
+        try {
+          if (await tempFile.exists()) {
+            await tempFile.delete();
+          }
+        } on FileSystemException {
+          // Best-effort cleanup of stale temp file.
+        }
       }
-      await tempFile.rename(file.path);
     });
   }
 

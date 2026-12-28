@@ -301,10 +301,11 @@ String computeNotebookContentHash(
 }
 
 class _HttpApiException implements Exception {
-  _HttpApiException(this.statusCode, this.message);
+  _HttpApiException(this.statusCode, this.message, {this.stage});
 
   final int statusCode;
   final String message;
+  final String? stage;
 
   @override
   String toString() => message;
@@ -417,6 +418,7 @@ class CloudReaderSyncService extends ChangeNotifier {
   Future<void>? _initFuture;
   Future<bool>? _inFlightRefresh;
   Future<void> _mutationQueue = Future<void>.value();
+  Future<void> _persistQueue = Future<void>.value();
   bool _isSyncing = false;
   bool _disposed = false;
 
@@ -502,7 +504,7 @@ class CloudReaderSyncService extends ChangeNotifier {
       final rawRefresh = decoded['refreshToken'] as String?;
       final rawEmail = decoded['userEmail'] as String?;
       final rawUserId = decoded['userId'] as String?;
-      final rawExpiry = decoded['tokenExpiresAt'] as String?;
+      final rawExpiry = decoded['expiresAt'] ?? decoded['tokenExpiresAt'];
 
       if (rawAccess != null &&
           rawAccess.isNotEmpty &&
@@ -514,8 +516,7 @@ class CloudReaderSyncService extends ChangeNotifier {
         _userId = (rawUserId != null && rawUserId.isNotEmpty)
             ? rawUserId
             : _extractUserIdFromJwt(rawAccess);
-        _tokenExpiresAt =
-            rawExpiry == null ? null : DateTime.tryParse(rawExpiry)?.toUtc();
+        _tokenExpiresAt = _parsePersistedExpiry(rawExpiry);
       }
 
       final rawHashes = decoded['lastPublishedHashes'];
@@ -542,8 +543,12 @@ class CloudReaderSyncService extends ChangeNotifier {
           if (entry.key is String && entry.value is List) {
             final parsed = <_TrackedClipRecord>[];
             for (final item in entry.value as List<dynamic>) {
-              if (item is Map<String, dynamic>) {
-                parsed.add(_TrackedClipRecord.fromJson(item));
+              if (item is Map) {
+                parsed.add(
+                  _TrackedClipRecord.fromJson(
+                    Map<String, dynamic>.from(item),
+                  ),
+                );
               }
             }
             _publishedClipsByNotebook[entry.key as String] = parsed;
@@ -559,10 +564,18 @@ class CloudReaderSyncService extends ChangeNotifier {
       if (rawQueue is List) {
         _pendingQueue.clear();
         for (final item in rawQueue) {
-          if (item is Map<String, dynamic>) {
-            final op = CloudPendingOperation.fromJson(item);
-            if (op.notebookId.isNotEmpty) {
-              _pendingQueue.add(op);
+          if (item is Map) {
+            try {
+              final op = CloudPendingOperation.fromJson(
+                Map<String, dynamic>.from(item),
+              );
+              if (op.notebookId.isNotEmpty) {
+                _pendingQueue.add(op);
+              }
+            } on TypeError {
+              // Skip malformed queue entry without dropping restored session.
+            } on FormatException {
+              // Skip malformed queue entry without dropping restored session.
             }
           }
         }
@@ -593,11 +606,25 @@ class CloudReaderSyncService extends ChangeNotifier {
     }
   }
 
-  Future<void> _persistState() async {
+  static DateTime? _parsePersistedExpiry(Object? rawExpiry) {
+    if (rawExpiry is String) {
+      return DateTime.tryParse(rawExpiry)?.toUtc();
+    }
+    if (rawExpiry is num) {
+      final ms = rawExpiry > 1000000000000
+          ? rawExpiry.toInt()
+          : rawExpiry.toInt() * 1000;
+      return DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
+    }
+    return null;
+  }
+
+  Future<void> _persistState() {
     final backend = _stateBackend;
     if (backend == null) {
-      return;
+      return Future<void>.value();
     }
+    final expiryIso = _tokenExpiresAt?.toUtc().toIso8601String();
     final payload = <String, dynamic>{
       'supabaseUrl': _supabaseUrl,
       'supabaseAnonKey': _supabaseAnonKey,
@@ -605,8 +632,8 @@ class CloudReaderSyncService extends ChangeNotifier {
       'autoPublishOnClose': _autoPublishOnClose,
       if (_accessToken != null) 'accessToken': _accessToken,
       if (_refreshToken != null) 'refreshToken': _refreshToken,
-      if (_tokenExpiresAt != null)
-        'tokenExpiresAt': _tokenExpiresAt!.toUtc().toIso8601String(),
+      'expiresAt': ?expiryIso,
+      'tokenExpiresAt': ?expiryIso,
       if (_userEmail != null) 'userEmail': _userEmail,
       if (_userId != null) 'userId': _userId,
       'lastPublishedHashes': _lastPublishedHashes,
@@ -619,17 +646,23 @@ class CloudReaderSyncService extends ChangeNotifier {
         'lastSyncedAt': _lastSyncedAt!.toUtc().toIso8601String(),
       'pendingQueue': _pendingQueue.map((op) => op.toJson()).toList(),
     };
-    try {
-      await backend.writeString(_stateStorageKey, jsonEncode(payload));
-    } on FlutterError {
-      // Safe fallback when ServicesBinding isn't initialized in pure-Dart tests.
-    } on AssertionError {
-      // Safe fallback on binding assertions in pure-Dart tests.
-    } on MissingPluginException {
-      // Safe fallback in unit tests without path_provider.
-    } on UnsupportedError {
-      // Safe fallback when backend is unavailable.
-    }
+    final encoded = jsonEncode(payload);
+    final writeFuture =
+        _persistQueue.catchError((Object _) {}).then((_) async {
+      try {
+        await backend.writeString(_stateStorageKey, encoded);
+      } on FlutterError {
+        // Safe fallback when ServicesBinding isn't initialized in pure-Dart tests.
+      } on AssertionError {
+        // Safe fallback on binding assertions in pure-Dart tests.
+      } on MissingPluginException {
+        // Safe fallback in unit tests without path_provider.
+      } on UnsupportedError {
+        // Safe fallback when backend is unavailable.
+      }
+    });
+    _persistQueue = writeFuture;
+    return writeFuture;
   }
 
   Future<void> configure({
@@ -823,7 +856,15 @@ class CloudReaderSyncService extends ChangeNotifier {
           return;
         }
 
-        _status = _status.copyWith(clearError: true);
+        _status = _status.copyWith(
+          state: _isSyncing
+              ? CloudSyncState.syncing
+              : (_pendingQueue.isEmpty
+                  ? CloudSyncState.idle
+                  : CloudSyncState.queued),
+          pendingCount: _pendingQueue.length,
+          clearError: true,
+        );
         await _persistState();
         _safeNotify();
         completer.complete(true);
@@ -1087,9 +1128,19 @@ class CloudReaderSyncService extends ChangeNotifier {
   }) async {
     return _runHttpWithRetries(
       (http.Client activeClient, Map<String, String> retryHeaders) async {
+        if (!isAuthenticated) {
+          throw _HttpApiException(401, 'Not signed in to Cloud Reader.');
+        }
         final token = await _ensureValidAccessToken();
         if (token == null) {
-          throw _HttpApiException(401, 'Not signed in to Cloud Reader.');
+          throw _HttpApiException(
+            isAuthenticated ? 0 : 401,
+            isAuthenticated
+                ? (_status.lastError ??
+                    'Unable to refresh Web Reader session while offline.')
+                : (_status.lastError ??
+                    'Session expired. Please sign in again.'),
+          );
         }
         var response = await send(token, activeClient, retryHeaders);
         if (response.statusCode == 401 && hasRefreshToken) {
@@ -1654,6 +1705,7 @@ class CloudReaderSyncService extends ChangeNotifier {
         storagePath: entry.storagePath,
         contentType: entry.mimeType,
         operation: 'audio clip upload',
+        treatDuplicateConflictAsUploaded: true,
       );
       _uploadedClipIds.add(entry.clipId);
       await _persistState();
@@ -1699,7 +1751,8 @@ class CloudReaderSyncService extends ChangeNotifier {
       'is_trashed': notebook.isTrashed,
       'updated_at': notebook.updatedAt.toUtc().toIso8601String(),
     };
-    final upsertResponse = await _sendAuthorized(
+    final encodedRow = jsonEncode(rowPayload);
+    var upsertResponse = await _sendAuthorized(
       (String token, http.Client client, Map<String, String> retryHeaders) =>
           client.post(
         upsertUri,
@@ -1708,13 +1761,35 @@ class CloudReaderSyncService extends ChangeNotifier {
           extra: <String, String>{
             ...retryHeaders,
             'Content-Type': 'application/json',
-            'Prefer': 'resolution=merge-duplicates,return=minimal',
+            'Prefer': 'resolution=merge-duplicates,return=representation',
           },
         ),
-        body: jsonEncode(rowPayload),
+        body: encodedRow,
       ),
     );
-    _ensureSuccessStatus(upsertResponse, 'cloud metadata upsert');
+    if (upsertResponse.statusCode == 409) {
+      final patchUri = Uri.parse(
+        '$_supabaseUrl/rest/v1/$kCloudNotebooksTable'
+        '?user_id=eq.${Uri.encodeQueryComponent(currentUserId)}'
+        '&notebook_id=eq.${Uri.encodeQueryComponent(notebook.id)}',
+      );
+      upsertResponse = await _sendAuthorized(
+        (String token, http.Client client, Map<String, String> retryHeaders) =>
+            client.patch(
+          patchUri,
+          headers: _buildAuthHeaders(
+            token,
+            extra: <String, String>{
+              ...retryHeaders,
+              'Content-Type': 'application/json',
+              'Prefer': 'return=representation',
+            },
+          ),
+          body: encodedRow,
+        ),
+      );
+    }
+    _ensureSuccessStatus(upsertResponse, 'metadata upsert');
 
     _lastPublishedHashes[notebook.id] = contentHash;
     _publishedClipsByNotebook[notebook.id] = <_TrackedClipRecord>[
@@ -1873,6 +1948,7 @@ class CloudReaderSyncService extends ChangeNotifier {
     required String storagePath,
     required String contentType,
     required String operation,
+    bool treatDuplicateConflictAsUploaded = false,
   }) async {
     final sizeLabel = _formatBytesInMb(bytes.length);
     if (bytes.length > kCloudSupabaseFreeMaxObjectBytes) {
@@ -1896,6 +1972,7 @@ class CloudReaderSyncService extends ChangeNotifier {
           bytes: bytes,
           storagePath: storagePath,
           contentType: contentType,
+          treatDuplicateConflictAsUploaded: treatDuplicateConflictAsUploaded,
         );
       }
     } on _HttpApiException catch (error) {
@@ -1906,43 +1983,79 @@ class CloudReaderSyncService extends ChangeNotifier {
               !error.message.toLowerCase().contains('50 mb')
           ? " — exceeds Supabase Free tier's 50 MB per-object limit."
           : '';
+      final stageTag = error.stage != null ? ' [${error.stage}]' : '';
       throw _HttpApiException(
         error.statusCode,
         _redactSensitiveText(
-          '$operation ($sizeLabel) failed: ${error.message}$limitHint',
+          '$operation ($sizeLabel)$stageTag failed: ${error.message}$limitHint',
         ),
+        stage: error.stage,
       );
     } catch (error) {
+      final fallbackStage = bytes.length > kCloudStandardUploadMaxBytes
+          ? 'TUS upload'
+          : 'storage upload';
       throw _HttpApiException(
         0,
-        _redactSensitiveText('$operation ($sizeLabel) failed: $error'),
+        _redactSensitiveText(
+          '$operation ($sizeLabel) [$fallbackStage] failed: $error',
+        ),
+        stage: fallbackStage,
       );
     }
+  }
+
+  static bool _isDuplicateStorageConflict(http.Response response) {
+    final body = response.body.trim().toLowerCase();
+    if (body.isEmpty) {
+      return true;
+    }
+    return body.contains('duplicate') ||
+        body.contains('keyalreadyexists') ||
+        body.contains('already exists');
   }
 
   Future<void> _uploadViaStandardEndpoint({
     required Uint8List bytes,
     required String storagePath,
     required String contentType,
+    bool treatDuplicateConflictAsUploaded = false,
   }) async {
     final uploadUri = _storageObjectUri(storagePath);
-    final response = await _sendAuthorized(
-      (String token, http.Client client, Map<String, String> retryHeaders) =>
-          client.post(
-        uploadUri,
-        headers: _buildAuthHeaders(
-          token,
-          extra: <String, String>{
-            ...retryHeaders,
-            'Content-Type': contentType,
-            'x-upsert': 'true',
-          },
+    Future<http.Response> sendPost() {
+      return _sendAuthorized(
+        (String token, http.Client client, Map<String, String> retryHeaders) =>
+            client.post(
+          uploadUri,
+          headers: _buildAuthHeaders(
+            token,
+            extra: <String, String>{
+              ...retryHeaders,
+              'Content-Type': contentType,
+              'x-upsert': 'true',
+            },
+          ),
+          body: bytes,
         ),
-        body: bytes,
-      ),
-      timeout: uploadTimeout,
-    );
-    _ensureSuccessApiStatus(response);
+        timeout: uploadTimeout,
+      );
+    }
+
+    var response = await sendPost();
+    if (response.statusCode == 409) {
+      if (treatDuplicateConflictAsUploaded &&
+          _isDuplicateStorageConflict(response)) {
+        return;
+      }
+      await _deleteStorageObjectIgnoreNotFound(storagePath);
+      response = await sendPost();
+      if (response.statusCode == 409 &&
+          treatDuplicateConflictAsUploaded &&
+          _isDuplicateStorageConflict(response)) {
+        return;
+      }
+    }
+    _ensureSuccessApiStatus(response, stage: 'storage upload');
   }
 
   Future<void> _uploadViaTus({
@@ -1960,83 +2073,167 @@ class CloudReaderSyncService extends ChangeNotifier {
       'cacheControl': '3600',
     });
 
-    final createResponse = await _sendAuthorized(
+    var activeStage = 'TUS init';
+    try {
+      for (var recreateAttempt = 0; recreateAttempt < 2; recreateAttempt++) {
+        activeStage = 'TUS init';
+        final createResponse = await _sendAuthorized(
+          (String token, http.Client client, Map<String, String> retryHeaders) =>
+              client.post(
+            createUri,
+            headers: _buildAuthHeaders(
+              token,
+              extra: <String, String>{
+                ...retryHeaders,
+                'Tus-Resumable': '1.0.0',
+                'x-upsert': 'true',
+                'Upload-Length': '${bytes.length}',
+                'Upload-Metadata': metadataHeader,
+              },
+            ),
+          ),
+          timeout: uploadTimeout,
+        );
+
+        if (createResponse.statusCode == 409 && recreateAttempt == 0) {
+          final staleLocation = createResponse.headers['location']?.trim();
+          if (staleLocation != null && staleLocation.isNotEmpty) {
+            final staleUri = _tryResolveTusUploadUri(createUri, staleLocation);
+            if (staleUri != null) {
+              await _terminateTusUploadIgnoreNotFound(staleUri);
+            }
+          }
+          await _deleteStorageObjectIgnoreNotFound(normalizedPath);
+          continue;
+        }
+
+        _ensureSuccessApiStatus(createResponse, stage: 'TUS init');
+
+        final rawLocation = createResponse.headers['location']?.trim();
+        if (rawLocation == null || rawLocation.isEmpty) {
+          throw _HttpApiException(
+            createResponse.statusCode,
+            'TUS upload session did not return a Location header.',
+            stage: 'TUS init',
+          );
+        }
+        final chunkUri = _resolveTusUploadUri(createUri, rawLocation);
+
+        var offset = 0;
+        var conflictResyncCount = 0;
+        var shouldRecreate = false;
+        while (offset < bytes.length) {
+          activeStage = 'TUS patch';
+          final end = math.min(offset + kCloudTusChunkSizeBytes, bytes.length);
+          final chunkView = Uint8List.sublistView(bytes, offset, end);
+          final currentOffset = offset;
+
+          final patchResponse = await _sendAuthorized(
+            (String token, http.Client client, Map<String, String> retryHeaders) =>
+                client.patch(
+              chunkUri,
+              headers: _buildAuthHeaders(
+                token,
+                extra: <String, String>{
+                  ...retryHeaders,
+                  'Tus-Resumable': '1.0.0',
+                  'Content-Type': 'application/offset+octet-stream',
+                  'Upload-Offset': '$currentOffset',
+                },
+              ),
+              body: chunkView,
+            ),
+            timeout: uploadTimeout,
+          );
+
+          if (patchResponse.statusCode == 409) {
+            if (conflictResyncCount < 2) {
+              conflictResyncCount++;
+              final serverOffset = await _probeTusServerOffset(chunkUri);
+              if (serverOffset != null &&
+                  serverOffset >= 0 &&
+                  serverOffset <= bytes.length &&
+                  serverOffset != offset) {
+                offset = serverOffset;
+                continue;
+              }
+            }
+            if (recreateAttempt == 0) {
+              await _terminateTusUploadIgnoreNotFound(chunkUri);
+              await _deleteStorageObjectIgnoreNotFound(normalizedPath);
+              shouldRecreate = true;
+              break;
+            }
+          }
+
+          _ensureSuccessApiStatus(patchResponse, stage: 'TUS patch');
+
+          final returnedOffsetRaw =
+              patchResponse.headers['upload-offset']?.trim();
+          final returnedOffset =
+              returnedOffsetRaw != null ? int.tryParse(returnedOffsetRaw) : null;
+          if (returnedOffset != null &&
+              returnedOffset > offset &&
+              returnedOffset <= bytes.length) {
+            offset = returnedOffset;
+          } else {
+            offset = end;
+          }
+          conflictResyncCount = 0;
+        }
+
+        if (!shouldRecreate) {
+          return;
+        }
+      }
+    } on _HttpApiException {
+      rethrow;
+    } catch (error) {
+      throw _HttpApiException(0, error.toString(), stage: activeStage);
+    }
+  }
+
+  Future<void> _deleteStorageObjectIgnoreNotFound(String storagePath) async {
+    final delObjUri = _storageObjectUri(storagePath);
+    final res = await _sendAuthorized(
       (String token, http.Client client, Map<String, String> retryHeaders) =>
-          client.post(
-        createUri,
+          client.delete(
+        delObjUri,
+        headers: _buildAuthHeaders(token, extra: retryHeaders),
+      ),
+    );
+    if (res.statusCode != 404) {
+      _ensureSuccessApiStatus(res, stage: 'storage delete');
+    }
+  }
+
+  Future<void> _terminateTusUploadIgnoreNotFound(Uri uploadUri) async {
+    final res = await _sendAuthorized(
+      (String token, http.Client client, Map<String, String> retryHeaders) =>
+          client.delete(
+        uploadUri,
         headers: _buildAuthHeaders(
           token,
           extra: <String, String>{
             ...retryHeaders,
             'Tus-Resumable': '1.0.0',
-            'x-upsert': 'true',
-            'Upload-Length': '${bytes.length}',
-            'Upload-Metadata': metadataHeader,
           },
         ),
       ),
-      timeout: uploadTimeout,
     );
-    _ensureSuccessApiStatus(createResponse);
-
-    final rawLocation = createResponse.headers['location']?.trim();
-    if (rawLocation == null || rawLocation.isEmpty) {
-      throw _HttpApiException(
-        createResponse.statusCode,
-        'TUS upload session did not return a Location header.',
-      );
+    if (res.statusCode != 404 &&
+        res.statusCode != 405 &&
+        res.statusCode != 410 &&
+        res.statusCode != 412) {
+      _ensureSuccessApiStatus(res, stage: 'TUS cleanup');
     }
-    final chunkUri = _resolveTusUploadUri(createUri, rawLocation);
+  }
 
-    var offset = 0;
-    var conflictResyncCount = 0;
-    while (offset < bytes.length) {
-      final end = math.min(offset + kCloudTusChunkSizeBytes, bytes.length);
-      final chunkView = Uint8List.sublistView(bytes, offset, end);
-      final currentOffset = offset;
-
-      final patchResponse = await _sendAuthorized(
-        (String token, http.Client client, Map<String, String> retryHeaders) =>
-            client.patch(
-          chunkUri,
-          headers: _buildAuthHeaders(
-            token,
-            extra: <String, String>{
-              ...retryHeaders,
-              'Tus-Resumable': '1.0.0',
-              'Content-Type': 'application/offset+octet-stream',
-              'Upload-Offset': '$currentOffset',
-            },
-          ),
-          body: chunkView,
-        ),
-        timeout: uploadTimeout,
-      );
-
-      if (patchResponse.statusCode == 409 && conflictResyncCount < 2) {
-        conflictResyncCount++;
-        final serverOffset = await _probeTusServerOffset(chunkUri);
-        if (serverOffset != null &&
-            serverOffset > offset &&
-            serverOffset <= bytes.length) {
-          offset = serverOffset;
-          continue;
-        }
-      }
-
-      _ensureSuccessApiStatus(patchResponse);
-
-      final returnedOffsetRaw = patchResponse.headers['upload-offset']?.trim();
-      final returnedOffset =
-          returnedOffsetRaw != null ? int.tryParse(returnedOffsetRaw) : null;
-      if (returnedOffset != null &&
-          returnedOffset > offset &&
-          returnedOffset <= bytes.length) {
-        offset = returnedOffset;
-      } else {
-        offset = end;
-      }
-      conflictResyncCount = 0;
+  Uri? _tryResolveTusUploadUri(Uri createUri, String locationHeader) {
+    try {
+      return _resolveTusUploadUri(createUri, locationHeader);
+    } on _HttpApiException {
+      return null;
     }
   }
 
@@ -2109,12 +2306,13 @@ class CloudReaderSyncService extends ChangeNotifier {
       throw _HttpApiException(
         0,
         'Rejected untrusted TUS Location host: ${resolved.host}',
+        stage: 'TUS init',
       );
     }
     return resolved;
   }
 
-  void _ensureSuccessApiStatus(http.Response response) {
+  void _ensureSuccessApiStatus(http.Response response, {String? stage}) {
     if (response.statusCode >= 200 && response.statusCode < 300) {
       return;
     }
@@ -2126,6 +2324,7 @@ class CloudReaderSyncService extends ChangeNotifier {
         response.statusCode,
         response.reasonPhrase,
       ),
+      stage: stage,
     );
   }
 

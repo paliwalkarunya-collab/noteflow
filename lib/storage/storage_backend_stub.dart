@@ -5,3 +5,5 @@ StorageBackend createDefaultStorageBackend() {
     'No storage backend is available on this platform.',
   );
 }
+
+bool isPersistentStorageBackend(StorageBackend backend) => false;

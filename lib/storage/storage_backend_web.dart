@@ -4,6 +4,9 @@ import 'storage_backend.dart';
 
 StorageBackend createDefaultStorageBackend() => WebStorageBackend();
 
+bool isPersistentStorageBackend(StorageBackend backend) =>
+    backend is WebStorageBackend;
+
 class WebStorageBackend implements StorageBackend {
   WebStorageBackend();
 
