@@ -1,0 +1,14 @@
+{
+  "name": "noteflow-web-reader",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Private mobile-first NoteFlow Web Reader PWA powered by Supabase and Cloudflare Pages",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

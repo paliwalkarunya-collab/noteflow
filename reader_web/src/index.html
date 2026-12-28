@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#F7F6F3" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="NoteFlow">
+  <meta name="description" content="Private mobile-first reader for NoteFlow notebooks and voice recordings.">
+  <title>NoteFlow Reader</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg">
+  <link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+  <div id="app-boot" class="boot-screen" role="status" aria-live="polite">
+    <div class="boot-mark" aria-hidden="true">
+      <svg viewBox="0 0 28 28" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="5" y="3.5" width="18" height="21" rx="3"/>
+        <path d="M9.5 3.5v21"/>
+        <path d="M13 10h6M13 14h4.5"/>
+        <path d="M14 18.5v1.5M16.5 17.5v3.5M19 18.5v1.5"/>
+      </svg>
+    </div>
+    <p class="boot-label">Loading NoteFlow</p>
+  </div>
+
+  <!-- Private Login View -->
+  <main id="auth-view" class="auth-shell" hidden>
+    <section class="auth-card" aria-labelledby="auth-heading">
+      <div class="auth-brand">
+        <span class="brand-badge" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="3" width="16" height="18" rx="2.5"/>
+            <path d="M8.5 3v18"/>
+            <path d="M12 8.5h4.5M12 12h3.5"/>
+            <path d="M12.5 16v1.5M15 15v3.5M17.5 16v1.5"/>
+          </svg>
+        </span>
+        <div>
+          <h1 id="auth-heading" class="auth-title">NoteFlow</h1>
+          <p class="auth-subtitle">Private notebook &amp; voice reader</p>
+        </div>
+      </div>
+
+      <div id="auth-error" class="alert-banner" role="alert" aria-live="polite" hidden></div>
+
+      <form id="auth-form" class="auth-form" novalidate>
+        <div class="field-group">
+          <label for="auth-email" class="field-label">Email</label>
+          <input
+            id="auth-email"
+            name="email"
+            type="email"
+            inputmode="email"
+            autocomplete="email"
+            autocapitalize="none"
+            spellcheck="false"
+            class="field-input"
+            placeholder="you@example.com"
+            required
+          >
+        </div>
+
+        <div class="field-group">
+          <label for="auth-password" class="field-label">Password</label>
+          <div class="password-wrap">
+            <input
+              id="auth-password"
+              name="password"
+              type="password"
+              autocomplete="current-password"
+              class="field-input password-input"
+              placeholder="Enter password"
+              required
+            >
+            <button
+              type="button"
+              id="toggle-password-btn"
+              class="icon-btn password-toggle"
+              aria-label="Show password"
+              aria-pressed="false"
+            >
+              <svg class="eye-open" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2.5 10s2.8-5 7.5-5 7.5 5 7.5 5-2.8 5-7.5 5-7.5-5-7.5-5z"/>
+                <circle cx="10" cy="10" r="2.2"/>
+              </svg>
+              <svg class="eye-closed" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+                <path d="M3 3l14 14"/>
+                <path d="M8.5 5.2A7.7 7.7 0 0 1 10 5c4.7 0 7.5 5 7.5 5a13.4 13.4 0 0 1-2.2 2.8"/>
+                <path d="M5.2 6.8C3.6 8.2 2.5 10 2.5 10s2.8 5 7.5 5c1.1 0 2.1-.3 3-.7"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <button type="submit" id="auth-submit-btn" class="primary-btn">
+          Sign in
+        </button>
+      </form>
+
+      <p class="auth-footnote">Private library. Sign in with your existing NoteFlow credentials.</p>
+    </section>
+  </main>
+
+  <!-- Mobile Library View -->
+  <div id="library-view" class="app-shell" hidden>
+    <header class="top-bar">
+      <div class="top-bar-inner">
+        <div class="top-brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="4" y="3" width="16" height="18" rx="2.5"/>
+              <path d="M8.5 3v18"/>
+              <path d="M12 8.5h4.5M12 12h3.5"/>
+            </svg>
+          </span>
+          <div class="brand-copy">
+            <h1 class="app-title">NoteFlow</h1>
+            <span id="user-email-label" class="user-email mono"></span>
+          </div>
+        </div>
+
+        <div class="top-actions">
+          <button
+            type="button"
+            id="library-theme-btn"
+            class="icon-btn"
+            aria-label="Toggle light or dark theme"
+            aria-pressed="false"
+            title="Toggle theme"
+          >
+            <svg class="icon-sun" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+              <circle cx="10" cy="10" r="3.4"/>
+              <path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M15.3 4.7L14 6M6 14l-1.3 1.3"/>
+            </svg>
+            <svg class="icon-moon" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M15.5 11.8A6 6 0 0 1 8.2 4.5a6.2 6.2 0 1 0 7.3 7.3z"/>
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            id="refresh-library-btn"
+            class="icon-btn"
+            aria-label="Refresh notebooks"
+            title="Refresh notebooks"
+          >
+            <svg class="refresh-icon" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M16.5 10a6.5 6.5 0 1 1-1.9-4.6"/>
+              <path d="M16.5 3.8v3.6h-3.6"/>
+            </svg>
+          </button>
+
+          <button type="button" id="sign-out-btn" class="secondary-btn">
+            Sign out
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div id="pull-indicator" class="pull-indicator" aria-live="polite" hidden>
+      <span id="pull-indicator-text">Pull to refresh</span>
+    </div>
+
+    <main class="library-main">
+      <section class="controls-section" aria-label="Search and filter notebooks">
+        <div class="search-row">
+          <div class="search-box">
+            <svg class="search-icon" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+              <circle cx="9" cy="9" r="5.5"/>
+              <path d="M13.5 13.5L17 17"/>
+            </svg>
+            <input
+              id="library-search-input"
+              type="search"
+              class="search-input"
+              placeholder="Search notebooks or folders..."
+              aria-label="Search notebooks"
+              autocomplete="off"
+              spellcheck="false"
+            >
+            <button
+              type="button"
+              id="clear-search-btn"
+              class="search-clear-btn"
+              aria-label="Clear search"
+              hidden
+            >
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                <path d="M4 4l8 8M12 4l-8 8"/>
+              </svg>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            id="has-audio-filter-btn"
+            class="filter-pill"
+            aria-pressed="false"
+          >
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+              <path d="M3.5 8.5v3M6.75 5.5v9M10 3.5v13M13.25 6.5v7M16.5 8.5v3"/>
+            </svg>
+            <span>Has Audio</span>
+            <span id="audio-notebooks-count" class="pill-count mono">0</span>
+          </button>
+        </div>
+
+        <div id="folder-pills-row" class="folder-pills" role="tablist" aria-label="Filter by folder" hidden></div>
+
+        <div class="status-meta-row">
+          <span id="library-count-label" class="meta-label mono">0 notebooks</span>
+          <span id="last-synced-label" class="meta-label mono">Not synced yet</span>
+        </div>
+      </section>
+
+      <div id="library-error" class="alert-banner library-alert" role="alert" hidden>
+        <span id="library-error-text"></span>
+        <button type="button" id="retry-library-btn" class="secondary-btn compact-btn">Retry</button>
+      </div>
+
+      <section id="library-grid" class="notebook-grid" aria-live="polite" aria-label="Notebooks"></section>
+
+      <section id="library-empty" class="empty-card" hidden>
+        <h2 id="empty-title" class="empty-title">No synced notebooks yet</h2>
+        <p id="empty-body" class="empty-body">
+          Sync a notebook from NoteFlow to read pages and listen to page recordings here.
+        </p>
+        <button type="button" id="clear-filters-btn" class="secondary-btn" hidden>
+          Clear filters
+        </button>
+      </section>
+    </main>
+  </div>
+
+  <!-- Sandboxed Notebook Reader View -->
+  <div id="reader-view" class="reader-shell" hidden>
+    <header class="reader-topbar">
+      <div class="reader-topbar-inner">
+        <button type="button" id="back-to-library-btn" class="topbar-back-btn">
+          <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12.5 5l-5 5 5 5"/>
+          </svg>
+          <span>Library</span>
+        </button>
+
+        <div class="reader-title-wrap">
+          <h1 id="reader-notebook-title" class="reader-title">Notebook</h1>
+          <span id="reader-notebook-meta" class="reader-meta mono"></span>
+        </div>
+
+        <div class="reader-topbar-actions">
+          <button
+            type="button"
+            id="reader-clips-toggle-btn"
+            class="secondary-btn topbar-action-btn"
+            aria-expanded="false"
+            hidden
+          >
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+              <path d="M3.5 8.5v3M6.75 5.5v9M10 3.5v13M13.25 6.5v7M16.5 8.5v3"/>
+            </svg>
+            <span id="reader-clips-label">Clips</span>
+          </button>
+
+          <button
+            type="button"
+            id="download-offline-btn"
+            class="secondary-btn topbar-action-btn"
+            aria-label="Download offline HTML copy"
+            title="Download offline HTML copy"
+          >
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M10 3.5v9"/>
+              <path d="M6.5 9.5L10 13l3.5-3.5"/>
+              <path d="M4 15.5h12"/>
+            </svg>
+            <span class="btn-label-text">Save copy</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Optional collapsible audio clips index (jump to page or fallback player) -->
+    <aside id="reader-clips-drawer" class="clips-drawer" aria-label="Notebook voice recordings" hidden>
+      <div class="clips-drawer-header">
+        <span class="clips-drawer-title">Voice Recordings</span>
+        <button type="button" id="close-clips-drawer-btn" class="icon-btn" aria-label="Close recordings list">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8"/>
+          </svg>
+        </button>
+      </div>
+      <div id="reader-clips-list" class="clips-list"></div>
+    </aside>
+
+    <div id="reader-loading" class="reader-loading" role="status" aria-live="polite" hidden>
+      <div class="loading-bar" aria-hidden="true"></div>
+      <p id="reader-loading-text" class="reader-loading-text">Opening notebook...</p>
+    </div>
+
+    <div id="reader-error" class="reader-error-wrap" role="alert" hidden>
+      <div class="empty-card">
+        <h2 class="empty-title">Could not open notebook</h2>
+        <p id="reader-error-text" class="empty-body"></p>
+        <button type="button" id="reader-retry-btn" class="primary-btn">Try again</button>
+      </div>
+    </div>
+
+    <div id="reader-stage" class="reader-stage">
+      <iframe
+        id="reader-iframe"
+        class="reader-iframe"
+        sandbox="allow-scripts"
+        title="NoteFlow Notebook Viewer"
+      ></iframe>
+    </div>
+
+    <!-- Fallback streaming audio bar shown when synced HTML lacks inline audio controls -->
+    <section id="fallback-audio-dock" class="fallback-audio-dock" aria-label="Notebook audio player" hidden>
+      <div class="fallback-dock-top">
+        <span id="fallback-clip-title" class="fallback-clip-title">Voice Note</span>
+        <button type="button" id="fallback-speed-btn" class="speed-pill mono" aria-label="Playback speed">1x</button>
+      </div>
+      <div id="fallback-clip-pills" class="fallback-clip-pills" hidden></div>
+      <div class="fallback-transport">
+        <button type="button" id="fallback-play-btn" class="dock-play-btn" aria-label="Play audio">
+          <svg id="fallback-icon-play" viewBox="0 0 20 20" width="18" height="18" fill="currentColor" aria-hidden="true">
+            <path d="M6.5 4.75a.75.75 0 0 1 1.14-.64l8.25 5.25a.75.75 0 0 1 0 1.28l-8.25 5.25A.75.75 0 0 1 6.5 15.25V4.75z"/>
+          </svg>
+          <svg id="fallback-icon-pause" viewBox="0 0 20 20" width="18" height="18" fill="currentColor" aria-hidden="true" hidden>
+            <rect x="5.5" y="4.5" width="3.2" height="11" rx="0.8"/>
+            <rect x="11.3" y="4.5" width="3.2" height="11" rx="0.8"/>
+          </svg>
+        </button>
+        <input type="range" id="fallback-scrubber" class="dock-scrubber" min="0" max="1" value="0" step="0.05" aria-label="Audio timeline">
+        <span id="fallback-time-label" class="dock-time mono">00:00 / 00:00</span>
+      </div>
+      <audio id="fallback-audio-el" preload="metadata" playsinline></audio>
+    </section>
+  </div>
+
+  <script type="module" src="/assets/app.js"></script>
+</body>
+</html>

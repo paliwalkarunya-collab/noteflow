@@ -3,6 +3,7 @@ name: Build NoteFlow Unsigned iOS IPA
 on:
   push:
     branches: [main]
+    paths-ignore: ['reader_web/**', 'docs/**']
   workflow_dispatch:
 
 concurrency:
