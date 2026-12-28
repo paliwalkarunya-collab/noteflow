@@ -561,6 +561,78 @@ List<NotePage> _selectPagesToExport(
   return pagesToExport;
 }
 
+const int kCloudReaderMaxImageBytesBeforeDownscale = 350 * 1024;
+const int kCloudReaderMaxImageDimensionPx = 1280;
+const double kCloudReaderPdfBackdropTargetWidth = 768.0;
+const double kCloudReaderPdfBackdropMaxDimension = 1120.0;
+
+({int width, int height}) _resolveHtmlPdfBackdropDimensions(
+  ui.Size pageSize, {
+  required bool embedAudioAsPlaceholders,
+}) {
+  if (embedAudioAsPlaceholders) {
+    return computePdfBackdropRenderDimensions(
+      pageSize,
+      targetWidth: kCloudReaderPdfBackdropTargetWidth,
+      maxDimension: kCloudReaderPdfBackdropMaxDimension,
+    );
+  }
+  return computePdfBackdropRenderDimensions(pageSize);
+}
+
+Future<({Uint8List bytes, String mimeType})> _compactCloudImageIfOversized(
+  Uint8List bytes,
+  String mimeType,
+) async {
+  if (bytes.length <= kCloudReaderMaxImageBytesBeforeDownscale) {
+    return (bytes: bytes, mimeType: mimeType);
+  }
+  ui.Codec? probeCodec;
+  ui.Codec? resizedCodec;
+  ui.Image? decodedImage;
+  try {
+    probeCodec = await ui.instantiateImageCodec(bytes);
+    final probeFrame = await probeCodec.getNextFrame();
+    decodedImage = probeFrame.image;
+    final w = decodedImage.width;
+    final h = decodedImage.height;
+    final maxSide = math.max(w, h);
+    if (maxSide <= kCloudReaderMaxImageDimensionPx) {
+      return (bytes: bytes, mimeType: mimeType);
+    }
+    final scale = kCloudReaderMaxImageDimensionPx / maxSide;
+    final targetW = math.max(1, (w * scale).round());
+    final targetH = math.max(1, (h * scale).round());
+    decodedImage.dispose();
+    decodedImage = null;
+
+    resizedCodec = await ui.instantiateImageCodec(
+      bytes,
+      targetWidth: targetW,
+      targetHeight: targetH,
+    );
+    final resizedFrame = await resizedCodec.getNextFrame();
+    decodedImage = resizedFrame.image;
+    final pngData = await decodedImage.toByteData(
+      format: ui.ImageByteFormat.png,
+    );
+    if (pngData == null) {
+      return (bytes: bytes, mimeType: mimeType);
+    }
+    final pngBytes = pngData.buffer.asUint8List();
+    if (pngBytes.isNotEmpty && pngBytes.length < bytes.length) {
+      return (bytes: pngBytes, mimeType: 'image/png');
+    }
+  } catch (_) {
+    // Keep original image bytes unchanged if codec downscaling is unsupported.
+  } finally {
+    decodedImage?.dispose();
+    probeCodec?.dispose();
+    resizedCodec?.dispose();
+  }
+  return (bytes: bytes, mimeType: mimeType);
+}
+
 Future<_PreparedHtmlExport> _buildPreparedHtml(
   Notebook notebook, {
   ImageStorage? imageStorage,
@@ -591,9 +663,12 @@ Future<_PreparedHtmlExport> _buildPreparedHtml(
       try {
         final bytes = await imageStorage.loadImageBytes(refId);
         if (bytes != null && bytes.isNotEmpty) {
-          final mime = _detectImageMimeType(bytes);
+          final detectedMime = _detectImageMimeType(bytes);
+          final optimized = embedAudioAsPlaceholders
+              ? await _compactCloudImageIfOversized(bytes, detectedMime)
+              : (bytes: bytes, mimeType: detectedMime);
           imageDataUriCache[refId] =
-              'data:$mime;base64,${base64Encode(bytes)}';
+              'data:${optimized.mimeType};base64,${base64Encode(optimized.bytes)}';
         } else {
           imageDataUriCache[refId] = null;
         }
@@ -625,7 +700,10 @@ Future<_PreparedHtmlExport> _buildPreparedHtml(
       }
       hasAnyPdfPage = true;
       final size = page.effectiveLogicalSize;
-      final renderDims = computePdfBackdropRenderDimensions(size);
+      final renderDims = _resolveHtmlPdfBackdropDimensions(
+        size,
+        embedAudioAsPlaceholders: embedAudioAsPlaceholders,
+      );
       final cacheKey =
           '${page.pdfDocumentId}::${page.pdfPageNumber}::${renderDims.width}x${renderDims.height}';
       if (pdfBackdropCache.containsKey(cacheKey)) {
@@ -785,7 +863,10 @@ Future<_PreparedHtmlExport> _buildPreparedHtml(
         for (final n in pageNotes) encodedAudioById[n.id]!,
       ];
       final size = page.effectiveLogicalSize;
-      final dims = computePdfBackdropRenderDimensions(size);
+      final dims = _resolveHtmlPdfBackdropDimensions(
+        size,
+        embedAudioAsPlaceholders: embedAudioAsPlaceholders,
+      );
       final pdfCacheKey = page.isPdfPage
           ? '${page.pdfDocumentId}::${page.pdfPageNumber}::${dims.width}x${dims.height}'
           : null;

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show MissingPluginException;
@@ -23,6 +24,16 @@ const String kDefaultSupabaseAnonKey =
 const String kDefaultReaderUrl = 'https://noteflow-reader.pages.dev';
 const String kCloudNotebooksTable = 'noteflow_cloud_notebooks';
 const String kCloudReaderBucket = 'noteflow-reader';
+const int kCloudStandardUploadMaxBytes = 5 * 1024 * 1024;
+const int kCloudTusChunkSizeBytes = 6 * 1024 * 1024;
+const int kCloudSupabaseFreeMaxObjectBytes = 50 * 1024 * 1024;
+const List<Duration> kDefaultCloudRetryBackoffs = <Duration>[
+  Duration(seconds: 1),
+  Duration(seconds: 2),
+  Duration(seconds: 4),
+];
+const Duration kDefaultCloudRequestTimeout = Duration(seconds: 45);
+const Duration kDefaultCloudUploadTimeout = Duration(seconds: 90);
 
 typedef AudioBytesReader = Future<Uint8List?> Function(AudioNote clip);
 typedef LocalFileBytesReader = Future<Uint8List?> Function(String path);
@@ -303,6 +314,11 @@ class CloudReaderSyncService extends ChangeNotifier {
   CloudReaderSyncService({
     http.Client? client,
     bool ownsClient = false,
+    this.clientFactory,
+    Future<void> Function(Duration delay)? retryDelay,
+    List<Duration> retryBackoffs = kDefaultCloudRetryBackoffs,
+    this.requestTimeout = kDefaultCloudRequestTimeout,
+    this.uploadTimeout = kDefaultCloudUploadTimeout,
     StorageBackend? stateBackend,
     this._stateStorageKey = 'noteflow_cloud_reader_sync_v1',
     AudioStorage? audioStorage,
@@ -322,6 +338,8 @@ class CloudReaderSyncService extends ChangeNotifier {
     this._autoPublishOnClose = true,
   })  : _client = client ?? http.Client(),
         _ownsClient = ownsClient || client == null,
+        _retryDelay = retryDelay ?? Future<void>.delayed,
+        _retryBackoffs = List<Duration>.unmodifiable(retryBackoffs),
         _stateBackend = stateBackend ?? _tryCreateDefaultStorageBackend(),
         _audioStorage = audioStorage ?? _tryCreateDefaultAudioStorage(),
         _fileBytesReader = fileBytesReader ?? platform.readLocalFileBytes,
@@ -354,6 +372,11 @@ class CloudReaderSyncService extends ChangeNotifier {
 
   final http.Client _client;
   final bool _ownsClient;
+  final http.Client Function()? clientFactory;
+  final Future<void> Function(Duration delay) _retryDelay;
+  final List<Duration> _retryBackoffs;
+  final Duration requestTimeout;
+  final Duration uploadTimeout;
   final StorageBackend? _stateBackend;
   final String _stateStorageKey;
   final AudioStorage? _audioStorage;
@@ -669,16 +692,19 @@ class CloudReaderSyncService extends ChangeNotifier {
 
     try {
       final uri = Uri.parse('$_supabaseUrl/auth/v1/token?grant_type=password');
-      final response = await _client.post(
-        uri,
-        headers: <String, String>{
-          'apikey': _supabaseAnonKey,
-          'Content-Type': 'application/json',
-        },
-        body: jsonEncode(<String, dynamic>{
-          'email': trimmedEmail,
-          'password': password,
-        }),
+      final response = await _runHttpWithRetries(
+        (http.Client client, Map<String, String> retryHeaders) => client.post(
+          uri,
+          headers: <String, String>{
+            ...retryHeaders,
+            'apikey': _supabaseAnonKey,
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode(<String, dynamic>{
+            'email': trimmedEmail,
+            'password': password,
+          }),
+        ),
       );
 
       final decoded = _tryDecodeJsonMap(response.body);
@@ -751,13 +777,16 @@ class CloudReaderSyncService extends ChangeNotifier {
 
         final uri =
             Uri.parse('$_supabaseUrl/auth/v1/token?grant_type=refresh_token');
-        final response = await _client.post(
-          uri,
-          headers: <String, String>{
-            'apikey': _supabaseAnonKey,
-            'Content-Type': 'application/json',
-          },
-          body: jsonEncode(<String, dynamic>{'refresh_token': refreshTok}),
+        final response = await _runHttpWithRetries(
+          (http.Client client, Map<String, String> retryHeaders) => client.post(
+            uri,
+            headers: <String, String>{
+              ...retryHeaders,
+              'apikey': _supabaseAnonKey,
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode(<String, dynamic>{'refresh_token': refreshTok}),
+          ),
         );
 
         final decoded = _tryDecodeJsonMap(response.body);
@@ -838,7 +867,7 @@ class CloudReaderSyncService extends ChangeNotifier {
             'apikey': _supabaseAnonKey,
             'Authorization': 'Bearer $previousToken',
           },
-        );
+        ).timeout(requestTimeout);
       } catch (_) {
         // Ignore network failure during logout after clearing local session.
       }
@@ -977,23 +1006,104 @@ class CloudReaderSyncService extends ChangeNotifier {
     return _accessToken;
   }
 
-  Future<http.Response> _sendAuthorized(
-    Future<http.Response> Function(String token) send,
-  ) async {
-    final token = await _ensureValidAccessToken();
-    if (token == null) {
-      throw _HttpApiException(401, 'Not signed in to Cloud Reader.');
-    }
+  bool get _shouldCreateFreshClientOnRetry =>
+      clientFactory != null || _ownsClient;
 
-    var response = await send(token);
-    if (response.statusCode == 401 && hasRefreshToken) {
-      final refreshed = await _refreshSessionInternal();
-      final nextToken = _accessToken;
-      if (refreshed && nextToken != null && nextToken.isNotEmpty) {
-        response = await send(nextToken);
+  http.Client _createRetryHttpClient() => (clientFactory ?? http.Client.new)();
+
+  static bool _isTransientStatusCode(int statusCode) =>
+      statusCode >= 500 && statusCode < 600;
+
+  static bool _isTransientNetworkError(Object error) {
+    if (error is http.ClientException || error is TimeoutException) {
+      return true;
+    }
+    final msg = error.toString().toLowerCase();
+    return msg.contains('socketexception') ||
+        msg.contains('connection reset') ||
+        msg.contains('errno = 54') ||
+        msg.contains('broken pipe') ||
+        msg.contains('connection closed') ||
+        msg.contains('connection aborted') ||
+        msg.contains('network is unreachable') ||
+        msg.contains('failed host lookup') ||
+        msg.contains('timed out') ||
+        msg.contains('handshakeexception') ||
+        msg.contains('httpexception');
+  }
+
+  Future<http.Response> _runHttpWithRetries(
+    Future<http.Response> Function(
+      http.Client client,
+      Map<String, String> retryHeaders,
+    ) attemptCall, {
+    Duration? timeout,
+    bool allowRetry = true,
+  }) async {
+    final effectiveTimeout = timeout ?? requestTimeout;
+    final maxRetries = allowRetry ? _retryBackoffs.length : 0;
+
+    for (var attempt = 0; attempt <= maxRetries; attempt++) {
+      if (attempt > 0) {
+        await _retryDelay(_retryBackoffs[attempt - 1]);
+      }
+
+      final useFreshClient = attempt > 0 && _shouldCreateFreshClientOnRetry;
+      final activeClient = useFreshClient ? _createRetryHttpClient() : _client;
+      final retryHeaders = attempt > 0
+          ? const <String, String>{'Connection': 'close'}
+          : const <String, String>{};
+
+      try {
+        final response = await attemptCall(activeClient, retryHeaders)
+            .timeout(effectiveTimeout);
+        if (_isTransientStatusCode(response.statusCode) &&
+            attempt < maxRetries) {
+          continue;
+        }
+        return response;
+      } catch (error) {
+        if (_isTransientNetworkError(error) && attempt < maxRetries) {
+          continue;
+        }
+        rethrow;
+      } finally {
+        if (useFreshClient) {
+          activeClient.close();
+        }
       }
     }
-    return response;
+    throw StateError('Unreachable retry loop termination.');
+  }
+
+  Future<http.Response> _sendAuthorized(
+    Future<http.Response> Function(
+      String token,
+      http.Client client,
+      Map<String, String> retryHeaders,
+    ) send, {
+    Duration? timeout,
+    bool allowRetry = true,
+  }) async {
+    return _runHttpWithRetries(
+      (http.Client activeClient, Map<String, String> retryHeaders) async {
+        final token = await _ensureValidAccessToken();
+        if (token == null) {
+          throw _HttpApiException(401, 'Not signed in to Cloud Reader.');
+        }
+        var response = await send(token, activeClient, retryHeaders);
+        if (response.statusCode == 401 && hasRefreshToken) {
+          final refreshed = await _refreshSessionInternal();
+          final nextToken = _accessToken;
+          if (refreshed && nextToken != null && nextToken.isNotEmpty) {
+            response = await send(nextToken, activeClient, retryHeaders);
+          }
+        }
+        return response;
+      },
+      timeout: timeout,
+      allowRetry: allowRetry,
+    );
   }
 
   String computeHashForNotebook(
@@ -1539,21 +1649,12 @@ class CloudReaderSyncService extends ChangeNotifier {
         continue;
       }
 
-      final uploadUri = _storageObjectUri(entry.storagePath);
-      final response = await _sendAuthorized(
-        (String token) => _client.post(
-          uploadUri,
-          headers: _buildAuthHeaders(
-            token,
-            extra: <String, String>{
-              'Content-Type': entry.mimeType,
-              'x-upsert': 'true',
-            },
-          ),
-          body: audioBytes,
-        ),
+      await _uploadStorageObject(
+        bytes: audioBytes,
+        storagePath: entry.storagePath,
+        contentType: entry.mimeType,
+        operation: 'audio clip upload',
       );
-      _ensureSuccessStatus(response, 'audio clip upload');
       _uploadedClipIds.add(entry.clipId);
       await _persistState();
     }
@@ -1572,21 +1673,12 @@ class CloudReaderSyncService extends ChangeNotifier {
     );
     final htmlPath = '$currentUserId/notebooks/${notebook.id}/index.html';
     final htmlBytes = Uint8List.fromList(utf8.encode(html));
-    final htmlUri = _storageObjectUri(htmlPath);
-    final htmlResponse = await _sendAuthorized(
-      (String token) => _client.post(
-        htmlUri,
-        headers: _buildAuthHeaders(
-          token,
-          extra: <String, String>{
-            'Content-Type': 'text/html; charset=utf-8',
-            'x-upsert': 'true',
-          },
-        ),
-        body: htmlBytes,
-      ),
+    await _uploadStorageObject(
+      bytes: htmlBytes,
+      storagePath: htmlPath,
+      contentType: 'text/html; charset=utf-8',
+      operation: 'notebook HTML upload',
     );
-    _ensureSuccessStatus(htmlResponse, 'notebook HTML upload');
 
     // 3. Upsert metadata row in public.noteflow_cloud_notebooks.
     final trimmedTitle = notebook.title.trim();
@@ -1608,11 +1700,13 @@ class CloudReaderSyncService extends ChangeNotifier {
       'updated_at': notebook.updatedAt.toUtc().toIso8601String(),
     };
     final upsertResponse = await _sendAuthorized(
-      (String token) => _client.post(
+      (String token, http.Client client, Map<String, String> retryHeaders) =>
+          client.post(
         upsertUri,
         headers: _buildAuthHeaders(
           token,
-          extra: const <String, String>{
+          extra: <String, String>{
+            ...retryHeaders,
             'Content-Type': 'application/json',
             'Prefer': 'resolution=merge-duplicates,return=minimal',
           },
@@ -1640,11 +1734,13 @@ class CloudReaderSyncService extends ChangeNotifier {
       '&notebook_id=eq.${Uri.encodeQueryComponent(notebookId)}',
     );
     final response = await _sendAuthorized(
-      (String token) => _client.patch(
+      (String token, http.Client client, Map<String, String> retryHeaders) =>
+          client.patch(
         patchUri,
         headers: _buildAuthHeaders(
           token,
-          extra: const <String, String>{
+          extra: <String, String>{
+            ...retryHeaders,
             'Content-Type': 'application/json',
             'Prefer': 'return=minimal',
           },
@@ -1690,9 +1786,10 @@ class CloudReaderSyncService extends ChangeNotifier {
       }
       final delObjUri = _storageObjectUri(path);
       final res = await _sendAuthorized(
-        (String token) => _client.delete(
+        (String token, http.Client client, Map<String, String> retryHeaders) =>
+            client.delete(
           delObjUri,
-          headers: _buildAuthHeaders(token),
+          headers: _buildAuthHeaders(token, extra: retryHeaders),
         ),
       );
       if (res.statusCode != 404) {
@@ -1706,11 +1803,15 @@ class CloudReaderSyncService extends ChangeNotifier {
       '&notebook_id=eq.${Uri.encodeQueryComponent(notebookId)}',
     );
     final rowRes = await _sendAuthorized(
-      (String token) => _client.delete(
+      (String token, http.Client client, Map<String, String> retryHeaders) =>
+          client.delete(
         delRowUri,
         headers: _buildAuthHeaders(
           token,
-          extra: const <String, String>{'Prefer': 'return=minimal'},
+          extra: <String, String>{
+            ...retryHeaders,
+            'Prefer': 'return=minimal',
+          },
         ),
       ),
     );
@@ -1766,6 +1867,267 @@ class CloudReaderSyncService extends ChangeNotifier {
   }
 
   Future<Uint8List?> readLocalClipFile(String path) => _fileBytesReader(path);
+
+  Future<void> _uploadStorageObject({
+    required Uint8List bytes,
+    required String storagePath,
+    required String contentType,
+    required String operation,
+  }) async {
+    final sizeLabel = _formatBytesInMb(bytes.length);
+    if (bytes.length > kCloudSupabaseFreeMaxObjectBytes) {
+      throw _HttpApiException(
+        413,
+        '$operation ($sizeLabel) exceeds Supabase Free tier\'s 50 MB per-object limit. '
+        'Reduce PDF pages/images or split the notebook before publishing.',
+      );
+    }
+
+    try {
+      if (bytes.length > kCloudStandardUploadMaxBytes) {
+        await _uploadViaTus(
+          bytes: bytes,
+          storagePath: storagePath,
+          contentType: contentType,
+          operation: operation,
+        );
+      } else {
+        await _uploadViaStandardEndpoint(
+          bytes: bytes,
+          storagePath: storagePath,
+          contentType: contentType,
+        );
+      }
+    } on _HttpApiException catch (error) {
+      if (error.message.contains(sizeLabel)) {
+        rethrow;
+      }
+      final limitHint = error.statusCode == 413 &&
+              !error.message.toLowerCase().contains('50 mb')
+          ? " — exceeds Supabase Free tier's 50 MB per-object limit."
+          : '';
+      throw _HttpApiException(
+        error.statusCode,
+        _redactSensitiveText(
+          '$operation ($sizeLabel) failed: ${error.message}$limitHint',
+        ),
+      );
+    } catch (error) {
+      throw _HttpApiException(
+        0,
+        _redactSensitiveText('$operation ($sizeLabel) failed: $error'),
+      );
+    }
+  }
+
+  Future<void> _uploadViaStandardEndpoint({
+    required Uint8List bytes,
+    required String storagePath,
+    required String contentType,
+  }) async {
+    final uploadUri = _storageObjectUri(storagePath);
+    final response = await _sendAuthorized(
+      (String token, http.Client client, Map<String, String> retryHeaders) =>
+          client.post(
+        uploadUri,
+        headers: _buildAuthHeaders(
+          token,
+          extra: <String, String>{
+            ...retryHeaders,
+            'Content-Type': contentType,
+            'x-upsert': 'true',
+          },
+        ),
+        body: bytes,
+      ),
+      timeout: uploadTimeout,
+    );
+    _ensureSuccessApiStatus(response);
+  }
+
+  Future<void> _uploadViaTus({
+    required Uint8List bytes,
+    required String storagePath,
+    required String contentType,
+    required String operation,
+  }) async {
+    final normalizedPath = _normalizeStoragePath(storagePath);
+    final createUri = _tusResumableBaseUri();
+    final metadataHeader = _encodeTusMetadata(<String, String>{
+      'bucketName': kCloudReaderBucket,
+      'objectName': normalizedPath,
+      'contentType': contentType,
+      'cacheControl': '3600',
+    });
+
+    final createResponse = await _sendAuthorized(
+      (String token, http.Client client, Map<String, String> retryHeaders) =>
+          client.post(
+        createUri,
+        headers: _buildAuthHeaders(
+          token,
+          extra: <String, String>{
+            ...retryHeaders,
+            'Tus-Resumable': '1.0.0',
+            'x-upsert': 'true',
+            'Upload-Length': '${bytes.length}',
+            'Upload-Metadata': metadataHeader,
+          },
+        ),
+      ),
+      timeout: uploadTimeout,
+    );
+    _ensureSuccessApiStatus(createResponse);
+
+    final rawLocation = createResponse.headers['location']?.trim();
+    if (rawLocation == null || rawLocation.isEmpty) {
+      throw _HttpApiException(
+        createResponse.statusCode,
+        'TUS upload session did not return a Location header.',
+      );
+    }
+    final chunkUri = _resolveTusUploadUri(createUri, rawLocation);
+
+    var offset = 0;
+    var conflictResyncCount = 0;
+    while (offset < bytes.length) {
+      final end = math.min(offset + kCloudTusChunkSizeBytes, bytes.length);
+      final chunkView = Uint8List.sublistView(bytes, offset, end);
+      final currentOffset = offset;
+
+      final patchResponse = await _sendAuthorized(
+        (String token, http.Client client, Map<String, String> retryHeaders) =>
+            client.patch(
+          chunkUri,
+          headers: _buildAuthHeaders(
+            token,
+            extra: <String, String>{
+              ...retryHeaders,
+              'Tus-Resumable': '1.0.0',
+              'Content-Type': 'application/offset+octet-stream',
+              'Upload-Offset': '$currentOffset',
+            },
+          ),
+          body: chunkView,
+        ),
+        timeout: uploadTimeout,
+      );
+
+      if (patchResponse.statusCode == 409 && conflictResyncCount < 2) {
+        conflictResyncCount++;
+        final serverOffset = await _probeTusServerOffset(chunkUri);
+        if (serverOffset != null &&
+            serverOffset > offset &&
+            serverOffset <= bytes.length) {
+          offset = serverOffset;
+          continue;
+        }
+      }
+
+      _ensureSuccessApiStatus(patchResponse);
+
+      final returnedOffsetRaw = patchResponse.headers['upload-offset']?.trim();
+      final returnedOffset =
+          returnedOffsetRaw != null ? int.tryParse(returnedOffsetRaw) : null;
+      if (returnedOffset != null &&
+          returnedOffset > offset &&
+          returnedOffset <= bytes.length) {
+        offset = returnedOffset;
+      } else {
+        offset = end;
+      }
+      conflictResyncCount = 0;
+    }
+  }
+
+  Future<int?> _probeTusServerOffset(Uri uploadUri) async {
+    final headResponse = await _sendAuthorized(
+      (String token, http.Client client, Map<String, String> retryHeaders) =>
+          client.head(
+        uploadUri,
+        headers: _buildAuthHeaders(
+          token,
+          extra: <String, String>{
+            ...retryHeaders,
+            'Tus-Resumable': '1.0.0',
+          },
+        ),
+      ),
+      timeout: uploadTimeout,
+    );
+    if (headResponse.statusCode < 200 || headResponse.statusCode >= 300) {
+      return null;
+    }
+    final raw = headResponse.headers['upload-offset']?.trim();
+    return raw == null ? null : int.tryParse(raw);
+  }
+
+  static String _formatBytesInMb(int byteLength) {
+    final mb = byteLength / (1024 * 1024);
+    return mb >= 1.0
+        ? '${mb.toStringAsFixed(1)} MB'
+        : '${mb.toStringAsFixed(2)} MB';
+  }
+
+  static String _encodeTusMetadata(Map<String, String> values) {
+    return values.entries
+        .map(
+          (MapEntry<String, String> entry) =>
+              '${entry.key} ${base64Encode(utf8.encode(entry.value))}',
+        )
+        .join(',');
+  }
+
+  Uri _tusResumableBaseUri() {
+    final base = Uri.parse(_supabaseUrl);
+    final hostLower = base.host.toLowerCase();
+    final directMatch =
+        RegExp(r'^([a-z0-9-]+)\.supabase\.co$').firstMatch(hostLower);
+    final targetHost = directMatch != null
+        ? '${directMatch.group(1)}.storage.supabase.co'
+        : base.host;
+    final cleanBasePath = base.path.replaceAll(RegExp(r'/+$'), '');
+    return base.replace(
+      host: targetHost,
+      path: '$cleanBasePath/storage/v1/upload/resumable',
+      query: null,
+      fragment: null,
+    );
+  }
+
+  Uri _resolveTusUploadUri(Uri createUri, String locationHeader) {
+    final resolved = locationHeader.contains('://') ||
+            locationHeader.startsWith('/')
+        ? createUri.resolve(locationHeader)
+        : Uri.parse('${createUri.toString().replaceAll(RegExp(r'/+$'), '')}/$locationHeader');
+    final allowedHosts = <String>{
+      createUri.host.toLowerCase(),
+      Uri.parse(_supabaseUrl).host.toLowerCase(),
+    };
+    if (!allowedHosts.contains(resolved.host.toLowerCase()) ||
+        resolved.scheme.toLowerCase() != createUri.scheme.toLowerCase()) {
+      throw _HttpApiException(
+        0,
+        'Rejected untrusted TUS Location host: ${resolved.host}',
+      );
+    }
+    return resolved;
+  }
+
+  void _ensureSuccessApiStatus(http.Response response) {
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      return;
+    }
+    final decoded = _tryDecodeJsonMap(response.body);
+    throw _HttpApiException(
+      response.statusCode,
+      _extractApiErrorMessage(
+        decoded,
+        response.statusCode,
+        response.reasonPhrase,
+      ),
+    );
+  }
 
   Uri _storageObjectUri(String objectPath) {
     final normalized = _normalizeStoragePath(objectPath);

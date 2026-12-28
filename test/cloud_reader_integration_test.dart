@@ -160,6 +160,7 @@ Future<NoteflowController> _createAppController(
     audioStorage: audio,
     imageStorage: images,
     notebookLookup: (String id) => controller.findNotebook(id),
+    retryDelay: (_) async {},
   );
   controller = NoteflowController(
     repository: repo,

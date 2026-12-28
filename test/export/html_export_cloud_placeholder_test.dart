@@ -226,4 +226,83 @@ void main() {
     expect(offlineHtml, contains('data:audio/mp4;base64,'));
     expect(offlineHtml, contains('data:audio/wav;base64,'));
   });
+
+  test('cloud placeholder mode caps PDF backdrop resolution cleanly while preserving colors, white ink, and vector SVG',
+      () async {
+    final offlineRenderDims = <({int w, int h})>[];
+    final cloudRenderDims = <({int w, int h})>[];
+
+    final nb = Notebook(
+      id: 'nb-cloud-trim',
+      title: 'Lecture Slides & Dark Ink',
+      coverColorValue: 0xFF1C1C1E,
+      createdAt: DateTime.utc(2026, 4, 2),
+      updatedAt: DateTime.utc(2026, 4, 2),
+      pages: <NotePage>[
+        NotePage(
+          id: 'dark-page',
+          index: 0,
+          paperColorValue: 0xFF1C1C1E,
+          template: PaperTemplate.grid,
+          layers: <NoteLayer>[
+            NoteLayer(
+              id: 'l-dark',
+              name: 'White Ink',
+              strokes: <Stroke>[
+                Stroke(
+                  id: 's-white',
+                  toolType: StrokeToolType.pen,
+                  colorValue: 0xFFFFFFFF,
+                  baseWidth: 3.0,
+                  points: const <StrokePoint>[
+                    StrokePoint(x: 24, y: 24, timestampMs: 0),
+                    StrokePoint(x: 180, y: 120, timestampMs: 12),
+                  ],
+                ),
+              ],
+            ),
+          ],
+        ),
+        NotePage(
+          id: 'pdf-slide',
+          index: 1,
+          pageSize: PageSize.a4,
+          pdfDocumentId: 'slide-deck-1',
+          pdfPageNumber: 1,
+        ),
+      ],
+    );
+
+    final offlineHtml = await buildNotebookHtmlString(
+      nb,
+      pdfPagePngRenderer: (_, _, int w, int h) async {
+        offlineRenderDims.add((w: w, h: h));
+        return _kSamplePngBytes;
+      },
+      embedAudioAsPlaceholders: false,
+    );
+
+    final cloudHtml = await buildNotebookHtmlString(
+      nb,
+      pdfPagePngRenderer: (_, _, int w, int h) async {
+        cloudRenderDims.add((w: w, h: h));
+        return _kSamplePngBytes;
+      },
+      embedAudioAsPlaceholders: true,
+    );
+
+    expect(offlineRenderDims.single, (w: 1190, h: 1684));
+    expect(cloudRenderDims.single, (w: 768, h: 1087));
+    expect(
+      cloudRenderDims.single.w * cloudRenderDims.single.h,
+      lessThan(offlineRenderDims.single.w * offlineRenderDims.single.h ~/ 2),
+    );
+
+    // Exact dark paper background, white ink vector SVG path, and PDF backdrop preserved.
+    expect(offlineHtml, contains('fill="#1c1c1e"'));
+    expect(cloudHtml, contains('fill="#1c1c1e"'));
+    expect(cloudHtml, contains('fill="#ffffff"'));
+    expect(cloudHtml, contains('<svg class="ink-layer"'));
+    expect(cloudHtml, contains('<img class="pdf-backdrop"'));
+  });
 }

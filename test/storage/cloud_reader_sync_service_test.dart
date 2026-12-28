@@ -604,7 +604,6 @@ void main() {
         );
       }
       if (failNextRequest) {
-        failNextRequest = false;
         return http.Response(
           jsonEncode(<String, dynamic>{
             'message':
@@ -629,6 +628,11 @@ void main() {
       client: mockClient,
       stateBackend: InMemoryStorageBackend(),
       audioStorage: audioStorage,
+      retryBackoffs: const <Duration>[
+        Duration.zero,
+        Duration.zero,
+        Duration.zero,
+      ],
     );
     addTearDown(service.dispose);
 
@@ -649,10 +653,12 @@ void main() {
       await service.publishNotebook(activeNb.copyWith(title: 'Modified')),
       isFalse,
     );
+    failNextRequest = false;
     expect(service.lastError, isNotNull);
     expect(service.lastError, isNot(contains('secret-tok-xyz')));
     expect(service.lastError, isNot(contains('abc123')));
     expect(service.lastError, contains('[REDACTED]'));
+    expect(service.lastError, contains('MB'));
 
     // Switching to user-2 clears user-1 uploadedClipIds and hashes so clip-1 uploads to user-2.
     currentUser = 'user-2';
@@ -666,4 +672,426 @@ void main() {
       contains('/storage/v1/object/noteflow-reader/user-2/audio/clip-1.m4a'),
     );
   });
+
+  test(
+      'standard upload retries transient SocketException (errno = 54) and 5xx with fresh clients, Connection: close, and backoff schedule',
+      () async {
+    final recordedDelays = <Duration>[];
+    final attempts = <({
+      int clientId,
+      String method,
+      String path,
+      String? connectionHeader,
+    })>[];
+    var createdClients = 0;
+    var closedClients = 0;
+    var uploadAttempt = 0;
+
+    http.Client buildClient(int id) {
+      late final http.Client inner;
+      inner = MockClient((http.Request req) async {
+        if (req.url.path.endsWith('/auth/v1/token')) {
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'access_token': 'user-jwt-retry',
+              'refresh_token': 'refresh-retry',
+              'expires_in': 3600,
+              'user': <String, dynamic>{
+                'id': 'u-retry',
+                'email': 'retry@example.com',
+              },
+            }),
+            200,
+          );
+        }
+        attempts.add((
+          clientId: id,
+          method: req.method,
+          path: req.url.path,
+          connectionHeader: req.headers['Connection'],
+        ));
+        if (req.url.path.contains('/storage/v1/object/') &&
+            req.url.path.endsWith('/index.html')) {
+          uploadAttempt++;
+          if (uploadAttempt == 1) {
+            throw http.ClientException(
+              'SocketException: Connection reset by peer (OS Error: Connection reset by peer, errno = 54)',
+              req.url,
+            );
+          }
+          if (uploadAttempt == 2) {
+            throw const SocketException(
+              'Connection reset by peer',
+              osError: OSError('Connection reset by peer', 54),
+            );
+          }
+          if (uploadAttempt == 3) {
+            return http.Response('Upstream 502 Bad Gateway', 502);
+          }
+          return http.Response('', 200);
+        }
+        return http.Response('', 200);
+      });
+      return _TrackingClientWrapper(
+        inner,
+        onClose: () => closedClients++,
+      );
+    }
+
+    final service = CloudReaderSyncService(
+      client: buildClient(0),
+      clientFactory: () {
+        createdClients++;
+        return buildClient(createdClients);
+      },
+      retryDelay: (Duration delay) async {
+        recordedDelays.add(delay);
+      },
+      stateBackend: InMemoryStorageBackend(),
+    );
+    addTearDown(service.dispose);
+
+    await service.signIn('retry@example.com', 'pw');
+    final nb = _buildNotebook(audioNotes: const <AudioNote>[]);
+    expect(await service.publishNotebook(nb), isTrue);
+
+    // 1 initial attempt (client 0) + 3 retries (fresh clients 1, 2, 3) with 1s, 2s, 4s backoff.
+    expect(uploadAttempt, 4);
+    expect(createdClients, 3);
+    expect(closedClients, 3);
+    expect(
+      recordedDelays,
+      const <Duration>[
+        Duration(seconds: 1),
+        Duration(seconds: 2),
+        Duration(seconds: 4),
+      ],
+    );
+
+    final htmlAttempts =
+        attempts.where((a) => a.path.endsWith('/index.html')).toList();
+    expect(htmlAttempts, hasLength(4));
+    expect(htmlAttempts[0].clientId, 0);
+    expect(htmlAttempts[0].connectionHeader, isNull);
+    expect(htmlAttempts[1].clientId, 1);
+    expect(htmlAttempts[1].connectionHeader, 'close');
+    expect(htmlAttempts[2].clientId, 2);
+    expect(htmlAttempts[2].connectionHeader, 'close');
+    expect(htmlAttempts[3].clientId, 3);
+    expect(htmlAttempts[3].connectionHeader, 'close');
+  });
+
+  test(
+      'payloads > 5 MB use direct storage host TUS POST + chunked PATCH (6 MB chunks), retry dropped chunk, and reconstruct exact bytes',
+      () async {
+    final recordedCalls = <_RecordedCall>[];
+    final patchedChunks = <int, Uint8List>{};
+    var chunk2DroppedOnce = false;
+    final delays = <Duration>[];
+
+    final mockClient = MockClient((http.Request req) async {
+      recordedCalls.add(
+        _RecordedCall(
+          method: req.method,
+          url: req.url,
+          headers: Map<String, String>.from(req.headers),
+          bodyBytes: Uint8List.fromList(req.bodyBytes),
+        ),
+      );
+      if (req.url.path.endsWith('/auth/v1/token')) {
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'access_token': 'user-jwt-tus',
+            'refresh_token': 'refresh-tus',
+            'expires_in': 3600,
+            'user': <String, dynamic>{
+              'id': 'u-tus',
+              'email': 'tus@example.com',
+            },
+          }),
+          200,
+        );
+      }
+      if (req.method == 'POST' &&
+          req.url.path == '/storage/v1/upload/resumable') {
+        return http.Response(
+          '',
+          201,
+          headers: <String, String>{
+            'location':
+                'https://myprojref.storage.supabase.co/storage/v1/upload/resumable/upload-sess-99',
+          },
+        );
+      }
+      if (req.method == 'PATCH' &&
+          req.url.path == '/storage/v1/upload/resumable/upload-sess-99') {
+        final offset = int.parse(req.headers['Upload-Offset']!);
+        if (offset == kCloudTusChunkSizeBytes && !chunk2DroppedOnce) {
+          chunk2DroppedOnce = true;
+          throw const SocketException(
+            'Connection reset by peer',
+            osError: OSError('Connection reset by peer', 54),
+          );
+        }
+        patchedChunks[offset] = Uint8List.fromList(req.bodyBytes);
+        return http.Response(
+          '',
+          204,
+          headers: <String, String>{
+            'upload-offset': '${offset + req.bodyBytes.length}',
+          },
+        );
+      }
+      return http.Response('', 200);
+    });
+
+    // > 6 MB (6 MB + 512 KB) audio clip -> triggers TUS multi-chunk flow.
+    final largeAudio = Uint8List(kCloudTusChunkSizeBytes + 512 * 1024);
+    for (var i = 0; i < largeAudio.length; i++) {
+      largeAudio[i] = i % 251;
+    }
+
+    final audioStorage = InMemoryAudioStorage();
+    await audioStorage.saveAudioBytes(
+      'clip-large',
+      largeAudio,
+      mimeType: 'audio/mp4',
+    );
+
+    final service = CloudReaderSyncService(
+      client: mockClient,
+      supabaseUrl: 'https://myprojref.supabase.co',
+      stateBackend: InMemoryStorageBackend(),
+      audioStorage: audioStorage,
+      retryDelay: (Duration d) async => delays.add(d),
+    );
+    addTearDown(service.dispose);
+
+    await service.signIn('tus@example.com', 'pw');
+    final nb = _buildNotebook(
+      audioNotes: <AudioNote>[
+        AudioNote(
+          id: 'clip-large',
+          title: 'Long Lecture',
+          createdAt: DateTime.utc(2026, 6, 1),
+          durationMs: 600000,
+          mimeType: 'audio/mp4',
+          pageId: 'p1',
+        ),
+      ],
+    );
+
+    expect(await service.publishNotebook(nb), isTrue);
+
+    // Confirm >5 MB audio used TUS endpoint on direct storage host and NOT standard /object/ endpoint.
+    expect(
+      recordedCalls.any(
+        (c) => c.url.path.contains('/storage/v1/object/noteflow-reader/u-tus/audio/'),
+      ),
+      isFalse,
+    );
+
+    final tusInit = recordedCalls.singleWhere(
+      (c) =>
+          c.method == 'POST' &&
+          c.url.toString() ==
+              'https://myprojref.storage.supabase.co/storage/v1/upload/resumable',
+    );
+    expect(tusInit.headers['Tus-Resumable'], '1.0.0');
+    expect(tusInit.headers['x-upsert'], 'true');
+    expect(tusInit.headers['Upload-Length'], '${largeAudio.length}');
+    expect(tusInit.headers['Authorization'], 'Bearer user-jwt-tus');
+
+    // Decode Upload-Metadata base64 pairs.
+    final decodedMeta = <String, String>{};
+    for (final pair in tusInit.headers['Upload-Metadata']!.split(',')) {
+      final parts = pair.trim().split(' ');
+      expect(parts, hasLength(2));
+      decodedMeta[parts[0]] = utf8.decode(base64Decode(parts[1]));
+    }
+    expect(decodedMeta, <String, String>{
+      'bucketName': kCloudReaderBucket,
+      'objectName': 'u-tus/audio/clip-large.m4a',
+      'contentType': 'audio/mp4',
+      'cacheControl': '3600',
+    });
+
+    // Chunk 1 sent once, Chunk 2 dropped once with errno=54 then retried cleanly.
+    final patches = recordedCalls.where((c) => c.method == 'PATCH').toList();
+    expect(patches, hasLength(3));
+    expect(patches[0].headers['Upload-Offset'], '0');
+    expect(
+      patches[0].headers['Content-Type'],
+      'application/offset+octet-stream',
+    );
+    expect(patches[0].headers['Tus-Resumable'], '1.0.0');
+    expect(patches[1].headers['Upload-Offset'], '$kCloudTusChunkSizeBytes');
+    expect(patches[2].headers['Upload-Offset'], '$kCloudTusChunkSizeBytes');
+    expect(patches[2].headers['Connection'], 'close');
+    expect(delays, const <Duration>[Duration(seconds: 1)]);
+
+    // Reconstructed bytes match input identically.
+    final reassembled = BytesBuilder()
+      ..add(patchedChunks[0]!)
+      ..add(patchedChunks[kCloudTusChunkSizeBytes]!);
+    expect(reassembled.toBytes(), equals(largeAudio));
+
+    // Also verify large HTML (>5 MB) routes through TUS on custom fallback host cleanly.
+    recordedCalls.clear();
+    final customHostService = CloudReaderSyncService(
+      client: MockClient((http.Request req) async {
+        recordedCalls.add(
+          _RecordedCall(
+            method: req.method,
+            url: req.url,
+            headers: Map<String, String>.from(req.headers),
+            bodyBytes: Uint8List.fromList(req.bodyBytes),
+          ),
+        );
+        if (req.url.path.endsWith('/auth/v1/token')) {
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'access_token': 'jwt-custom',
+              'refresh_token': 'ref-custom',
+              'expires_in': 3600,
+              'user': <String, dynamic>{'id': 'u-custom', 'email': 'c@x.com'},
+            }),
+            200,
+          );
+        }
+        if (req.method == 'POST' &&
+            req.url.path == '/storage/v1/upload/resumable') {
+          return http.Response(
+            '',
+            201,
+            headers: const <String, String>{
+              'location': '/storage/v1/upload/resumable/custom-id',
+            },
+          );
+        }
+        return http.Response('', 204);
+      }),
+      supabaseUrl: 'http://localhost:54321',
+      stateBackend: InMemoryStorageBackend(),
+      retryDelay: (_) async {},
+    );
+    addTearDown(customHostService.dispose);
+    await customHostService.signIn('c@x.com', 'pw');
+
+    final hugeText = 'X' * (kCloudStandardUploadMaxBytes + 128 * 1024);
+    final bigHtmlNb = _buildNotebook(audioNotes: const <AudioNote>[]).copyWith(
+      pages: <NotePage>[
+        NotePage(
+          id: 'p-big',
+          index: 0,
+          textBoxes: <PageTextBox>[
+            PageTextBox(id: 'tb-huge', text: hugeText, x: 10, y: 10),
+          ],
+        ),
+      ],
+    );
+    expect(await customHostService.publishNotebook(bigHtmlNb), isTrue);
+    expect(
+      recordedCalls.any(
+        (c) =>
+            c.method == 'POST' &&
+            c.url.toString() == 'http://localhost:54321/storage/v1/upload/resumable',
+      ),
+      isTrue,
+    );
+    expect(
+      recordedCalls.any(
+        (c) =>
+            c.method == 'PATCH' &&
+            c.url.toString() ==
+                'http://localhost:54321/storage/v1/upload/resumable/custom-id',
+      ),
+      isTrue,
+    );
+  });
+
+  test('reports payload size in MB and clearly flags files exceeding Supabase 50 MB Free tier limit',
+      () async {
+    var uploadCalls = 0;
+    final audioStorage = InMemoryAudioStorage();
+    final overLimitAudio = Uint8List(kCloudSupabaseFreeMaxObjectBytes + 256 * 1024);
+    await audioStorage.saveAudioBytes(
+      'clip-50mb',
+      overLimitAudio,
+      mimeType: 'audio/mp4',
+    );
+
+    final mockClient = MockClient((http.Request req) async {
+      if (req.url.path.endsWith('/auth/v1/token')) {
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'access_token': 'jwt-limit',
+            'refresh_token': 'ref-limit',
+            'expires_in': 3600,
+            'user': <String, dynamic>{'id': 'u-limit', 'email': 'l@x.com'},
+          }),
+          200,
+        );
+      }
+      uploadCalls++;
+      throw const SocketException(
+        'Connection reset by peer',
+        osError: OSError('Connection reset by peer', 54),
+      );
+    });
+
+    final service = CloudReaderSyncService(
+      client: mockClient,
+      stateBackend: InMemoryStorageBackend(),
+      audioStorage: audioStorage,
+      retryDelay: (_) async {},
+    );
+    addTearDown(service.dispose);
+    await service.signIn('l@x.com', 'pw');
+
+    // Case 1: > 50 MB object fails upfront with MB size & 50 MB Free tier limit notice.
+    final overLimitNb = _buildNotebook(
+      id: 'nb-over-50',
+      audioNotes: <AudioNote>[
+        AudioNote(
+          id: 'clip-50mb',
+          title: 'Too Long Audio',
+          createdAt: DateTime.utc(2026, 6, 1),
+          durationMs: 1800000,
+          mimeType: 'audio/mp4',
+          pageId: 'p1',
+        ),
+      ],
+    );
+    expect(await service.publishNotebook(overLimitNb), isFalse);
+    expect(uploadCalls, 0);
+    expect(service.lastError, contains('50.3 MB'));
+    expect(service.lastError, contains('50 MB'));
+    expect(service.lastError, contains('Free tier'));
+
+    // Case 2: Standard upload failure reports payload size in MB alongside error.
+    final smallNb = _buildNotebook(id: 'nb-small', audioNotes: const <AudioNote>[]);
+    expect(await service.publishNotebook(smallNb), isFalse);
+    expect(uploadCalls, 4);
+    expect(service.lastError, contains('MB)'));
+    expect(service.lastError, contains('Connection reset by peer'));
+  });
+}
+
+class _TrackingClientWrapper extends http.BaseClient {
+  _TrackingClientWrapper(this._inner, {required this.onClose});
+
+  final http.Client _inner;
+  final void Function() onClose;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) {
+    return _inner.send(request);
+  }
+
+  @override
+  void close() {
+    onClose();
+    _inner.close();
+  }
 }
