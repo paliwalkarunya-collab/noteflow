@@ -5,17 +5,34 @@ import 'package:uuid/uuid.dart';
 
 import '../core/theme/app_theme_tokens.dart';
 import '../features/editor/ink/lasso_engine.dart';
+import '../features/export/html_export_service.dart'
+    show buildCloudAudioStoragePath;
 import '../models/models.dart';
 import '../storage/audio_storage.dart';
 import '../storage/audio_storage_factory.dart';
+import '../storage/cloud_reader_sync_service.dart';
 import '../storage/drive_sync_service.dart';
 import '../storage/image_storage.dart';
 import '../storage/image_storage_factory.dart';
+import '../storage/in_memory_storage_backend.dart';
 import '../storage/notebook_repository.dart';
 import '../storage/pdf_storage.dart';
 import '../storage/pdf_storage_factory.dart';
 
 enum LibraryFilterType { all, pinned, folder, tag, trash }
+
+@immutable
+class CloudReaderFeedback {
+  const CloudReaderFeedback({
+    required this.sequence,
+    required this.message,
+    this.isOfflineOrError = false,
+  });
+
+  final int sequence;
+  final String message;
+  final bool isOfflineOrError;
+}
 
 class NoteflowController extends ChangeNotifier {
   NoteflowController({
@@ -24,6 +41,7 @@ class NoteflowController extends ChangeNotifier {
     AudioStorage? audioStorage,
     ImageStorage? imageStorage,
     DriveSyncService? driveSyncService,
+    CloudReaderSyncService? cloudReaderSyncService,
     Uuid? uuid,
   })  : _pdfStorage = pdfStorage ?? createDefaultPdfStorage(),
         _audioStorage = audioStorage ?? createDefaultAudioStorage(),
@@ -32,6 +50,22 @@ class NoteflowController extends ChangeNotifier {
     _driveSyncService = driveSyncService ??
         DriveSyncService(imageStorage: _imageStorage, ownsClient: true);
     _driveSyncService.addListener(_onDriveSyncChanged);
+    _cloudReaderSyncService = cloudReaderSyncService ??
+        CloudReaderSyncService(
+          stateBackend: switch (repository) {
+            final LocalNotebookRepository localRepo
+                when !localRepo.usesCustomBackend =>
+              null,
+            _ => InMemoryStorageBackend(),
+          },
+          audioStorage: _audioStorage,
+          imageStorage: _imageStorage,
+          pdfStorage: _pdfStorage,
+          folderNameResolver: _resolveFolderNameById,
+          notebookLookup: findNotebook,
+          ownsClient: true,
+        );
+    _cloudReaderSyncService.addListener(_onCloudReaderSyncChanged);
   }
 
   final NotebookRepository repository;
@@ -39,12 +73,24 @@ class NoteflowController extends ChangeNotifier {
   final AudioStorage _audioStorage;
   final ImageStorage _imageStorage;
   late final DriveSyncService _driveSyncService;
+  late final CloudReaderSyncService _cloudReaderSyncService;
   final Uuid _uuid;
 
   PdfStorage get pdfStorage => _pdfStorage;
   AudioStorage get audioStorage => _audioStorage;
   ImageStorage get imageStorage => _imageStorage;
   DriveSyncService get driveSyncService => _driveSyncService;
+  CloudReaderSyncService get cloudReaderSyncService => _cloudReaderSyncService;
+
+  final ValueNotifier<CloudReaderFeedback?> cloudReaderFeedbackNotifier =
+      ValueNotifier<CloudReaderFeedback?>(null);
+  int _cloudFeedbackSeq = 0;
+
+  final Set<String> _dirtyCloudReaderNotebookIds = <String>{};
+  bool isNotebookDirtyForCloudReader(String notebookId) =>
+      _dirtyCloudReaderNotebookIds.contains(notebookId);
+  Set<String> get dirtyCloudReaderNotebookIds =>
+      Set<String>.unmodifiable(_dirtyCloudReaderNotebookIds);
 
   List<Notebook> _notebooks = <Notebook>[];
   List<NoteFolder> _folders = <NoteFolder>[];
@@ -146,6 +192,7 @@ class NoteflowController extends ChangeNotifier {
   Future<void> initialize() async {
     _isLoading = true;
     try {
+      await _cloudReaderSyncService.initialize();
       final snapshot = await repository.loadWorkspace();
       _notebooks = List<Notebook>.from(snapshot.notebooks);
       _folders = List<NoteFolder>.from(snapshot.folders);
@@ -170,6 +217,15 @@ class NoteflowController extends ChangeNotifier {
           : snapshot.settings.copyWith(openNotebookIds: validTabs);
       if (purged > 0 || tabsChanged) {
         repository.scheduleSave(_currentSnapshot());
+      }
+      if (_cloudReaderSyncService.isAuthenticated &&
+          _cloudReaderSyncService.pendingQueue.isNotEmpty) {
+        unawaited(
+          _cloudReaderSyncService.flushPendingQueue(
+            notebookLookup: findNotebook,
+            folderNameLookup: _resolveFolderNameById,
+          ),
+        );
       }
     } finally {
       _isLoading = false;
@@ -298,11 +354,15 @@ class NoteflowController extends ChangeNotifier {
 
   void closeOpenNotebookTab(String notebookId) {
     if (_openNotebookIds.remove(notebookId)) {
+      publishNotebookOnCloseIfDirty(notebookId);
       _syncOpenTabsToSettings();
     }
   }
 
   void closeOtherOpenNotebookTabs(String keepNotebookId) {
+    final closedIds = _openNotebookIds
+        .where((String id) => id != keepNotebookId)
+        .toList(growable: false);
     final next = _openNotebookIds
         .where((String id) => id == keepNotebookId)
         .toList();
@@ -312,6 +372,9 @@ class NoteflowController extends ChangeNotifier {
     _openNotebookIds
       ..clear()
       ..addAll(next);
+    for (final closedId in closedIds) {
+      publishNotebookOnCloseIfDirty(closedId);
+    }
     _syncOpenTabsToSettings();
   }
 
@@ -319,7 +382,11 @@ class NoteflowController extends ChangeNotifier {
     if (_openNotebookIds.isEmpty) {
       return;
     }
+    final closedIds = List<String>.from(_openNotebookIds);
     _openNotebookIds.clear();
+    for (final closedId in closedIds) {
+      publishNotebookOnCloseIfDirty(closedId);
+    }
     _syncOpenTabsToSettings();
   }
 
@@ -358,12 +425,27 @@ class NoteflowController extends ChangeNotifier {
     return notebook;
   }
 
+  String? _resolveFolderNameById(String? folderId) {
+    if (folderId == null) {
+      return null;
+    }
+    for (final folder in _folders) {
+      if (folder.id == folderId) {
+        return folder.name;
+      }
+    }
+    return null;
+  }
+
   void updateNotebook(Notebook updated) {
     final index = _notebooks.indexWhere((Notebook n) => n.id == updated.id);
     if (index == -1) {
       return;
     }
     _notebooks[index] = updated.copyWith(updatedAt: DateTime.now());
+    if (_openNotebookIds.contains(updated.id) && !updated.isTrashed) {
+      _dirtyCloudReaderNotebookIds.add(updated.id);
+    }
     _driveSyncService.queueNotebookSync(
       updated.id,
       settingsProvider: () => _settings,
@@ -371,6 +453,120 @@ class NoteflowController extends ChangeNotifier {
       isBusy: () => _isWritingActive,
     );
     _persistAndNotify();
+  }
+
+  /// Close-only Cloud Web Reader publish hook: NEVER called during active writing
+  /// or timers inside an open editor; atomically consumes the per-notebook
+  /// dirty flag and publishes in the background only if modified since last sync.
+  void publishNotebookOnCloseIfDirty(String notebookId) {
+    if (_disposed) {
+      return;
+    }
+    final wasDirty = _dirtyCloudReaderNotebookIds.remove(notebookId);
+    if (!wasDirty) {
+      return;
+    }
+    if (!_cloudReaderSyncService.isAuthenticated ||
+        !_cloudReaderSyncService.autoPublishOnClose) {
+      return;
+    }
+    final nb = findNotebook(notebookId);
+    if (nb == null || nb.isTrashed) {
+      return;
+    }
+    final folderName = _resolveFolderNameById(nb.folderId);
+    final previousHash = _cloudReaderSyncService.lastPublishedHashes[nb.id];
+    final nextHash = _cloudReaderSyncService.computeHashForNotebook(
+      nb,
+      folderName: folderName,
+    );
+    if (previousHash == nextHash) {
+      return;
+    }
+    unawaited(() async {
+      final ok = await _cloudReaderSyncService.publishNotebook(
+        nb,
+        folderName: folderName,
+      );
+      if (_disposed) {
+        return;
+      }
+      final title =
+          nb.title.trim().isEmpty ? 'Untitled Notebook' : nb.title.trim();
+      if (ok) {
+        cloudReaderFeedbackNotifier.value = CloudReaderFeedback(
+          sequence: ++_cloudFeedbackSeq,
+          message: 'Published "$title" to Web Reader',
+        );
+      } else if (_cloudReaderSyncService.pendingQueue.isNotEmpty) {
+        cloudReaderFeedbackNotifier.value = CloudReaderFeedback(
+          sequence: ++_cloudFeedbackSeq,
+          message: 'Saved locally — queued "$title" for Web Reader retry',
+          isOfflineOrError: true,
+        );
+      }
+    }());
+  }
+
+  Future<bool> publishAllToCloudReaderNow() async {
+    final active = activeNotebooks;
+    final ok = await _cloudReaderSyncService.publishAll(
+      active,
+      folderNameLookup: _resolveFolderNameById,
+    );
+    if (ok) {
+      _dirtyCloudReaderNotebookIds.clear();
+    }
+    return ok;
+  }
+
+  void _syncCloudTrashIfConnected(String notebookId, bool isTrashed) {
+    if (_disposed) {
+      return;
+    }
+    if (_cloudReaderSyncService.isAuthenticated ||
+        _cloudReaderSyncService.hasRefreshToken ||
+        _cloudReaderSyncService.lastPublishedHashes.containsKey(notebookId)) {
+      unawaited(_cloudReaderSyncService.syncTrashState(notebookId, isTrashed));
+    }
+  }
+
+  void _deleteCloudNotebookIfConnected(
+    Notebook removed,
+    Set<String> stillReferencedAudioIds,
+  ) {
+    if (_disposed) {
+      return;
+    }
+    final hasCloudState = _cloudReaderSyncService.isAuthenticated ||
+        _cloudReaderSyncService.hasRefreshToken ||
+        _cloudReaderSyncService.lastPublishedHashes.containsKey(removed.id);
+    if (!hasCloudState) {
+      return;
+    }
+    final uid = _cloudReaderSyncService.userId;
+    final orphanedPaths = <String>[
+      if (uid != null && uid.isNotEmpty)
+        for (final note in removed.audioNotes)
+          if (!stillReferencedAudioIds.contains(note.id))
+            buildCloudAudioStoragePath(
+              userId: uid,
+              clipId: note.id,
+              mimeType: note.mimeType,
+            ),
+    ];
+    unawaited(
+      _cloudReaderSyncService.deleteCloudNotebook(
+        removed.id,
+        clipStoragePaths: orphanedPaths,
+      ),
+    );
+  }
+
+  void _onCloudReaderSyncChanged() {
+    if (!_disposed) {
+      notifyListeners();
+    }
   }
 
   void _onDriveSyncChanged() {
@@ -440,11 +636,13 @@ class NoteflowController extends ChangeNotifier {
     }
     final ts = (now ?? DateTime.now()).toUtc();
     _notebooks[targetIndex] = _notebooks[targetIndex].copyWith(deletedAt: ts);
+    _dirtyCloudReaderNotebookIds.remove(notebookId);
     if (_openNotebookIds.remove(notebookId)) {
       _settings = _settings.copyWith(
         openNotebookIds: List<String>.unmodifiable(_openNotebookIds),
       );
     }
+    _syncCloudTrashIfConnected(notebookId, true);
     _persistAndNotify();
     return true;
   }
@@ -455,17 +653,18 @@ class NoteflowController extends ChangeNotifier {
       return 0;
     }
     final ts = (now ?? DateTime.now()).toUtc();
-    var moved = 0;
+    final movedIds = <String>[];
     _notebooks = _notebooks.map((Notebook notebook) {
       if (!notebookIds.contains(notebook.id) || notebook.isTrashed) {
         return notebook;
       }
-      moved++;
+      movedIds.add(notebook.id);
       return notebook.copyWith(deletedAt: ts);
     }).toList();
-    if (moved == 0) {
+    if (movedIds.isEmpty) {
       return 0;
     }
+    _dirtyCloudReaderNotebookIds.removeAll(movedIds);
     final prevLen = _openNotebookIds.length;
     _openNotebookIds.removeWhere((String id) => notebookIds.contains(id));
     if (_openNotebookIds.length != prevLen) {
@@ -473,8 +672,11 @@ class NoteflowController extends ChangeNotifier {
         openNotebookIds: List<String>.unmodifiable(_openNotebookIds),
       );
     }
+    for (final movedId in movedIds) {
+      _syncCloudTrashIfConnected(movedId, true);
+    }
     _persistAndNotify();
-    return moved;
+    return movedIds.length;
   }
 
   /// Restores [notebookId] from Trash. If its original folder no longer exists,
@@ -491,6 +693,7 @@ class NoteflowController extends ChangeNotifier {
       clearDeletedAt: true,
       clearFolderId: folderMissing,
     );
+    _syncCloudTrashIfConnected(notebookId, false);
     _persistAndNotify();
     return true;
   }
@@ -503,6 +706,7 @@ class NoteflowController extends ChangeNotifier {
       return;
     }
     final removed = _notebooks.removeAt(targetIndex);
+    _dirtyCloudReaderNotebookIds.remove(notebookId);
     if (_openNotebookIds.remove(notebookId)) {
       _settings = _settings.copyWith(
         openNotebookIds: List<String>.unmodifiable(_openNotebookIds),
@@ -518,9 +722,14 @@ class NoteflowController extends ChangeNotifier {
       for (final p in removed.pages)
         for (final img in p.images) img.imageRefId,
     };
+    final remainingAudioIds = <String>{
+      for (final nb in _notebooks)
+        for (final a in nb.audioNotes) a.id,
+    };
     _cleanupOrphanedPdfIds(candidatePdfIds);
     _cleanupOrphanedAudioIds(candidateAudioIds);
     cleanupOrphanedImages(candidateImageIds);
+    _deleteCloudNotebookIfConnected(removed, remainingAudioIds);
     _persistAndNotify();
   }
 
@@ -701,11 +910,11 @@ class NoteflowController extends ChangeNotifier {
     final candidatePdfIds = <String>{};
     final candidateAudioIds = <String>{};
     final candidateImageIds = <String>{};
+    final removedNotebooks = <Notebook>[];
     final remaining = <Notebook>[];
-    var removedCount = 0;
     for (final notebook in _notebooks) {
       if (notebookIds.contains(notebook.id)) {
-        removedCount++;
+        removedNotebooks.add(notebook);
         for (final page in notebook.pages) {
           final pdfId = page.pdfDocumentId;
           if (pdfId != null) {
@@ -722,10 +931,13 @@ class NoteflowController extends ChangeNotifier {
         remaining.add(notebook);
       }
     }
-    if (removedCount == 0) {
+    if (removedNotebooks.isEmpty) {
       return 0;
     }
     _notebooks = remaining;
+    _dirtyCloudReaderNotebookIds.removeAll(
+      removedNotebooks.map((Notebook n) => n.id),
+    );
     final prevLen = _openNotebookIds.length;
     _openNotebookIds.removeWhere((String id) => notebookIds.contains(id));
     if (_openNotebookIds.length != prevLen) {
@@ -733,10 +945,17 @@ class NoteflowController extends ChangeNotifier {
         openNotebookIds: List<String>.unmodifiable(_openNotebookIds),
       );
     }
+    final remainingAudioIds = <String>{
+      for (final nb in _notebooks)
+        for (final a in nb.audioNotes) a.id,
+    };
     _cleanupOrphanedPdfIds(candidatePdfIds);
     _cleanupOrphanedAudioIds(candidateAudioIds);
     cleanupOrphanedImages(candidateImageIds);
-    return removedCount;
+    for (final removed in removedNotebooks) {
+      _deleteCloudNotebookIfConnected(removed, remainingAudioIds);
+    }
+    return removedNotebooks.length;
   }
 
   void bulkDeleteNotebooks(Set<String> notebookIds) {
@@ -1372,6 +1591,9 @@ class NoteflowController extends ChangeNotifier {
     _disposed = true;
     _driveSyncService.removeListener(_onDriveSyncChanged);
     _driveSyncService.dispose();
+    _cloudReaderSyncService.removeListener(_onCloudReaderSyncChanged);
+    _cloudReaderSyncService.dispose();
+    cloudReaderFeedbackNotifier.dispose();
     repository.dispose();
     super.dispose();
   }

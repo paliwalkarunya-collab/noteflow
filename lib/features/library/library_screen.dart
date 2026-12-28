@@ -48,10 +48,16 @@ class _LibraryScreenState extends State<LibraryScreen> {
   bool _isImportingBackup = false;
   bool _isSelectionMode = false;
   final Set<String> _selectedIds = <String>{};
+  int _lastCloudFeedbackSeq = 0;
 
   @override
   void initState() {
     super.initState();
+    _lastCloudFeedbackSeq =
+        widget.controller.cloudReaderFeedbackNotifier.value?.sequence ?? 0;
+    widget.controller.cloudReaderFeedbackNotifier.addListener(
+      _onCloudReaderFeedback,
+    );
     _searchController = TextEditingController(
       text: widget.controller.searchQuery,
     );
@@ -61,7 +67,42 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (ModalRoute.of(context)?.isCurrent == true) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _onCloudReaderFeedback();
+      });
+    }
+  }
+
+  void _onCloudReaderFeedback() {
+    final feedback = widget.controller.cloudReaderFeedbackNotifier.value;
+    if (!mounted ||
+        feedback == null ||
+        feedback.sequence <= _lastCloudFeedbackSeq) {
+      return;
+    }
+    if (ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    _lastCloudFeedbackSeq = feedback.sequence;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 2),
+          content: Text(feedback.message),
+        ),
+      );
+  }
+
+  @override
   void dispose() {
+    widget.controller.cloudReaderFeedbackNotifier.removeListener(
+      _onCloudReaderFeedback,
+    );
     _searchController.dispose();
     if (_ownsSearchIndexer) {
       _searchIndexer.dispose();
@@ -650,10 +691,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
       child: SafeArea(
         bottom: false,
         left: !isWide || !_isSidebarOpen,
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 60),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          child: Row(
+        child: LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints headerConstraints) {
+            final showWebReaderHeaderBadge =
+                headerConstraints.maxWidth >= 600 &&
+                    (widget.controller.cloudReaderSyncService.isAuthenticated ||
+                        widget.controller.cloudReaderSyncService.pendingQueue
+                            .isNotEmpty);
+            return Container(
+              constraints: const BoxConstraints(minHeight: 60),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Row(
             children: <Widget>[
               IconButton(
                 tooltip: isWide
@@ -738,6 +786,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 const SizedBox(width: 6),
                 DriveSyncStatusBadge(
                   status: widget.controller.driveSyncService.status,
+                ),
+              ],
+              if (showWebReaderHeaderBadge) ...<Widget>[
+                const SizedBox(width: 6),
+                WebReaderSyncStatusBadge(
+                  status: widget.controller.cloudReaderSyncService.status,
                 ),
               ],
               const SizedBox(width: 6),
@@ -857,6 +911,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
               ),
             ],
           ),
+        );
+          },
         ),
       ),
     );

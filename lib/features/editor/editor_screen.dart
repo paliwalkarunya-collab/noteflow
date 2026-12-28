@@ -208,11 +208,18 @@ class _EditorScreenState extends State<EditorScreen>
   Color _accentColor = const Color(0xFF2F5D8C);
   Color _neutralColor = const Color(0xFF48484A);
   Color _handleFillColor = const Color(0xFFFFFFFF);
+  int _lastCloudFeedbackSeq = 0;
+  bool _isLeavingEditor = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _lastCloudFeedbackSeq =
+        widget.controller.cloudReaderFeedbackNotifier.value?.sequence ?? 0;
+    widget.controller.cloudReaderFeedbackNotifier.addListener(
+      _onCloudReaderFeedback,
+    );
     _activeNotebookId = widget.notebookId;
     widget.controller.ensureOpenNotebookTab(_activeNotebookId, notify: false);
     _ocrService = widget.imageOcrService ?? const MethodChannelImageOcrService();
@@ -369,11 +376,13 @@ class _EditorScreenState extends State<EditorScreen>
       _editorController.selectPage(initialPageIndex);
       return;
     }
+    final outgoingNotebookId = _activeNotebookId;
     final outgoingPageId = _editorController.currentPage?.id;
     if (outgoingPageId != null) {
-      unawaited(_searchIndexer.indexPage(_activeNotebookId, outgoingPageId));
+      unawaited(_searchIndexer.indexPage(outgoingNotebookId, outgoingPageId));
     }
     widget.controller.ensureOpenNotebookTab(notebookId, notify: false);
+    widget.controller.publishNotebookOnCloseIfDirty(outgoingNotebookId);
     await widget.controller.flush();
     if (!mounted) {
       return;
@@ -1091,10 +1100,38 @@ class _EditorScreenState extends State<EditorScreen>
     );
   }
 
+  void _onCloudReaderFeedback() {
+    final feedback = widget.controller.cloudReaderFeedbackNotifier.value;
+    if (!mounted ||
+        _isLeavingEditor ||
+        feedback == null ||
+        feedback.sequence <= _lastCloudFeedbackSeq) {
+      return;
+    }
+    if (ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    _lastCloudFeedbackSeq = feedback.sequence;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 2),
+          content: Text(feedback.message),
+        ),
+      );
+  }
+
   @override
   void dispose() {
+    _isLeavingEditor = true;
+    widget.controller.cloudReaderFeedbackNotifier.removeListener(
+      _onCloudReaderFeedback,
+    );
     WidgetsBinding.instance.removeObserver(this);
     widget.controller.setWritingActive(false);
+    widget.controller.publishNotebookOnCloseIfDirty(_activeNotebookId);
     widget.controller.removeListener(_onStructureSourceChanged);
     _applePencilService.detach();
     _toggleColorPaletteSignal.dispose();
@@ -1290,6 +1327,8 @@ class _EditorScreenState extends State<EditorScreen>
   }
 
   void _handleBack() {
+    _isLeavingEditor = true;
+    widget.controller.publishNotebookOnCloseIfDirty(_activeNotebookId);
     unawaited(widget.controller.flush());
     Navigator.of(context).maybePop();
   }

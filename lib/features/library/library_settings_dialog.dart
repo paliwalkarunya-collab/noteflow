@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_theme_tokens.dart';
 import '../../models/app_settings.dart';
 import '../../state/noteflow_controller.dart';
+import '../../storage/cloud_reader_sync_service.dart';
 import '../../storage/drive_sync_service.dart';
 
 Future<void> showLibrarySettingsDialog(
@@ -39,6 +40,16 @@ class _LibrarySettingsDialogState extends State<_LibrarySettingsDialog> {
   late TextEditingController _folderController;
   bool _showScript = false;
 
+  late TextEditingController _cloudSupabaseUrlController;
+  late TextEditingController _cloudAnonKeyController;
+  late TextEditingController _cloudReaderUrlController;
+  late TextEditingController _cloudEmailController;
+  late TextEditingController _cloudPasswordController;
+  late bool _cloudAutoPublish;
+  bool _isCloudSigningIn = false;
+  bool _isCloudPublishingAll = false;
+  String? _cloudLocalError;
+
   @override
   void initState() {
     super.initState();
@@ -57,6 +68,34 @@ class _LibrarySettingsDialogState extends State<_LibrarySettingsDialog> {
     _folderController = TextEditingController(
       text: settings.driveFolderId ?? '',
     );
+
+    final cloud = widget.controller.cloudReaderSyncService;
+    _cloudAutoPublish = cloud.autoPublishOnClose;
+    _cloudSupabaseUrlController = TextEditingController(text: cloud.supabaseUrl);
+    _cloudAnonKeyController = TextEditingController(text: cloud.supabaseAnonKey);
+    _cloudReaderUrlController = TextEditingController(text: cloud.readerUrl);
+    _cloudEmailController = TextEditingController(text: cloud.userEmail ?? '');
+    _cloudPasswordController = TextEditingController();
+    if (!cloud.isInitialized) {
+      unawaited(_syncCloudFieldsAfterInit());
+    }
+  }
+
+  Future<void> _syncCloudFieldsAfterInit() async {
+    final cloud = widget.controller.cloudReaderSyncService;
+    await cloud.initialize();
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _cloudAutoPublish = cloud.autoPublishOnClose;
+      _cloudSupabaseUrlController.text = cloud.supabaseUrl;
+      _cloudAnonKeyController.text = cloud.supabaseAnonKey;
+      _cloudReaderUrlController.text = cloud.readerUrl;
+      if (_cloudEmailController.text.isEmpty && cloud.userEmail != null) {
+        _cloudEmailController.text = cloud.userEmail!;
+      }
+    });
   }
 
   @override
@@ -65,10 +104,15 @@ class _LibrarySettingsDialogState extends State<_LibrarySettingsDialog> {
     _secretController.dispose();
     _oauthController.dispose();
     _folderController.dispose();
+    _cloudSupabaseUrlController.dispose();
+    _cloudAnonKeyController.dispose();
+    _cloudReaderUrlController.dispose();
+    _cloudEmailController.dispose();
+    _cloudPasswordController.dispose();
     super.dispose();
   }
 
-  void _saveSettings() {
+  void _saveDriveSettings() {
     final url = _urlController.text.trim();
     final secret = _secretController.text.trim();
     final token = _oauthController.text.trim();
@@ -87,8 +131,124 @@ class _LibrarySettingsDialogState extends State<_LibrarySettingsDialog> {
     );
   }
 
+  Future<bool> _applyCloudConfiguration() async {
+    final supaUrl = _cloudSupabaseUrlController.text.trim();
+    final anonKey = _cloudAnonKeyController.text.trim();
+    final readerUrl = _cloudReaderUrlController.text.trim();
+    try {
+      validateSupabasePublishableKey(anonKey);
+      await widget.controller.cloudReaderSyncService.configure(
+        supabaseUrl: supaUrl.isEmpty ? null : supaUrl,
+        supabaseAnonKey: anonKey,
+        readerUrl: readerUrl.isEmpty ? null : readerUrl,
+        autoPublishOnClose: _cloudAutoPublish,
+      );
+      if (mounted && _cloudLocalError != null) {
+        setState(() => _cloudLocalError = null);
+      }
+      return true;
+    } on ArgumentError catch (err) {
+      if (mounted) {
+        setState(() => _cloudLocalError = err.message.toString());
+      }
+      return false;
+    }
+  }
+
+  Future<void> _handleSaveAll() async {
+    _saveDriveSettings();
+    final cloudValid = await _applyCloudConfiguration();
+    if (!cloudValid || !mounted) {
+      return;
+    }
+    Navigator.of(context).pop();
+  }
+
+  Future<void> _handleCloudSignIn() async {
+    if (_isCloudSigningIn) {
+      return;
+    }
+    final validConfig = await _applyCloudConfiguration();
+    if (!validConfig || !mounted) {
+      return;
+    }
+    final email = _cloudEmailController.text.trim();
+    final password = _cloudPasswordController.text;
+    setState(() {
+      _isCloudSigningIn = true;
+      _cloudLocalError = null;
+    });
+    final ok = await widget.controller.cloudReaderSyncService.signIn(
+      email,
+      password,
+    );
+    if (!mounted) {
+      return;
+    }
+    if (ok) {
+      _cloudPasswordController.clear();
+      // Auto-publish defaults ON once signed in unless explicitly turned off.
+      await widget.controller.cloudReaderSyncService.setAutoPublishOnClose(
+        _cloudAutoPublish,
+      );
+    }
+    if (!mounted) {
+      return;
+    }
+    setState(() => _isCloudSigningIn = false);
+  }
+
+  Future<void> _handleCloudSignOut() async {
+    await widget.controller.cloudReaderSyncService.signOut();
+    if (mounted) {
+      setState(() => _cloudLocalError = null);
+    }
+  }
+
+  Future<void> _handlePublishAllNow() async {
+    if (_isCloudPublishingAll) {
+      return;
+    }
+    final validConfig = await _applyCloudConfiguration();
+    if (!validConfig || !mounted) {
+      return;
+    }
+    setState(() => _isCloudPublishingAll = true);
+    final ok = await widget.controller.publishAllToCloudReaderNow();
+    if (!mounted) {
+      return;
+    }
+    setState(() => _isCloudPublishingAll = false);
+    final cloud = widget.controller.cloudReaderSyncService;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            ok
+                ? 'Published notebooks to Web Reader.'
+                : cloud.lastError ??
+                    'Web Reader publish queued (${cloud.pendingQueue.length} pending).',
+          ),
+        ),
+      );
+  }
+
+  String _formatLastSynced(DateTime? ts) {
+    if (ts == null) {
+      return 'Never';
+    }
+    final local = ts.toLocal();
+    final y = local.year.toString().padLeft(4, '0');
+    final m = local.month.toString().padLeft(2, '0');
+    final d = local.day.toString().padLeft(2, '0');
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
+    return '$y-$m-$d $hh:$mm';
+  }
+
   Future<void> _handleSyncNow() async {
-    _saveSettings();
+    _saveDriveSettings();
     final ok = await widget.controller.syncAllToDriveNow();
     if (!mounted) {
       return;
@@ -321,6 +481,276 @@ class _LibrarySettingsDialogState extends State<_LibrarySettingsDialog> {
                     );
                   },
                 ),
+                const SizedBox(height: 20),
+                Divider(height: 1, color: tokens.hairlineDivider),
+                const SizedBox(height: 16),
+                AnimatedBuilder(
+                  animation: widget.controller.cloudReaderSyncService,
+                  builder: (BuildContext _, _) {
+                    final cloud = widget.controller.cloudReaderSyncService;
+                    final authOrSyncError = _cloudLocalError ?? cloud.lastError;
+                    return Column(
+                      key: const ValueKey<String>('web-reader-sync-section'),
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        Row(
+                          children: <Widget>[
+                            Icon(
+                              Icons.menu_book_rounded,
+                              size: 20,
+                              color: tokens.accent,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Web Reader Sync',
+                                style: TextStyle(
+                                  color: tokens.primaryText,
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            WebReaderSyncStatusBadge(status: cloud.status),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Publishes edited notebooks and newly recorded page audio when closing a notebook.',
+                          style: TextStyle(
+                            color: tokens.secondaryText,
+                            fontSize: 12,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        TextField(
+                          key: const ValueKey<String>('web-reader-supabase-url'),
+                          controller: _cloudSupabaseUrlController,
+                          keyboardType: TextInputType.url,
+                          decoration: const InputDecoration(
+                            labelText: 'Supabase Project URL',
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        TextField(
+                          key: const ValueKey<String>('web-reader-anon-key'),
+                          controller: _cloudAnonKeyController,
+                          decoration: const InputDecoration(
+                            labelText: 'Supabase Publishable Key',
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        TextField(
+                          key: const ValueKey<String>('web-reader-url'),
+                          controller: _cloudReaderUrlController,
+                          keyboardType: TextInputType.url,
+                          decoration: const InputDecoration(
+                            labelText: 'Web Reader URL',
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        if (!cloud.isAuthenticated) ...<Widget>[
+                          TextField(
+                            key: const ValueKey<String>('web-reader-email'),
+                            controller: _cloudEmailController,
+                            keyboardType: TextInputType.emailAddress,
+                            autofillHints: const <String>[AutofillHints.email],
+                            decoration: const InputDecoration(
+                              labelText: 'Email',
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          TextField(
+                            key: const ValueKey<String>('web-reader-password'),
+                            controller: _cloudPasswordController,
+                            obscureText: true,
+                            autofillHints: const <String>[
+                              AutofillHints.password,
+                            ],
+                            decoration: const InputDecoration(
+                              labelText: 'Password',
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(
+                              minHeight: 44,
+                              minWidth: 44,
+                            ),
+                            child: FilledButton.icon(
+                              key: const ValueKey<String>(
+                                'web-reader-signin-button',
+                              ),
+                              onPressed: _isCloudSigningIn
+                                  ? null
+                                  : _handleCloudSignIn,
+                              icon: Icon(
+                                _isCloudSigningIn
+                                    ? Icons.hourglass_top_rounded
+                                    : Icons.login_rounded,
+                                size: 18,
+                              ),
+                              label: Text(
+                                _isCloudSigningIn
+                                    ? 'Signing In...'
+                                    : 'Sign In to Web Reader',
+                              ),
+                            ),
+                          ),
+                        ] else ...<Widget>[
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: tokens.cardSurface,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: tokens.hairlineDivider,
+                              ),
+                            ),
+                            child: Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              alignment: WrapAlignment.spaceBetween,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: <Widget>[
+                                Text(
+                                  'Signed in: ${cloud.userEmail ?? cloud.userId}',
+                                  key: const ValueKey<String>(
+                                    'web-reader-signed-in-email',
+                                  ),
+                                  style: TextStyle(
+                                    color: tokens.primaryText,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                    minHeight: 44,
+                                    minWidth: 44,
+                                  ),
+                                  child: OutlinedButton.icon(
+                                    key: const ValueKey<String>(
+                                      'web-reader-signout-button',
+                                    ),
+                                    onPressed: _handleCloudSignOut,
+                                    icon: const Icon(
+                                      Icons.logout_rounded,
+                                      size: 18,
+                                    ),
+                                    label: const Text('Sign Out'),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 8),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(
+                            minHeight: 44,
+                            minWidth: 44,
+                          ),
+                          child: SwitchListTile.adaptive(
+                            key: const ValueKey<String>(
+                              'web-reader-auto-publish-switch',
+                            ),
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text(
+                              'Auto-publish when closing a notebook',
+                            ),
+                            subtitle: const Text(
+                              'Never uploads while writing or drawing.',
+                            ),
+                            value: _cloudAutoPublish,
+                            onChanged: (bool value) {
+                              setState(() => _cloudAutoPublish = value);
+                              unawaited(
+                                widget.controller.cloudReaderSyncService
+                                    .setAutoPublishOnClose(value),
+                              );
+                            },
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 12,
+                          runSpacing: 6,
+                          children: <Widget>[
+                            Text(
+                              'Last synced: ${_formatLastSynced(cloud.lastSyncedAt)}',
+                              key: const ValueKey<String>(
+                                'web-reader-last-synced-label',
+                              ),
+                              style: TextStyle(
+                                color: tokens.secondaryText,
+                                fontSize: 12,
+                              ),
+                            ),
+                            Text(
+                              'Pending offline queue: ${cloud.pendingQueue.length}',
+                              key: const ValueKey<String>(
+                                'web-reader-pending-count-label',
+                              ),
+                              style: TextStyle(
+                                color: tokens.secondaryText,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(
+                            minHeight: 44,
+                            minWidth: 44,
+                          ),
+                          child: OutlinedButton.icon(
+                            key: const ValueKey<String>(
+                              'web-reader-publish-all-button',
+                            ),
+                            onPressed: cloud.isAuthenticated &&
+                                    !_isCloudPublishingAll &&
+                                    !cloud.isSyncing
+                                ? _handlePublishAllNow
+                                : null,
+                            icon: Icon(
+                              _isCloudPublishingAll
+                                  ? Icons.hourglass_top_rounded
+                                  : Icons.cloud_upload_outlined,
+                              size: 18,
+                            ),
+                            label: Text(
+                              _isCloudPublishingAll
+                                  ? 'Publishing...'
+                                  : 'Publish All Now',
+                            ),
+                          ),
+                        ),
+                        if (authOrSyncError != null &&
+                            authOrSyncError.isNotEmpty) ...<Widget>[
+                          const SizedBox(height: 8),
+                          Text(
+                            authOrSyncError,
+                            key: const ValueKey<String>(
+                              'web-reader-error-text',
+                            ),
+                            style: TextStyle(
+                              color: tokens.destructive,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ],
+                    );
+                  },
+                ),
               ],
             ),
           ),
@@ -347,10 +777,7 @@ class _LibrarySettingsDialogState extends State<_LibrarySettingsDialog> {
           height: 44,
           child: FilledButton(
             key: const ValueKey<String>('drive-save-button'),
-            onPressed: () {
-              _saveSettings();
-              Navigator.of(context).pop();
-            },
+            onPressed: () => unawaited(_handleSaveAll()),
             child: const Text('Save'),
           ),
         ),
@@ -391,6 +818,68 @@ class DriveSyncStatusBadge extends StatelessWidget {
       DriveSyncState.error => (
           Icons.cloud_off_rounded,
           'Retry (${status.pendingCount})',
+          tokens.destructive,
+        ),
+    };
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withValues(alpha: 0.4)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(icon, size: 14, color: color),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: TextStyle(
+              color: color,
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class WebReaderSyncStatusBadge extends StatelessWidget {
+  const WebReaderSyncStatusBadge({super.key, required this.status});
+
+  final CloudSyncStatus status;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tokens;
+    final (IconData icon, String label, Color color) = switch (status.state) {
+      CloudSyncState.idle => (
+          Icons.menu_book_outlined,
+          'Idle',
+          tokens.secondaryText,
+        ),
+      CloudSyncState.queued => (
+          Icons.schedule_rounded,
+          'Queued (${status.pendingCount})',
+          tokens.accent,
+        ),
+      CloudSyncState.syncing => (
+          Icons.cloud_upload_outlined,
+          'Publishing...',
+          tokens.accent,
+        ),
+      CloudSyncState.synced => (
+          Icons.cloud_done_rounded,
+          'Published',
+          const Color(0xFF15803D),
+        ),
+      CloudSyncState.error => (
+          Icons.cloud_off_rounded,
+          'Offline (${status.pendingCount})',
           tokens.destructive,
         ),
     };

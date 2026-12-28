@@ -204,11 +204,14 @@ class LocalNotebookRepository implements NotebookRepository {
     this.debounceDuration = const Duration(milliseconds: 2800),
     this.useIsolateEncoding = !kIsWeb,
     this.isolateStrokeThreshold = 24,
-  }) : _backend = backend ?? createDefaultStorageBackend();
+  })  : _backend = backend ?? createDefaultStorageBackend(),
+        usesCustomBackend = backend != null;
 
   static const String storageKey = 'noteflow_workspace_v1';
 
   final StorageBackend _backend;
+  StorageBackend get backend => _backend;
+  final bool usesCustomBackend;
   final Duration debounceDuration;
   final bool useIsolateEncoding;
   final int isolateStrokeThreshold;

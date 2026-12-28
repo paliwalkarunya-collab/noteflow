@@ -15,6 +15,175 @@ import '../editor/ink/brush_engine.dart';
 import '../editor/pdf/pdf_page_backdrop.dart';
 import 'html_export_platform.dart' as platform;
 
+class CloudAudioManifestEntry {
+  const CloudAudioManifestEntry({
+    required this.clipId,
+    required this.pageIndex,
+    required this.storagePath,
+    required this.mimeType,
+    required this.durationMs,
+    required this.title,
+  });
+
+  final String clipId;
+  final int pageIndex;
+  final String storagePath;
+  final String mimeType;
+  final int durationMs;
+  final String title;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'clipId': clipId,
+        'pageIndex': pageIndex,
+        'storagePath': storagePath,
+        'mimeType': mimeType,
+        'durationMs': durationMs,
+        'title': title,
+      };
+}
+
+String buildCloudAudioStoragePath({
+  required String userId,
+  required String clipId,
+  required String mimeType,
+}) {
+  final safeMime = _sanitizeAudioMimeType(mimeType);
+  final ext = audioFileExtensionForMimeType(safeMime);
+  final safeClipId = sanitizeAudioNoteId(clipId);
+  return '$userId/audio/$safeClipId.$ext';
+}
+
+String sanitizeCloudAudioMimeType(String rawMime) =>
+    _sanitizeAudioMimeType(rawMime);
+
+List<CloudAudioManifestEntry> buildCloudAudioManifestEntries(
+  Notebook notebook, {
+  required String userId,
+  List<int>? pageIndices,
+}) {
+  final pagesToExport = _selectPagesToExport(notebook, pageIndices);
+  final audioByPageId = _mapAudioNotesToPages(
+    notebook,
+    pagesToExport,
+    isFullExport: pageIndices == null,
+  );
+  final entries = <CloudAudioManifestEntry>[];
+  final seenClipIds = <String>{};
+  for (var i = 0; i < pagesToExport.length; i++) {
+    final page = pagesToExport[i];
+    final notes = audioByPageId[page.id];
+    if (notes == null || notes.isEmpty) {
+      continue;
+    }
+    for (final note in notes) {
+      if (!seenClipIds.add(note.id)) {
+        continue;
+      }
+      final safeMime = _sanitizeAudioMimeType(note.mimeType);
+      final trimmedTitle = note.title.trim();
+      entries.add(
+        CloudAudioManifestEntry(
+          clipId: note.id,
+          pageIndex: i,
+          storagePath: buildCloudAudioStoragePath(
+            userId: userId,
+            clipId: note.id,
+            mimeType: safeMime,
+          ),
+          mimeType: safeMime,
+          durationMs: math.max(0, note.durationMs),
+          title: trimmedTitle.isEmpty ? 'Audio Note' : trimmedTitle,
+        ),
+      );
+    }
+  }
+  return entries;
+}
+
+class HtmlExportService {
+  const HtmlExportService();
+
+  Future<String> buildHtmlString(
+    Notebook notebook, {
+    ImageStorage? imageStorage,
+    PdfStorage? pdfStorage,
+    AudioStorage? audioStorage,
+    AppThemeTokens? themeTokens,
+    List<int>? pageIndices,
+    PdfPagePngRenderer? pdfPagePngRenderer,
+    bool embedAudioAsPlaceholders = false,
+  }) {
+    return buildNotebookHtmlString(
+      notebook,
+      imageStorage: imageStorage,
+      pdfStorage: pdfStorage,
+      audioStorage: audioStorage,
+      themeTokens: themeTokens,
+      pageIndices: pageIndices,
+      pdfPagePngRenderer: pdfPagePngRenderer,
+      embedAudioAsPlaceholders: embedAudioAsPlaceholders,
+    );
+  }
+
+  Future<Uint8List> buildHtmlBytes(
+    Notebook notebook, {
+    ImageStorage? imageStorage,
+    PdfStorage? pdfStorage,
+    AudioStorage? audioStorage,
+    AppThemeTokens? themeTokens,
+    List<int>? pageIndices,
+    PdfPagePngRenderer? pdfPagePngRenderer,
+    bool embedAudioAsPlaceholders = false,
+  }) {
+    return buildNotebookHtmlBytes(
+      notebook,
+      imageStorage: imageStorage,
+      pdfStorage: pdfStorage,
+      audioStorage: audioStorage,
+      themeTokens: themeTokens,
+      pageIndices: pageIndices,
+      pdfPagePngRenderer: pdfPagePngRenderer,
+      embedAudioAsPlaceholders: embedAudioAsPlaceholders,
+    );
+  }
+
+  Future<HtmlExportResult> exportHtml(
+    Notebook notebook, {
+    ImageStorage? imageStorage,
+    PdfStorage? pdfStorage,
+    AudioStorage? audioStorage,
+    AppThemeTokens? themeTokens,
+    List<int>? pageIndices,
+    PdfPagePngRenderer? pdfPagePngRenderer,
+    HtmlSaveAndShareHandler? saveHandler,
+    bool embedAudioAsPlaceholders = false,
+  }) {
+    return exportNotebookAsHtml(
+      notebook,
+      imageStorage: imageStorage,
+      pdfStorage: pdfStorage,
+      audioStorage: audioStorage,
+      themeTokens: themeTokens,
+      pageIndices: pageIndices,
+      pdfPagePngRenderer: pdfPagePngRenderer,
+      saveHandler: saveHandler,
+      embedAudioAsPlaceholders: embedAudioAsPlaceholders,
+    );
+  }
+
+  List<CloudAudioManifestEntry> extractCloudAudioManifest(
+    Notebook notebook, {
+    required String userId,
+    List<int>? pageIndices,
+  }) {
+    return buildCloudAudioManifestEntries(
+      notebook,
+      userId: userId,
+      pageIndices: pageIndices,
+    );
+  }
+}
+
 class HtmlExportResult {
   const HtmlExportResult({
     required this.fileName,
@@ -67,6 +236,7 @@ Future<String> buildNotebookHtmlString(
   AppThemeTokens? themeTokens,
   List<int>? pageIndices,
   PdfPagePngRenderer? pdfPagePngRenderer,
+  bool embedAudioAsPlaceholders = false,
 }) async {
   final built = await _buildPreparedHtml(
     notebook,
@@ -76,6 +246,7 @@ Future<String> buildNotebookHtmlString(
     themeTokens: themeTokens,
     pageIndices: pageIndices,
     pdfPagePngRenderer: pdfPagePngRenderer,
+    embedAudioAsPlaceholders: embedAudioAsPlaceholders,
   );
   return built.html;
 }
@@ -88,6 +259,7 @@ Future<Uint8List> buildNotebookHtmlBytes(
   AppThemeTokens? themeTokens,
   List<int>? pageIndices,
   PdfPagePngRenderer? pdfPagePngRenderer,
+  bool embedAudioAsPlaceholders = false,
 }) async {
   final html = await buildNotebookHtmlString(
     notebook,
@@ -97,6 +269,7 @@ Future<Uint8List> buildNotebookHtmlBytes(
     themeTokens: themeTokens,
     pageIndices: pageIndices,
     pdfPagePngRenderer: pdfPagePngRenderer,
+    embedAudioAsPlaceholders: embedAudioAsPlaceholders,
   );
   return Uint8List.fromList(utf8.encode(html));
 }
@@ -110,6 +283,7 @@ Future<HtmlExportResult> exportNotebookAsHtml(
   List<int>? pageIndices,
   PdfPagePngRenderer? pdfPagePngRenderer,
   HtmlSaveAndShareHandler? saveHandler,
+  bool embedAudioAsPlaceholders = false,
 }) async {
   final built = await _buildPreparedHtml(
     notebook,
@@ -119,6 +293,7 @@ Future<HtmlExportResult> exportNotebookAsHtml(
     themeTokens: themeTokens,
     pageIndices: pageIndices,
     pdfPagePngRenderer: pdfPagePngRenderer,
+    embedAudioAsPlaceholders: embedAudioAsPlaceholders,
   );
   final bytes = Uint8List.fromList(utf8.encode(built.html));
   final fileName = buildHtmlExportFileName(notebook.title);
@@ -154,11 +329,13 @@ class _EncodedAudioClip {
     required this.note,
     required this.mimeType,
     required this.dataUri,
+    this.isPlaceholder = false,
   });
 
   final AudioNote note;
   final String mimeType;
   final String? dataUri;
+  final bool isPlaceholder;
 
   bool get isAvailable => dataUri != null;
 }
@@ -428,15 +605,10 @@ Map<String, List<AudioNote>> _mapAudioNotesToPages(
   return result;
 }
 
-Future<_PreparedHtmlExport> _buildPreparedHtml(
-  Notebook notebook, {
-  ImageStorage? imageStorage,
-  PdfStorage? pdfStorage,
-  AudioStorage? audioStorage,
-  AppThemeTokens? themeTokens,
+List<NotePage> _selectPagesToExport(
+  Notebook notebook,
   List<int>? pageIndices,
-  PdfPagePngRenderer? pdfPagePngRenderer,
-}) async {
+) {
   final pagesToExport = <NotePage>[];
   if (pageIndices == null) {
     pagesToExport.addAll(notebook.pages);
@@ -448,6 +620,20 @@ Future<_PreparedHtmlExport> _buildPreparedHtml(
       }
     }
   }
+  return pagesToExport;
+}
+
+Future<_PreparedHtmlExport> _buildPreparedHtml(
+  Notebook notebook, {
+  ImageStorage? imageStorage,
+  PdfStorage? pdfStorage,
+  AudioStorage? audioStorage,
+  AppThemeTokens? themeTokens,
+  List<int>? pageIndices,
+  PdfPagePngRenderer? pdfPagePngRenderer,
+  bool embedAudioAsPlaceholders = false,
+}) async {
+  final pagesToExport = _selectPagesToExport(notebook, pageIndices);
 
   // Preload page images once per unique imageRefId.
   final imageDataUriCache = <String, String?>{};
@@ -536,30 +722,35 @@ Future<_PreparedHtmlExport> _buildPreparedHtml(
       }
       final safeMime = _sanitizeAudioMimeType(note.mimeType);
       String? dataUri;
-      if (audioStorage != null) {
-        try {
-          final bytes = await audioStorage.loadAudioBytes(note.id);
-          if (bytes != null && bytes.isNotEmpty) {
-            dataUri = 'data:$safeMime;base64,${base64Encode(bytes)}';
+      if (!embedAudioAsPlaceholders) {
+        if (audioStorage != null) {
+          try {
+            final bytes = await audioStorage.loadAudioBytes(note.id);
+            if (bytes != null && bytes.isNotEmpty) {
+              dataUri = 'data:$safeMime;base64,${base64Encode(bytes)}';
+            }
+          } catch (_) {
+            dataUri = null;
           }
-        } catch (_) {
-          dataUri = null;
         }
-      }
-      if (dataUri != null) {
-        embeddedAudioCount++;
-      } else {
-        missingAudioCount++;
+        if (dataUri != null) {
+          embeddedAudioCount++;
+        } else {
+          missingAudioCount++;
+        }
       }
       encodedAudioById[note.id] = _EncodedAudioClip(
         note: note,
         mimeType: safeMime,
         dataUri: dataUri,
+        isPlaceholder: embedAudioAsPlaceholders,
       );
     }
   }
 
-  final totalAudioCount = embeddedAudioCount + missingAudioCount;
+  final totalAudioCount = embedAudioAsPlaceholders
+      ? encodedAudioById.length
+      : embeddedAudioCount + missingAudioCount;
   final initialTheme =
       themeTokens?.mode == AppThemeMode.oledDark ? 'dark' : 'light';
   final displayTitle = notebook.title.trim().isEmpty
@@ -991,6 +1182,7 @@ void _writePageAudioBar(
   final activeDurSec = math.max(0.0, active.note.durationMs / 1000.0);
   final formattedDur = _formatDurationMs(active.note.durationMs);
   final anyUnavailable = clips.any((_EncodedAudioClip c) => !c.isAvailable);
+  final isPlaceholder = active.isPlaceholder;
 
   buf.writeln(
     '<section class="page-audio-bar" data-page-id="$escapedPageId" data-active-clip="0">',
@@ -1003,7 +1195,11 @@ void _writePageAudioBar(
   buf.writeln(
     '<span class="audio-clip-title">${_escapeHtml(active.note.title)}</span>',
   );
-  if (anyUnavailable) {
+  if (isPlaceholder) {
+    buf.writeln(
+      '<span class="audio-unavailable-badge">Audio recording unavailable</span>',
+    );
+  } else if (anyUnavailable) {
     buf.writeln(
       '<span class="audio-unavailable-badge"${active.isAvailable ? ' hidden' : ''}>Audio recording unavailable offline</span>',
     );
@@ -1019,9 +1215,12 @@ void _writePageAudioBar(
     buf.writeln('<div class="audio-clip-pills" role="tablist" aria-label="Audio recordings">');
     for (var i = 0; i < clips.length; i++) {
       final clip = clips[i];
-      final suffix = clip.isAvailable ? '' : ' (Unavailable)';
+      final suffix =
+          (clip.isAvailable || clip.isPlaceholder) ? '' : ' (Unavailable)';
+      final unavailableClass =
+          (clip.isAvailable || clip.isPlaceholder) ? '' : ' unavailable';
       buf.writeln(
-        '<button type="button" role="tab" aria-selected="${i == 0}" class="audio-clip-pill${i == 0 ? ' active' : ''}${clip.isAvailable ? '' : ' unavailable'}" data-clip-index="$i">${i + 1} · ${_escapeHtml(clip.note.title)}$suffix</button>',
+        '<button type="button" role="tab" aria-selected="${i == 0}" class="audio-clip-pill${i == 0 ? ' active' : ''}$unavailableClass" data-clip-index="$i">${i + 1} · ${_escapeHtml(clip.note.title)}$suffix</button>',
       );
     }
     buf.writeln('</div>');
@@ -1062,8 +1261,12 @@ void _writePageAudioBar(
   }
   buf.writeln('</div>');
 
-  // Embedded Base64 <audio> element
-  if (active.dataUri != null) {
+  // Embedded Base64 <audio> element or lightweight cloud placeholder
+  if (isPlaceholder) {
+    buf.writeln(
+      '<audio class="page-audio-el" preload="metadata" playsinline data-noteflow-audio-id="${_escapeHtml(active.note.id)}" data-mime-type="${_escapeHtml(active.mimeType)}"></audio>',
+    );
+  } else if (active.dataUri != null) {
     buf.writeln(
       '<audio class="page-audio-el" preload="metadata" playsinline src="${active.dataUri}"></audio>',
     );
