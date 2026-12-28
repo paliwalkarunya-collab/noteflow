@@ -110,7 +110,8 @@ class _MockCloudHarness {
         (_CapturedRequest r) =>
             r.method == 'POST' &&
             r.uri.path.contains('/storage/v1/object/noteflow-reader/') &&
-            r.uri.path.endsWith('/index.html'),
+            r.uri.path.contains('/notebooks/') &&
+            r.uri.path.endsWith('.html'),
       )
       .length;
 

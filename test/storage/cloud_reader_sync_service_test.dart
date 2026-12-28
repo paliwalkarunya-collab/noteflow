@@ -287,16 +287,18 @@ void main() {
     final nb1 = _buildNotebook();
     expect(await service.publishNotebook(nb1), isTrue);
 
-    // Expect: 1 audio upload (clip-1), 1 HTML upload, 1 REST upsert.
+    // Expect: 1 audio upload (clip-1), 1 versioned HTML upload, 1 REST upsert.
     expect(calls, hasLength(3));
     expect(
       calls[0].url.toString(),
       '$kDefaultSupabaseUrl/storage/v1/object/noteflow-reader/u-abc/audio/clip-1.m4a',
     );
     expect(calls[0].headers['x-upsert'], 'true');
+    final expectedNb1Hash = service.computeHashForNotebook(nb1).substring(0, 12);
+    final expectedHtmlPath = 'u-abc/notebooks/nb-1/index-$expectedNb1Hash.html';
     expect(
       calls[1].url.toString(),
-      '$kDefaultSupabaseUrl/storage/v1/object/noteflow-reader/u-abc/notebooks/nb-1/index.html',
+      '$kDefaultSupabaseUrl/storage/v1/object/noteflow-reader/$expectedHtmlPath',
     );
     expect(calls[1].headers['Content-Type'], 'text/html; charset=utf-8');
     expect(calls[1].headers['x-upsert'], 'true');
@@ -317,7 +319,7 @@ void main() {
     expect(row['folder_name'], 'Chem');
     expect(row['page_count'], 1);
     expect(row['audio_count'], 1);
-    expect(row['html_path'], 'u-abc/notebooks/nb-1/index.html');
+    expect(row['html_path'], expectedHtmlPath);
     expect(row['is_trashed'], isFalse);
     expect((row['audio_manifest'] as List<dynamic>).single, <String, dynamic>{
       'clipId': 'clip-1',
@@ -333,7 +335,8 @@ void main() {
     expect(await service.publishNotebook(nb1), isTrue);
     expect(calls, isEmpty);
 
-    // Adding a second audio clip + stroke updates hash and uploads ONLY clip-2.
+    // Adding a second audio clip + stroke updates hash and uploads ONLY clip-2 + new versioned HTML,
+    // then best-effort deletes the previous HTML path.
     final nb2 = nb1.copyWith(
       audioNotes: <AudioNote>[
         ...nb1.audioNotes,
@@ -348,10 +351,18 @@ void main() {
       ],
     );
     expect(await service.publishNotebook(nb2), isTrue);
-    expect(calls, hasLength(3)); // clip-2 + html + upsert (NO clip-1 re-upload)
+    expect(calls, hasLength(4)); // clip-2 + new html + upsert + best-effort delete old html
     expect(
       calls[0].url.path,
       '/storage/v1/object/noteflow-reader/u-abc/audio/clip-2.wav',
+    );
+    expect(
+      calls[3].method,
+      'DELETE',
+    );
+    expect(
+      calls[3].url.path,
+      '/storage/v1/object/noteflow-reader/$expectedHtmlPath',
     );
   });
 
@@ -713,7 +724,8 @@ void main() {
           connectionHeader: req.headers['Connection'],
         ));
         if (req.url.path.contains('/storage/v1/object/') &&
-            req.url.path.endsWith('/index.html')) {
+            req.url.path.contains('/notebooks/') &&
+            req.url.path.endsWith('.html')) {
           uploadAttempt++;
           if (uploadAttempt == 1) {
             throw http.ClientException(
@@ -770,8 +782,9 @@ void main() {
       ],
     );
 
-    final htmlAttempts =
-        attempts.where((a) => a.path.endsWith('/index.html')).toList();
+    final htmlAttempts = attempts
+        .where((a) => a.path.contains('/notebooks/') && a.path.endsWith('.html'))
+        .toList();
     expect(htmlAttempts, hasLength(4));
     expect(htmlAttempts[0].clientId, 0);
     expect(htmlAttempts[0].connectionHeader, isNull);
@@ -1293,7 +1306,9 @@ void main() {
           409,
         );
       }
-      if (req.method == 'POST' && req.url.path.endsWith('/index.html')) {
+      if (req.method == 'POST' &&
+          req.url.path.contains('/notebooks/nb-1/') &&
+          req.url.path.endsWith('.html')) {
         expect(req.headers['x-upsert'], 'true');
         if (htmlFirstPost409) {
           htmlFirstPost409 = false;
@@ -1308,7 +1323,9 @@ void main() {
         }
         return http.Response(jsonEncode(<String, dynamic>{'Key': req.url.path}), 200);
       }
-      if (req.method == 'DELETE' && req.url.path.endsWith('/index.html')) {
+      if (req.method == 'DELETE' &&
+          req.url.path.contains('/notebooks/nb-1/') &&
+          req.url.path.endsWith('.html')) {
         return http.Response('', 200);
       }
       if (req.method == 'POST' &&
@@ -1353,11 +1370,21 @@ void main() {
     expect(await service.publishNotebook(nb), isTrue);
     expect(service.uploadedClipIds, contains('clip-1'));
     expect(
-      calls.any((c) => c.method == 'DELETE' && c.url.path.endsWith('/index.html')),
+      calls.any(
+        (c) =>
+            c.method == 'DELETE' &&
+            c.url.path.contains('/notebooks/nb-1/') &&
+            c.url.path.endsWith('.html'),
+      ),
       isTrue,
     );
     expect(
-      calls.where((c) => c.method == 'POST' && c.url.path.endsWith('/index.html')),
+      calls.where(
+        (c) =>
+            c.method == 'POST' &&
+            c.url.path.contains('/notebooks/nb-1/') &&
+            c.url.path.endsWith('.html'),
+      ),
       hasLength(2),
     );
     expect(
@@ -1644,7 +1671,9 @@ void main() {
       ..add(uploadedChunksB[kCloudTusChunkSizeBytes]!);
     expect(rebuiltB.toBytes(), equals(largeAudio));
 
-    // Scenario C: Persistent TUS POST 409 after retry surfaces exact 'TUS init' stage & server message.
+    // Scenario C: Persistent TUS POST 409 on > 25 MB payload surfaces exact 'TUS init' stage & server message.
+    final overFallbackAudio = Uint8List(kCloudStandardFallbackMaxBytes + 1024 * 1024);
+    await audioB.saveAudioBytes('clip-tus-409', overFallbackAudio);
     final failTusService = CloudReaderSyncService(
       client: MockClient((http.Request req) async {
         if (req.url.path.endsWith('/auth/v1/token')) {
@@ -1668,7 +1697,7 @@ void main() {
           );
         }
         if (req.method == 'DELETE') {
-          return http.Response('', 404);
+          return http.Response('', 409);
         }
         return http.Response('', 200);
       }),
@@ -1682,6 +1711,365 @@ void main() {
     expect(await failTusService.publishNotebook(nbA), isFalse);
     expect(failTusService.lastError, contains('TUS init'));
     expect(failTusService.lastError, contains('The resource already exists'));
+  });
+
+  test(
+      'TUS cleanup returning HTTP 409 or network failure never aborts upload and succeeds',
+      () async {
+    final largeAudio = Uint8List(kCloudTusChunkSizeBytes + 128 * 1024);
+    for (var i = 0; i < largeAudio.length; i++) {
+      largeAudio[i] = i % 251;
+    }
+
+    var tusCreateCount = 0;
+    var deleteHitCount = 0;
+    final client = MockClient((http.Request req) async {
+      if (req.url.path.endsWith('/auth/v1/token')) {
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'access_token': 'jwt-cleanup-409',
+            'refresh_token': 'ref-cleanup-409',
+            'expires_in': 3600,
+            'user': <String, dynamic>{'id': 'u-clean', 'email': 'clean@x.com'},
+          }),
+          200,
+        );
+      }
+      if (req.method == 'POST' &&
+          req.url.path == '/storage/v1/upload/resumable') {
+        tusCreateCount++;
+        if (tusCreateCount == 1) {
+          return http.Response(
+            jsonEncode(<String, dynamic>{'message': 'Resource locked'}),
+            409,
+            headers: const <String, String>{
+              'location':
+                  'https://myprojref.storage.supabase.co/storage/v1/upload/resumable/locked-1',
+            },
+          );
+        }
+        return http.Response(
+          '',
+          201,
+          headers: const <String, String>{
+            'location':
+                'https://myprojref.storage.supabase.co/storage/v1/upload/resumable/clean-2',
+          },
+        );
+      }
+      if (req.method == 'DELETE') {
+        deleteHitCount++;
+        // First DELETE (TUS termination) returns HTTP 409; second (object delete) throws SocketException.
+        if (deleteHitCount == 1) {
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'statusCode': '409',
+              'error': 'Conflict',
+              'message': 'Upload lock active',
+            }),
+            409,
+          );
+        }
+        throw const SocketException('Temporary cleanup failure');
+      }
+      if (req.method == 'PATCH' &&
+          req.url.path == '/storage/v1/upload/resumable/clean-2') {
+        final offset = int.parse(req.headers['Upload-Offset']!);
+        return http.Response(
+          '',
+          204,
+          headers: <String, String>{
+            'upload-offset': '${offset + req.bodyBytes.length}',
+          },
+        );
+      }
+      return http.Response('', 200);
+    });
+
+    final audio = InMemoryAudioStorage();
+    await audio.saveAudioBytes('clip-clean', largeAudio);
+    final service = CloudReaderSyncService(
+      client: client,
+      supabaseUrl: 'https://myprojref.supabase.co',
+      stateBackend: InMemoryStorageBackend(),
+      audioStorage: audio,
+      retryDelay: (_) async {},
+    );
+    addTearDown(service.dispose);
+    await service.signIn('clean@x.com', 'pw');
+
+    final nb = _buildNotebook(
+      audioNotes: <AudioNote>[
+        AudioNote(
+          id: 'clip-clean',
+          title: 'Cleanup Test',
+          createdAt: DateTime.utc(2026, 6, 1),
+          durationMs: 60000,
+          mimeType: 'audio/mp4',
+          pageId: 'p1',
+        ),
+      ],
+    );
+    expect(await service.publishNotebook(nb), isTrue);
+    expect(tusCreateCount, 2);
+    expect(deleteHitCount, 2);
+    expect(service.lastError, isNull);
+  });
+
+  test(
+      'versioned HTML path updates metadata html_path and best-effort deletes old HTML after upsert (ignoring delete errors)',
+      () async {
+    final recorded = <_RecordedCall>[];
+    var deleteShouldFailWith409 = true;
+    final client = MockClient((http.Request req) async {
+      recorded.add(
+        _RecordedCall(
+          method: req.method,
+          url: req.url,
+          headers: Map<String, String>.from(req.headers),
+          bodyBytes: Uint8List.fromList(req.bodyBytes),
+        ),
+      );
+      if (req.url.path.endsWith('/auth/v1/token')) {
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'access_token': 'jwt-ver',
+            'refresh_token': 'ref-ver',
+            'expires_in': 3600,
+            'user': <String, dynamic>{'id': 'u-ver', 'email': 'v@x.com'},
+          }),
+          200,
+        );
+      }
+      if (req.method == 'DELETE' && deleteShouldFailWith409) {
+        return http.Response(
+          jsonEncode(<String, dynamic>{'error': 'Conflict'}),
+          409,
+        );
+      }
+      return http.Response('', 200);
+    });
+
+    final service = CloudReaderSyncService(
+      client: client,
+      stateBackend: InMemoryStorageBackend(),
+      retryDelay: (_) async {},
+    );
+    addTearDown(service.dispose);
+    await service.signIn('v@x.com', 'pw');
+    recorded.clear();
+
+    final nb1 = _buildNotebook(id: 'nb-v', title: 'Draft 1', audioNotes: const <AudioNote>[]);
+    expect(await service.publishNotebook(nb1), isTrue);
+    final hash1 = service.computeHashForNotebook(nb1).substring(0, 12);
+    final path1 = 'u-ver/notebooks/nb-v/index-$hash1.html';
+    expect(service.publishedHtmlPaths['nb-v'], path1);
+    expect(
+      recorded.any((c) => c.method == 'DELETE'),
+      isFalse,
+    );
+
+    // Edit notebook -> uploads index-<hash2>.html, upserts html_path, then best-effort deletes path1 even if DELETE returns 409.
+    recorded.clear();
+    final nb2 = nb1.copyWith(title: 'Draft 2');
+    expect(await service.publishNotebook(nb2), isTrue);
+    final hash2 = service.computeHashForNotebook(nb2).substring(0, 12);
+    final path2 = 'u-ver/notebooks/nb-v/index-$hash2.html';
+    expect(path2, isNot(path1));
+    expect(service.publishedHtmlPaths['nb-v'], path2);
+
+    final upsertCall = recorded.singleWhere(
+      (c) =>
+          c.method == 'POST' &&
+          c.url.path.endsWith('/rest/v1/noteflow_cloud_notebooks'),
+    );
+    final upsertRow = jsonDecode(upsertCall.bodyText) as Map<String, dynamic>;
+    expect(upsertRow['html_path'], path2);
+
+    final deleteOldCall = recorded.singleWhere((c) => c.method == 'DELETE');
+    expect(deleteOldCall.url.path, '/storage/v1/object/noteflow-reader/$path1');
+    // Old HTML deletion happened AFTER metadata upsert.
+    expect(
+      recorded.indexOf(deleteOldCall),
+      greaterThan(recorded.indexOf(upsertCall)),
+    );
+
+    // Permanent delete removes tracked versioned HTML path too.
+    deleteShouldFailWith409 = false;
+    recorded.clear();
+    expect(await service.deleteCloudNotebook('nb-v'), isTrue);
+    expect(
+      recorded.any(
+        (c) =>
+            c.method == 'DELETE' &&
+            c.url.path == '/storage/v1/object/noteflow-reader/$path2',
+      ),
+      isTrue,
+    );
+    expect(service.publishedHtmlPaths.containsKey('nb-v'), isFalse);
+  });
+
+  test(
+      'unrecoverable TUS 409 on 9.7 MB HTML falls back to standard PUT overwrite with x-upsert, Connection: close, and fresh client',
+      () async {
+    final recorded = <_RecordedCall>[];
+    var createdClients = 0;
+    var closedClients = 0;
+
+    http.Client buildClient() => _TrackingClientWrapper(
+          MockClient((http.Request req) async {
+            recorded.add(
+              _RecordedCall(
+                method: req.method,
+                url: req.url,
+                headers: Map<String, String>.from(req.headers),
+                bodyBytes: Uint8List.fromList(req.bodyBytes),
+              ),
+            );
+            if (req.url.path.endsWith('/auth/v1/token')) {
+              return http.Response(
+                jsonEncode(<String, dynamic>{
+                  'access_token': 'jwt-put-fb',
+                  'refresh_token': 'ref-put-fb',
+                  'expires_in': 3600,
+                  'user': <String, dynamic>{'id': 'u-fb', 'email': 'fb@x.com'},
+                }),
+                200,
+              );
+            }
+            if (req.url.path.startsWith('/storage/v1/upload/resumable')) {
+              if (req.method == 'DELETE') {
+                return http.Response('', 409);
+              }
+              return http.Response(
+                jsonEncode(<String, dynamic>{
+                  'statusCode': '409',
+                  'error': 'Conflict',
+                  'message': 'TUS session locked',
+                }),
+                409,
+                headers: const <String, String>{
+                  'location':
+                      'https://myprojref.storage.supabase.co/storage/v1/upload/resumable/locked-9mb',
+                },
+              );
+            }
+            if (req.method == 'DELETE' &&
+                req.url.path.contains('/storage/v1/object/')) {
+              return http.Response('', 409);
+            }
+            if (req.method == 'PUT' &&
+                req.url.path.contains('/storage/v1/object/noteflow-reader/')) {
+              return http.Response(
+                jsonEncode(<String, dynamic>{'Key': req.url.path}),
+                200,
+              );
+            }
+            return http.Response('', 200);
+          }),
+          onClose: () => closedClients++,
+        );
+
+    final service = CloudReaderSyncService(
+      client: buildClient(),
+      clientFactory: () {
+        createdClients++;
+        return buildClient();
+      },
+      supabaseUrl: 'https://myprojref.supabase.co',
+      stateBackend: InMemoryStorageBackend(),
+      retryDelay: (_) async {},
+    );
+    addTearDown(service.dispose);
+    await service.signIn('fb@x.com', 'pw');
+    recorded.clear();
+    createdClients = 0;
+    closedClients = 0;
+
+    // ~9.7 MB HTML payload (> 5 MB TUS threshold, <= 25 MB PUT fallback threshold).
+    final hugeText = 'A' * (9700 * 1024);
+    final bigHtmlNb = _buildNotebook(
+      id: 'nb-9mb',
+      audioNotes: const <AudioNote>[],
+    ).copyWith(
+      pages: <NotePage>[
+        NotePage(
+          id: 'p-9mb',
+          index: 0,
+          textBoxes: <PageTextBox>[
+            PageTextBox(id: 'tb-9mb', text: hugeText, x: 10, y: 10),
+          ],
+        ),
+      ],
+    );
+
+    expect(await service.publishNotebook(bigHtmlNb), isTrue);
+    final putCalls = recorded
+        .where(
+          (c) =>
+              c.method == 'PUT' &&
+              c.url.path.contains('/storage/v1/object/noteflow-reader/u-fb/notebooks/nb-9mb/'),
+        )
+        .toList();
+    expect(putCalls, hasLength(1));
+    expect(putCalls.single.headers['x-upsert'], 'true');
+    expect(putCalls.single.headers['Connection'], 'close');
+    expect(putCalls.single.headers['Content-Type'], 'text/html; charset=utf-8');
+    expect(createdClients, greaterThanOrEqualTo(1));
+    expect(closedClients, createdClients);
+  });
+
+  test(
+      'surfaced HTTP errors include concise sanitized response body snippet (<= 200 chars) and redact secrets',
+      () async {
+    final longServerMsg =
+        'Detailed server failure Bearer super-secret-jwt-999 ${'Z' * 260}';
+    final service = CloudReaderSyncService(
+      client: MockClient((http.Request req) async {
+        if (req.url.path.endsWith('/auth/v1/token')) {
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'access_token': 'jwt-err',
+              'refresh_token': 'ref-err',
+              'expires_in': 3600,
+              'user': <String, dynamic>{'id': 'u-err', 'email': 'e@x.com'},
+            }),
+            200,
+          );
+        }
+        if (req.method == 'POST' &&
+            req.url.path.contains('/storage/v1/object/')) {
+          return http.Response(
+            longServerMsg,
+            403,
+            reasonPhrase: 'Forbidden',
+          );
+        }
+        return http.Response('', 200);
+      }),
+      stateBackend: InMemoryStorageBackend(),
+      retryDelay: (_) async {},
+    );
+    addTearDown(service.dispose);
+    await service.signIn('e@x.com', 'pw');
+
+    expect(
+      await service.publishNotebook(
+        _buildNotebook(id: 'nb-err', audioNotes: const <AudioNote>[]),
+      ),
+      isFalse,
+    );
+    final err = service.lastError!;
+    expect(err, contains('storage upload'));
+    expect(err, contains('HTTP 403 (Forbidden): Detailed server failure'));
+    expect(err, contains('[REDACTED]'));
+    expect(err, isNot(contains('super-secret-jwt-999')));
+    expect(err, endsWith('...'));
+    final snippetStart = err.indexOf('HTTP 403 (Forbidden): ');
+    final snippetPart = err.substring(
+      snippetStart + 'HTTP 403 (Forbidden): '.length,
+    );
+    expect(snippetPart.length, lessThanOrEqualTo(200));
   });
 }
 

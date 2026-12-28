@@ -26,6 +26,7 @@ const String kCloudNotebooksTable = 'noteflow_cloud_notebooks';
 const String kCloudReaderBucket = 'noteflow-reader';
 const int kCloudStandardUploadMaxBytes = 5 * 1024 * 1024;
 const int kCloudTusChunkSizeBytes = 6 * 1024 * 1024;
+const int kCloudStandardFallbackMaxBytes = 25 * 1024 * 1024;
 const int kCloudSupabaseFreeMaxObjectBytes = 50 * 1024 * 1024;
 const List<Duration> kDefaultCloudRetryBackoffs = <Duration>[
   Duration(seconds: 1),
@@ -407,6 +408,7 @@ class CloudReaderSyncService extends ChangeNotifier {
   String? _userId;
 
   final Map<String, String> _lastPublishedHashes = <String, String>{};
+  final Map<String, String> _publishedHtmlPaths = <String, String>{};
   final Set<String> _uploadedClipIds = <String>{};
   final Map<String, List<_TrackedClipRecord>> _publishedClipsByNotebook =
       <String, List<_TrackedClipRecord>>{};
@@ -441,6 +443,8 @@ class CloudReaderSyncService extends ChangeNotifier {
 
   Map<String, String> get lastPublishedHashes =>
       Map<String, String>.unmodifiable(_lastPublishedHashes);
+  Map<String, String> get publishedHtmlPaths =>
+      Map<String, String>.unmodifiable(_publishedHtmlPaths);
   Set<String> get uploadedClipIds =>
       Set<String>.unmodifiable(_uploadedClipIds);
   List<CloudPendingOperation> get pendingQueue =>
@@ -525,6 +529,16 @@ class CloudReaderSyncService extends ChangeNotifier {
         for (final entry in rawHashes.entries) {
           if (entry.key is String && entry.value is String) {
             _lastPublishedHashes[entry.key as String] = entry.value as String;
+          }
+        }
+      }
+
+      final rawHtmlPaths = decoded['publishedHtmlPaths'];
+      if (rawHtmlPaths is Map) {
+        _publishedHtmlPaths.clear();
+        for (final entry in rawHtmlPaths.entries) {
+          if (entry.key is String && entry.value is String) {
+            _publishedHtmlPaths[entry.key as String] = entry.value as String;
           }
         }
       }
@@ -637,6 +651,7 @@ class CloudReaderSyncService extends ChangeNotifier {
       if (_userEmail != null) 'userEmail': _userEmail,
       if (_userId != null) 'userId': _userId,
       'lastPublishedHashes': _lastPublishedHashes,
+      'publishedHtmlPaths': _publishedHtmlPaths,
       'uploadedClipIds': _uploadedClipIds.toList(),
       'publishedClipsByNotebook': <String, dynamic>{
         for (final entry in _publishedClipsByNotebook.entries)
@@ -748,6 +763,7 @@ class CloudReaderSyncService extends ChangeNotifier {
             decoded,
             response.statusCode,
             response.reasonPhrase,
+            rawBody: response.body,
           ),
         );
         _safeNotify();
@@ -833,6 +849,7 @@ class CloudReaderSyncService extends ChangeNotifier {
               decoded,
               response.statusCode,
               response.reasonPhrase,
+              rawBody: response.body,
             ),
           );
           await _persistState();
@@ -986,6 +1003,7 @@ class CloudReaderSyncService extends ChangeNotifier {
 
   void _clearSyncCaches() {
     _lastPublishedHashes.clear();
+    _publishedHtmlPaths.clear();
     _uploadedClipIds.clear();
     _publishedClipsByNotebook.clear();
     _pendingQueue.clear();
@@ -1080,6 +1098,7 @@ class CloudReaderSyncService extends ChangeNotifier {
     ) attemptCall, {
     Duration? timeout,
     bool allowRetry = true,
+    bool forceFreshConnection = false,
   }) async {
     final effectiveTimeout = timeout ?? requestTimeout;
     final maxRetries = allowRetry ? _retryBackoffs.length : 0;
@@ -1089,9 +1108,10 @@ class CloudReaderSyncService extends ChangeNotifier {
         await _retryDelay(_retryBackoffs[attempt - 1]);
       }
 
-      final useFreshClient = attempt > 0 && _shouldCreateFreshClientOnRetry;
+      final useFreshClient =
+          (attempt > 0 || forceFreshConnection) && _shouldCreateFreshClientOnRetry;
       final activeClient = useFreshClient ? _createRetryHttpClient() : _client;
-      final retryHeaders = attempt > 0
+      final retryHeaders = (attempt > 0 || forceFreshConnection)
           ? const <String, String>{'Connection': 'close'}
           : const <String, String>{};
 
@@ -1125,6 +1145,7 @@ class CloudReaderSyncService extends ChangeNotifier {
     ) send, {
     Duration? timeout,
     bool allowRetry = true,
+    bool forceFreshConnection = false,
   }) async {
     return _runHttpWithRetries(
       (http.Client activeClient, Map<String, String> retryHeaders) async {
@@ -1154,6 +1175,7 @@ class CloudReaderSyncService extends ChangeNotifier {
       },
       timeout: timeout,
       allowRetry: allowRetry,
+      forceFreshConnection: forceFreshConnection,
     );
   }
 
@@ -1711,7 +1733,8 @@ class CloudReaderSyncService extends ChangeNotifier {
       await _persistState();
     }
 
-    // 2. Generate placeholder HTML (NO embedded Base64 audio) and upload UTF-8 bytes.
+    // 2. Generate placeholder HTML (NO embedded Base64 audio) and upload UTF-8 bytes
+    //    to a content-versioned path so edits never hit TUS overwrite locks or CDN cache.
     final activeTokens = _activeThemeTokens;
     final html = await buildNotebookHtmlString(
       notebook,
@@ -1723,14 +1746,31 @@ class CloudReaderSyncService extends ChangeNotifier {
       pdfPagePngRenderer: pdfPagePngRenderer,
       embedAudioAsPlaceholders: true,
     );
-    final htmlPath = '$currentUserId/notebooks/${notebook.id}/index.html';
+    final shortHash = contentHash.substring(0, math.min(12, contentHash.length));
+    final primaryHtmlPath =
+        '$currentUserId/notebooks/${notebook.id}/index-$shortHash.html';
     final htmlBytes = Uint8List.fromList(utf8.encode(html));
-    await _uploadStorageObject(
-      bytes: htmlBytes,
-      storagePath: htmlPath,
-      contentType: 'text/html; charset=utf-8',
-      operation: 'notebook HTML upload',
-    );
+    var htmlPath = primaryHtmlPath;
+    try {
+      await _uploadStorageObject(
+        bytes: htmlBytes,
+        storagePath: htmlPath,
+        contentType: 'text/html; charset=utf-8',
+        operation: 'notebook HTML upload',
+      );
+    } on _HttpApiException catch (error) {
+      if (error.statusCode != 409) {
+        rethrow;
+      }
+      htmlPath =
+          '$currentUserId/notebooks/${notebook.id}/index-$shortHash-${_clock().toUtc().millisecondsSinceEpoch}.html';
+      await _uploadStorageObject(
+        bytes: htmlBytes,
+        storagePath: htmlPath,
+        contentType: 'text/html; charset=utf-8',
+        operation: 'notebook HTML upload',
+      );
+    }
 
     // 3. Upsert metadata row in public.noteflow_cloud_notebooks.
     final trimmedTitle = notebook.title.trim();
@@ -1791,11 +1831,24 @@ class CloudReaderSyncService extends ChangeNotifier {
     }
     _ensureSuccessStatus(upsertResponse, 'metadata upsert');
 
+    final hadPreviousHash = _lastPublishedHashes.containsKey(notebook.id);
+    final previousHtmlPath = _publishedHtmlPaths[notebook.id];
     _lastPublishedHashes[notebook.id] = contentHash;
+    _publishedHtmlPaths[notebook.id] = htmlPath;
     _publishedClipsByNotebook[notebook.id] = <_TrackedClipRecord>[
       for (final e in manifestEntries)
         _TrackedClipRecord(clipId: e.clipId, storagePath: e.storagePath),
     ];
+
+    // Best-effort cleanup of previous HTML object only AFTER metadata points to htmlPath.
+    final legacyHtmlPath = '$currentUserId/notebooks/${notebook.id}/index.html';
+    final oldHtmlPath =
+        previousHtmlPath ?? (hadPreviousHash ? legacyHtmlPath : null);
+    if (oldHtmlPath != null &&
+        oldHtmlPath.isNotEmpty &&
+        oldHtmlPath != htmlPath) {
+      await _deleteStorageObjectBestEffort(oldHtmlPath);
+    }
   }
 
   Future<void> _executeTrashSync(String notebookId, bool isTrashed) async {
@@ -1840,8 +1893,12 @@ class CloudReaderSyncService extends ChangeNotifier {
 
     final trackedRecords =
         _publishedClipsByNotebook[notebookId] ?? const <_TrackedClipRecord>[];
+    final trackedHtmlPath = _publishedHtmlPaths[notebookId];
     final pathsToDelete = <String>{
-      '$currentUserId/notebooks/$notebookId/index.html',
+      if (trackedHtmlPath != null && trackedHtmlPath.isNotEmpty)
+        _normalizeStoragePath(trackedHtmlPath)
+      else
+        '$currentUserId/notebooks/$notebookId/index.html',
       if (clipStoragePaths.isNotEmpty)
         ...clipStoragePaths
       else
@@ -1895,6 +1952,7 @@ class CloudReaderSyncService extends ChangeNotifier {
     }
 
     _lastPublishedHashes.remove(notebookId);
+    _publishedHtmlPaths.remove(notebookId);
     final clipIdsToClean = <String>{
       for (final rec in trackedRecords) rec.clipId,
       for (final p in clipStoragePaths)
@@ -1961,12 +2019,29 @@ class CloudReaderSyncService extends ChangeNotifier {
 
     try {
       if (bytes.length > kCloudStandardUploadMaxBytes) {
-        await _uploadViaTus(
-          bytes: bytes,
-          storagePath: storagePath,
-          contentType: contentType,
-          operation: operation,
-        );
+        try {
+          await _uploadViaTus(
+            bytes: bytes,
+            storagePath: storagePath,
+            contentType: contentType,
+            operation: operation,
+          );
+        } on _HttpApiException catch (tusError) {
+          if (tusError.statusCode == 409 &&
+              bytes.length <= kCloudStandardFallbackMaxBytes) {
+            await _uploadViaStandardEndpoint(
+              bytes: bytes,
+              storagePath: storagePath,
+              contentType: contentType,
+              treatDuplicateConflictAsUploaded:
+                  treatDuplicateConflictAsUploaded,
+              preferPut: true,
+              forceFreshConnection: true,
+            );
+          } else {
+            rethrow;
+          }
+        }
       } else {
         await _uploadViaStandardEndpoint(
           bytes: bytes,
@@ -2020,35 +2095,43 @@ class CloudReaderSyncService extends ChangeNotifier {
     required String storagePath,
     required String contentType,
     bool treatDuplicateConflictAsUploaded = false,
+    bool preferPut = false,
+    bool forceFreshConnection = false,
   }) async {
     final uploadUri = _storageObjectUri(storagePath);
-    Future<http.Response> sendPost() {
+    Future<http.Response> sendUpload({required bool usePut}) {
       return _sendAuthorized(
-        (String token, http.Client client, Map<String, String> retryHeaders) =>
-            client.post(
-          uploadUri,
-          headers: _buildAuthHeaders(
+        (String token, http.Client client, Map<String, String> retryHeaders) {
+          final headers = _buildAuthHeaders(
             token,
             extra: <String, String>{
               ...retryHeaders,
               'Content-Type': contentType,
               'x-upsert': 'true',
             },
-          ),
-          body: bytes,
-        ),
+          );
+          return usePut
+              ? client.put(uploadUri, headers: headers, body: bytes)
+              : client.post(uploadUri, headers: headers, body: bytes);
+        },
         timeout: uploadTimeout,
+        forceFreshConnection: forceFreshConnection,
       );
     }
 
-    var response = await sendPost();
+    var usePut = preferPut;
+    var response = await sendUpload(usePut: usePut);
+    if (usePut && (response.statusCode == 404 || response.statusCode == 405)) {
+      usePut = false;
+      response = await sendUpload(usePut: false);
+    }
     if (response.statusCode == 409) {
       if (treatDuplicateConflictAsUploaded &&
           _isDuplicateStorageConflict(response)) {
         return;
       }
-      await _deleteStorageObjectIgnoreNotFound(storagePath);
-      response = await sendPost();
+      await _deleteStorageObjectBestEffort(storagePath);
+      response = await sendUpload(usePut: usePut);
       if (response.statusCode == 409 &&
           treatDuplicateConflictAsUploaded &&
           _isDuplicateStorageConflict(response)) {
@@ -2100,10 +2183,10 @@ class CloudReaderSyncService extends ChangeNotifier {
           if (staleLocation != null && staleLocation.isNotEmpty) {
             final staleUri = _tryResolveTusUploadUri(createUri, staleLocation);
             if (staleUri != null) {
-              await _terminateTusUploadIgnoreNotFound(staleUri);
+              await _terminateTusUploadBestEffort(staleUri);
             }
           }
-          await _deleteStorageObjectIgnoreNotFound(normalizedPath);
+          await _deleteStorageObjectBestEffort(normalizedPath);
           continue;
         }
 
@@ -2159,8 +2242,8 @@ class CloudReaderSyncService extends ChangeNotifier {
               }
             }
             if (recreateAttempt == 0) {
-              await _terminateTusUploadIgnoreNotFound(chunkUri);
-              await _deleteStorageObjectIgnoreNotFound(normalizedPath);
+              await _terminateTusUploadBestEffort(chunkUri);
+              await _deleteStorageObjectBestEffort(normalizedPath);
               shouldRecreate = true;
               break;
             }
@@ -2193,39 +2276,40 @@ class CloudReaderSyncService extends ChangeNotifier {
     }
   }
 
-  Future<void> _deleteStorageObjectIgnoreNotFound(String storagePath) async {
-    final delObjUri = _storageObjectUri(storagePath);
-    final res = await _sendAuthorized(
-      (String token, http.Client client, Map<String, String> retryHeaders) =>
-          client.delete(
-        delObjUri,
-        headers: _buildAuthHeaders(token, extra: retryHeaders),
-      ),
-    );
-    if (res.statusCode != 404) {
-      _ensureSuccessApiStatus(res, stage: 'storage delete');
+  Future<void> _deleteStorageObjectBestEffort(String storagePath) async {
+    try {
+      final delObjUri = _storageObjectUri(storagePath);
+      await _sendAuthorized(
+        (String token, http.Client client, Map<String, String> retryHeaders) =>
+            client.delete(
+          delObjUri,
+          headers: _buildAuthHeaders(token, extra: retryHeaders),
+        ),
+        allowRetry: false,
+      );
+    } catch (_) {
+      // Strictly best-effort: never abort upload/publish on cleanup errors.
     }
   }
 
-  Future<void> _terminateTusUploadIgnoreNotFound(Uri uploadUri) async {
-    final res = await _sendAuthorized(
-      (String token, http.Client client, Map<String, String> retryHeaders) =>
-          client.delete(
-        uploadUri,
-        headers: _buildAuthHeaders(
-          token,
-          extra: <String, String>{
-            ...retryHeaders,
-            'Tus-Resumable': '1.0.0',
-          },
+  Future<void> _terminateTusUploadBestEffort(Uri uploadUri) async {
+    try {
+      await _sendAuthorized(
+        (String token, http.Client client, Map<String, String> retryHeaders) =>
+            client.delete(
+          uploadUri,
+          headers: _buildAuthHeaders(
+            token,
+            extra: <String, String>{
+              ...retryHeaders,
+              'Tus-Resumable': '1.0.0',
+            },
+          ),
         ),
-      ),
-    );
-    if (res.statusCode != 404 &&
-        res.statusCode != 405 &&
-        res.statusCode != 410 &&
-        res.statusCode != 412) {
-      _ensureSuccessApiStatus(res, stage: 'TUS cleanup');
+        allowRetry: false,
+      );
+    } catch (_) {
+      // Strictly best-effort: ignore 400/404/405/409/410/412 or network errors.
     }
   }
 
@@ -2323,6 +2407,7 @@ class CloudReaderSyncService extends ChangeNotifier {
         decoded,
         response.statusCode,
         response.reasonPhrase,
+        rawBody: response.body,
       ),
       stage: stage,
     );
@@ -2384,7 +2469,7 @@ class CloudReaderSyncService extends ChangeNotifier {
     final decoded = _tryDecodeJsonMap(response.body);
     throw _HttpApiException(
       response.statusCode,
-      '$operation failed: ${_extractApiErrorMessage(decoded, response.statusCode, response.reasonPhrase)}',
+      '$operation failed: ${_extractApiErrorMessage(decoded, response.statusCode, response.reasonPhrase, rawBody: response.body)}',
     );
   }
 
@@ -2404,21 +2489,47 @@ class CloudReaderSyncService extends ChangeNotifier {
   String _extractApiErrorMessage(
     Map<String, dynamic>? payload,
     int statusCode,
-    String? reasonPhrase,
-  ) {
+    String? reasonPhrase, {
+    String? rawBody,
+  }) {
     final dynamic rawError = payload?['error'];
-    final String candidate = payload?['msg'] as String? ??
-        payload?['message'] as String? ??
-        payload?['error_description'] as String? ??
-        (rawError is String
-            ? rawError
-            : (rawError is Map<String, dynamic>
-                ? rawError['message'] as String?
-                : null)) ??
-        (reasonPhrase != null && reasonPhrase.isNotEmpty
-            ? 'HTTP $statusCode ($reasonPhrase)'
-            : 'HTTP $statusCode');
-    return _redactSensitiveText(candidate);
+    final parts = <String>[];
+    void addPart(Object? value) {
+      if (value == null) {
+        return;
+      }
+      final trimmed = value.toString().trim();
+      if (trimmed.isNotEmpty && !parts.contains(trimmed)) {
+        parts.add(trimmed);
+      }
+    }
+
+    addPart(payload?['msg']);
+    addPart(payload?['message']);
+    addPart(payload?['error_description']);
+    if (rawError is String) {
+      addPart(rawError);
+    } else if (rawError is Map<String, dynamic>) {
+      addPart(rawError['message']);
+    }
+    addPart(payload?['code']);
+    addPart(payload?['statusCode']);
+
+    var snippet = parts.isNotEmpty
+        ? parts.join(' - ')
+        : (rawBody ?? '').replaceAll(RegExp(r'\s+'), ' ').trim();
+    snippet = _redactSensitiveText(snippet);
+    if (snippet.length > 200) {
+      snippet = '${snippet.substring(0, 197)}...';
+    }
+
+    final statusLabel = (reasonPhrase != null && reasonPhrase.isNotEmpty)
+        ? 'HTTP $statusCode ($reasonPhrase)'
+        : 'HTTP $statusCode';
+    if (snippet.isEmpty || snippet == statusLabel) {
+      return statusLabel;
+    }
+    return '$statusLabel: $snippet';
   }
 
   String _redactSensitiveText(String input) {

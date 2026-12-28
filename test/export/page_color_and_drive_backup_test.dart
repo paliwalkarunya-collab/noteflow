@@ -450,7 +450,9 @@ void main() {
             200,
           );
         }
-        if (req.url.path.endsWith('/index.html')) {
+        if (req.method == 'POST' &&
+            req.url.path.contains('/notebooks/') &&
+            req.url.path.endsWith('.html')) {
           uploadedHtmls.add(utf8.decode(req.bodyBytes));
         }
         return http.Response('', 200);
