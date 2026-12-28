@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'noteflow-reader-shell-v1';
+const SHELL_CACHE = 'noteflow-reader-shell-v2';
 
 const APP_SHELL_ASSETS = [
   '/',
@@ -8,6 +8,8 @@ const APP_SHELL_ASSETS = [
   '/assets/app.js',
   '/assets/supabase-lite.js',
   '/assets/html-hydrator.js',
+  '/assets/reader-bridge.js',
+  '/assets/fullscreen-controller.js',
   '/reader-frame.js',
   '/icons/icon.svg',
   '/icons/favicon-32.png',
@@ -96,17 +98,19 @@ self.addEventListener('fetch', (event) => {
 
   event.respondWith(
     caches.match(request).then((cached) => {
-      const networkFetch = fetch(request)
-        .then((response) => {
-          if (response.ok && response.type === 'basic') {
-            const clone = response.clone();
-            caches.open(SHELL_CACHE).then((cache) => cache.put(request, clone));
-          }
-          return response;
-        })
-        .catch(() => cached);
+      const networkFetch = fetch(request).then((response) => {
+        if (response.ok && response.type === 'basic') {
+          const clone = response.clone();
+          caches.open(SHELL_CACHE).then((cache) => cache.put(request, clone));
+        }
+        return response;
+      });
 
-      return cached || networkFetch;
+      if (cached) {
+        networkFetch.catch(() => {});
+        return cached;
+      }
+      return networkFetch;
     }),
   );
 });

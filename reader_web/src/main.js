@@ -5,6 +5,18 @@ import {
   normalizeAudioManifest,
   normalizeStoragePath,
 } from './html-hydrator.js';
+import {
+  PLAYBACK_RATE_LABELS,
+  PLAYBACK_RATES,
+  buildBridgeMessage,
+  createAudioPillUiState,
+  formatClockSec,
+  formatCompactPillLabel,
+  generateChannelToken,
+  parseIframeMessage,
+  rateIndexForRate,
+} from './reader-bridge.js';
+import { createFullscreenController } from './fullscreen-controller.js';
 
 const SUPABASE_URL = __NOTEFLOW_SUPABASE_URL__;
 const SUPABASE_ANON_KEY = __NOTEFLOW_SUPABASE_ANON_KEY__;
@@ -60,7 +72,9 @@ const els = {
   readerMeta: document.getElementById('reader-notebook-meta'),
   readerClipsToggleBtn: document.getElementById('reader-clips-toggle-btn'),
   readerClipsLabel: document.getElementById('reader-clips-label'),
+  readerClipsCount: document.getElementById('reader-clips-count'),
   downloadOfflineBtn: document.getElementById('download-offline-btn'),
+  readerFullscreenBtn: document.getElementById('reader-fullscreen-btn'),
   readerClipsDrawer: document.getElementById('reader-clips-drawer'),
   closeClipsDrawerBtn: document.getElementById('close-clips-drawer-btn'),
   readerClipsList: document.getElementById('reader-clips-list'),
@@ -71,6 +85,51 @@ const els = {
   readerRetryBtn: document.getElementById('reader-retry-btn'),
   readerStage: document.getElementById('reader-stage'),
   readerIframe: document.getElementById('reader-iframe'),
+
+  fsCornerPill: document.getElementById('fs-corner-pill'),
+  fsControlsBtn: document.getElementById('fs-controls-btn'),
+  fsPageChip: document.getElementById('fs-page-chip'),
+  fsExitBtn: document.getElementById('fs-exit-btn'),
+  fsControlsPopover: document.getElementById('fs-controls-popover'),
+  fsPrevPageBtn: document.getElementById('fs-prev-page-btn'),
+  fsPopoverPageLabel: document.getElementById('fs-popover-page-label'),
+  fsNextPageBtn: document.getElementById('fs-next-page-btn'),
+  fsZoomOutBtn: document.getElementById('fs-zoom-out-btn'),
+  fsZoomResetBtn: document.getElementById('fs-zoom-reset-btn'),
+  fsZoomInBtn: document.getElementById('fs-zoom-in-btn'),
+  fsThemeBtn: document.getElementById('fs-theme-btn'),
+  fsThemeLabel: document.getElementById('fs-theme-label'),
+  fsSaveBtn: document.getElementById('fs-save-btn'),
+
+  fsAudioPill: document.getElementById('fs-audio-pill'),
+  fsPillPlayBtn: document.getElementById('fs-pill-play-btn'),
+  fsPillIconPlay: document.getElementById('fs-pill-icon-play'),
+  fsPillIconPause: document.getElementById('fs-pill-icon-pause'),
+  fsPillExpandArea: document.getElementById('fs-pill-expand-area'),
+  fsPillLabel: document.getElementById('fs-pill-label'),
+  fsPillProgressFill: document.getElementById('fs-pill-progress-fill'),
+  fsPillSpeedBtn: document.getElementById('fs-pill-speed-btn'),
+  fsPillExpandBtn: document.getElementById('fs-pill-expand-btn'),
+  fsPillTuckBtn: document.getElementById('fs-pill-tuck-btn'),
+
+  fsSpeakerRestoreBtn: document.getElementById('fs-speaker-restore-btn'),
+  fsSpeakerActiveDot: document.getElementById('fs-speaker-active-dot'),
+
+  fsAudioSheet: document.getElementById('fs-audio-sheet'),
+  fsSheetTitle: document.getElementById('fs-sheet-title'),
+  fsSheetMeta: document.getElementById('fs-sheet-meta'),
+  fsSheetJumpBtn: document.getElementById('fs-sheet-jump-btn'),
+  fsSheetJumpLabel: document.getElementById('fs-sheet-jump-label'),
+  fsSheetCollapseBtn: document.getElementById('fs-sheet-collapse-btn'),
+  fsSheetScrubber: document.getElementById('fs-sheet-scrubber'),
+  fsSheetTime: document.getElementById('fs-sheet-time'),
+  fsSheetBack10Btn: document.getElementById('fs-sheet-back10-btn'),
+  fsSheetPlayBtn: document.getElementById('fs-sheet-play-btn'),
+  fsSheetIconPlay: document.getElementById('fs-sheet-icon-play'),
+  fsSheetIconPause: document.getElementById('fs-sheet-icon-pause'),
+  fsSheetFwd10Btn: document.getElementById('fs-sheet-fwd10-btn'),
+  fsSheetSpeedGroup: document.getElementById('fs-sheet-speed-group'),
+  fsSheetClipsList: document.getElementById('fs-sheet-clips-list'),
 
   fallbackDock: document.getElementById('fallback-audio-dock'),
   fallbackClipTitle: document.getElementById('fallback-clip-title'),
@@ -98,6 +157,26 @@ const state = {
   openManifest: [],
   openSignedUrlByPath: new Map(),
   openHasInlineAudio: true,
+  channelToken: '',
+  isFullscreen: false,
+  currentPageIndex: 0,
+  totalPages: 0,
+  currentZoom: 1,
+  bridgeClips: [],
+  audioState: {
+    globalClipIndex: 0,
+    pageIndex: 0,
+    totalClips: 0,
+    title: 'Voice Note',
+    playing: false,
+    ended: false,
+    currentTimeSec: 0,
+    durationSec: 0,
+    rate: 1,
+    available: false,
+  },
+  sheetScrubbing: false,
+  audioPillUi: createAudioPillUiState(),
   fallbackClips: [],
   fallbackClipIndex: 0,
   fallbackRateIndex: 0,
@@ -105,8 +184,18 @@ const state = {
   fallbackPendingSeek: null,
 };
 
-const RATES = [1, 1.25, 1.5, 2];
-const RATE_LABELS = ['1x', '1.25x', '1.5x', '2x'];
+const RATES = PLAYBACK_RATES;
+const RATE_LABELS = PLAYBACK_RATE_LABELS;
+
+function postToIframe(type, payload = {}) {
+  if (els.readerView.hidden || !state.channelToken || !els.readerIframe.contentWindow) return;
+  try {
+    els.readerIframe.contentWindow.postMessage(
+      buildBridgeMessage(state.channelToken, type, payload),
+      '*',
+    );
+  } catch {}
+}
 
 // --- Theme Management ---
 function detectInitialTheme() {
@@ -124,15 +213,16 @@ function applyTheme(mode) {
   state.theme = mode === 'dark' ? 'dark' : 'light';
   document.documentElement.setAttribute('data-theme', state.theme);
   els.libraryThemeBtn.setAttribute('aria-pressed', state.theme === 'dark' ? 'true' : 'false');
+  if (els.fsThemeBtn) {
+    els.fsThemeBtn.setAttribute('aria-pressed', state.theme === 'dark' ? 'true' : 'false');
+  }
+  if (els.fsThemeLabel) {
+    els.fsThemeLabel.textContent = state.theme === 'dark' ? 'Dark' : 'Light';
+  }
   try {
     localStorage.setItem(THEME_STORAGE_KEY, state.theme);
   } catch {}
-  if (!els.readerView.hidden && els.readerIframe.contentWindow) {
-    els.readerIframe.contentWindow.postMessage(
-      { type: 'noteflow-set-theme', theme: state.theme },
-      '*',
-    );
-  }
+  postToIframe('noteflow-set-theme', { theme: state.theme });
 }
 
 // --- View Routing ---
@@ -193,14 +283,15 @@ function sanitizeFileName(title) {
 }
 
 function formatAuthError(error) {
+  const code = String(error?.code || '').toLowerCase();
   const msg = String(error?.message || '').toLowerCase();
-  if (msg.includes('invalid login credentials')) {
+  if (code === 'invalid_credentials' || msg.includes('invalid login credentials') || msg.includes('invalid_grant')) {
     return 'Incorrect email or password. Check your credentials and try again.';
   }
-  if (msg.includes('email not confirmed')) {
+  if (code === 'email_not_confirmed' || msg.includes('email not confirmed')) {
     return 'This account email has not been confirmed yet.';
   }
-  if (msg.includes('rate limit') || msg.includes('too many requests')) {
+  if (code === 'over_request_rate_limit' || msg.includes('rate limit') || msg.includes('too many requests')) {
     return 'Too many sign-in attempts. Wait a moment before retrying.';
   }
   if (msg.includes('fetch') || msg.includes('network')) {
@@ -240,6 +331,11 @@ els.authForm.addEventListener('submit', async (ev) => {
     els.authEmail.focus();
     return;
   }
+  if (!email.includes('@')) {
+    setAuthError('Enter a valid email address.');
+    els.authEmail.focus();
+    return;
+  }
   if (!password) {
     setAuthError('Enter your password.');
     els.authPassword.focus();
@@ -257,7 +353,9 @@ els.authForm.addEventListener('submit', async (ev) => {
     }
     els.authPassword.value = '';
     state.session = data.session;
-    onAuthenticated();
+    if (els.libraryView.hidden && els.readerView.hidden) {
+      onAuthenticated();
+    }
   } catch (err) {
     setAuthError(formatAuthError(err));
   } finally {
@@ -503,7 +601,13 @@ async function loadLibrary({ silent = false } = {}) {
     renderFolderPills();
     renderNotebookGrid();
   } catch (err) {
-    if (err?.status === 401 || String(err?.message || '').toLowerCase().includes('jwt')) {
+    const msgLower = String(err?.message || '').toLowerCase();
+    if (
+      err?.status === 401 ||
+      err?.code === 'PGRST301' ||
+      err?.code === 'PGRST302' ||
+      msgLower.includes('jwt')
+    ) {
       await handleSignOut();
       return;
     }
@@ -663,6 +767,36 @@ function selectFallbackClip(index, autoplay = false) {
     applyFallbackRate();
     els.fallbackAudioEl.play().catch(() => {});
   }
+  syncFallbackAudioToPill();
+}
+
+function syncFallbackAudioToPill() {
+  if (state.openHasInlineAudio || !state.fallbackClips.length) return;
+  const idx = Math.max(0, Math.min(state.fallbackClipIndex, state.fallbackClips.length - 1));
+  const clip = state.fallbackClips[idx];
+  const fallbackDur = clip ? Math.max(0, (clip.durationMs || 0) / 1000) : 0;
+  const dur =
+    Number.isFinite(els.fallbackAudioEl.duration) && els.fallbackAudioEl.duration > 0
+      ? els.fallbackAudioEl.duration
+      : fallbackDur;
+  state.audioState = {
+    globalClipIndex: idx,
+    clipId: clip?.clipId || '',
+    pageId: '',
+    pageIndex: clip?.pageIndex || 0,
+    clipIndexInPage: 0,
+    totalClips: state.fallbackClips.length,
+    title: clip?.title || `Voice Note ${idx + 1}`,
+    playing: !els.fallbackAudioEl.paused && !els.fallbackAudioEl.ended,
+    ended: Boolean(els.fallbackAudioEl.ended),
+    currentTimeSec: els.fallbackAudioEl.currentTime || 0,
+    durationSec: dur,
+    rate: RATES[state.fallbackRateIndex] || 1,
+    available: Boolean(clip?.signedUrl),
+    errorMessage: '',
+  };
+  state.audioPillUi.syncRate(state.audioState.rate);
+  renderAudioOverlayUI();
 }
 
 function configureFallbackDock(clips) {
@@ -689,6 +823,16 @@ function configureFallbackDock(clips) {
   } else {
     els.fallbackClipPills.hidden = true;
   }
+  state.bridgeClips = clips.map((clip, idx) => ({
+    globalIndex: idx,
+    clipId: clip.clipId,
+    pageId: '',
+    pageIndex: clip.pageIndex || 0,
+    clipIndexInPage: 0,
+    title: clip.title,
+    durationMs: clip.durationMs || 0,
+    available: Boolean(clip.signedUrl),
+  }));
   selectFallbackClip(0, false);
 }
 
@@ -707,6 +851,7 @@ els.fallbackSpeedBtn.addEventListener('click', () => {
   state.fallbackRateIndex = (state.fallbackRateIndex + 1) % RATES.length;
   applyFallbackRate();
   els.fallbackSpeedBtn.textContent = RATE_LABELS[state.fallbackRateIndex];
+  syncFallbackAudioToPill();
 });
 
 els.fallbackScrubber.addEventListener('pointerdown', () => {
@@ -747,11 +892,19 @@ els.fallbackScrubber.addEventListener('touchend', commitFallbackScrub);
 els.fallbackAudioEl.addEventListener('play', () => {
   applyFallbackRate();
   syncFallbackPlayIcon(true);
+  syncFallbackAudioToPill();
 });
-els.fallbackAudioEl.addEventListener('pause', () => syncFallbackPlayIcon(false));
-els.fallbackAudioEl.addEventListener('ended', () => syncFallbackPlayIcon(false));
+els.fallbackAudioEl.addEventListener('pause', () => {
+  syncFallbackPlayIcon(false);
+  syncFallbackAudioToPill();
+});
+els.fallbackAudioEl.addEventListener('ended', () => {
+  syncFallbackPlayIcon(false);
+  syncFallbackAudioToPill();
+});
 els.fallbackAudioEl.addEventListener('timeupdate', () => {
   if (!state.fallbackScrubbing) syncFallbackTime();
+  syncFallbackAudioToPill();
 });
 els.fallbackAudioEl.addEventListener('loadedmetadata', () => {
   applyFallbackRate();
@@ -760,6 +913,454 @@ els.fallbackAudioEl.addEventListener('loadedmetadata', () => {
     state.fallbackPendingSeek = null;
   }
   syncFallbackTime();
+  syncFallbackAudioToPill();
+});
+
+// --- Full-Screen & Floating Audio Pill / Sheet Coordination ---
+let cornerDimTimer = null;
+let lastRenderedClipKey = '';
+
+function wakeCornerPill() {
+  if (cornerDimTimer) {
+    clearTimeout(cornerDimTimer);
+    cornerDimTimer = null;
+  }
+  els.fsCornerPill.classList.remove('is-scrolling-dim');
+}
+
+function dimCornerPillOnScroll() {
+  if (!state.isFullscreen || !els.fsControlsPopover.hidden) return;
+  els.fsCornerPill.classList.add('is-scrolling-dim');
+  if (cornerDimTimer) clearTimeout(cornerDimTimer);
+  cornerDimTimer = setTimeout(() => {
+    cornerDimTimer = null;
+    els.fsCornerPill.classList.remove('is-scrolling-dim');
+  }, 1400);
+}
+
+function setControlsPopoverOpen(open) {
+  els.fsControlsPopover.hidden = !open;
+  els.fsControlsBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (open) wakeCornerPill();
+}
+
+function renderFullscreenControlsMeta() {
+  const total = Math.max(1, state.totalPages || 1);
+  const current = Math.max(1, Math.min(total, state.currentPageIndex + 1));
+  els.fsPageChip.textContent = `${current}/${total}`;
+  els.fsPopoverPageLabel.textContent = `Page ${current} of ${total}`;
+  els.fsPrevPageBtn.disabled = state.currentPageIndex <= 0;
+  els.fsNextPageBtn.disabled = state.currentPageIndex >= total - 1;
+  els.fsZoomResetBtn.textContent = `${Math.round((state.currentZoom || 1) * 100)}%`;
+}
+
+function renderSheetClipRows(clips, activeIdx) {
+  const sig = `${clips.map((c) => `${c.globalIndex}:${c.title}:${c.pageIndex}:${c.durationMs}`).join('|')}@${activeIdx}`;
+  if (sig === lastRenderedClipKey) return;
+  lastRenderedClipKey = sig;
+
+  els.fsSheetClipsList.innerHTML = '';
+  const frag = document.createDocumentFragment();
+  for (let i = 0; i < clips.length; i++) {
+    const clip = clips[i];
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = `fs-sheet-clip-row${i === activeIdx ? ' is-active' : ''}`;
+    if (i === activeIdx) row.setAttribute('aria-current', 'true');
+    if (!clip.available) row.disabled = true;
+
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'fs-sheet-clip-title';
+    titleSpan.textContent = `${i + 1}. ${clip.title}`;
+
+    const metaSpan = document.createElement('span');
+    metaSpan.className = 'fs-sheet-clip-meta mono';
+    metaSpan.textContent =
+      `P.${clip.pageIndex + 1} \u00b7 ${formatDurationMs(clip.durationMs)}` +
+      (clip.available ? '' : ' (Unavailable)');
+
+    row.appendChild(titleSpan);
+    row.appendChild(metaSpan);
+    row.addEventListener('click', () => {
+      wakeCornerPill();
+      dispatchAudioCommand('select-clip', {
+        globalClipIndex: clip.globalIndex,
+        autoplay: true,
+        jumpToPage: true,
+      });
+    });
+    frag.appendChild(row);
+  }
+  els.fsSheetClipsList.appendChild(frag);
+}
+
+function renderAudioOverlayUI() {
+  const clips = state.bridgeClips;
+  const totalClips = Math.max(state.audioState.totalClips || 0, clips.length);
+  state.audioPillUi.setHasClips(totalClips > 0);
+
+  const shouldShow = state.isFullscreen && totalClips > 0 && !els.readerStage.hidden;
+  if (!shouldShow) {
+    els.fsAudioPill.hidden = true;
+    els.fsAudioSheet.hidden = true;
+    els.fsSpeakerRestoreBtn.hidden = true;
+    return;
+  }
+
+  const a = state.audioState;
+  const mode = state.audioPillUi.getMode();
+  els.fsAudioPill.hidden = mode !== 'pill';
+  els.fsAudioSheet.hidden = mode !== 'sheet';
+  els.fsSpeakerRestoreBtn.hidden = mode !== 'tucked';
+  els.fsPillExpandBtn.setAttribute('aria-expanded', mode === 'sheet' ? 'true' : 'false');
+
+  const compactLabel = formatCompactPillLabel({
+    pageIndex: a.pageIndex,
+    globalClipIndex: a.globalClipIndex,
+    totalClips,
+  });
+  els.fsPillLabel.textContent = compactLabel;
+
+  const dur = Number.isFinite(a.durationSec) && a.durationSec > 0 ? a.durationSec : 0;
+  const cur = Number.isFinite(a.currentTimeSec) && a.currentTimeSec > 0 ? a.currentTimeSec : 0;
+  const pct = dur > 0 ? Math.max(0, Math.min(100, (cur / dur) * 100)) : 0;
+  els.fsPillProgressFill.style.width = `${pct.toFixed(1)}%`;
+
+  const speedLabel = state.audioPillUi.getRateLabel();
+  els.fsPillSpeedBtn.textContent = speedLabel;
+  els.fsPillSpeedBtn.setAttribute('aria-label', `Playback speed ${speedLabel}`);
+
+  const playing = Boolean(a.playing);
+  const available = Boolean(a.available);
+  els.fsPillIconPlay.hidden = playing;
+  els.fsPillIconPause.hidden = !playing;
+  els.fsPillPlayBtn.setAttribute('aria-label', playing ? 'Pause audio' : 'Play audio');
+  els.fsPillPlayBtn.disabled = !available;
+
+  els.fsSpeakerActiveDot.hidden = !playing;
+
+  els.fsSheetIconPlay.hidden = playing;
+  els.fsSheetIconPause.hidden = !playing;
+  els.fsSheetPlayBtn.setAttribute('aria-label', playing ? 'Pause audio' : 'Play audio');
+  els.fsSheetPlayBtn.disabled = !available;
+  els.fsSheetBack10Btn.disabled = !available;
+  els.fsSheetFwd10Btn.disabled = !available;
+
+  els.fsSheetTitle.textContent = a.title || 'Voice Note';
+  els.fsSheetMeta.textContent = `Page ${a.pageIndex + 1} \u00b7 Clip ${a.globalClipIndex + 1} of ${totalClips}`;
+  els.fsSheetJumpLabel.textContent = `Page ${a.pageIndex + 1}`;
+  els.fsSheetJumpBtn.setAttribute('aria-label', `Jump to page ${a.pageIndex + 1}`);
+
+  if (!state.sheetScrubbing) {
+    els.fsSheetScrubber.max = dur > 0 ? String(dur) : '1';
+    els.fsSheetScrubber.value = String(Math.min(cur, dur > 0 ? dur : 1));
+    els.fsSheetScrubber.disabled = !available;
+    els.fsSheetTime.textContent = `${formatClockSec(cur)} / ${formatClockSec(dur)}`;
+  }
+
+  const speedButtons = els.fsSheetSpeedGroup.querySelectorAll('.fs-speed-option');
+  const activeRate = state.audioPillUi.getRate();
+  speedButtons.forEach((btn) => {
+    const r = Number(btn.getAttribute('data-rate'));
+    btn.setAttribute('aria-pressed', Math.abs(r - activeRate) < 0.01 ? 'true' : 'false');
+  });
+
+  renderSheetClipRows(clips, a.globalClipIndex);
+}
+
+function renderFullscreenChrome() {
+  const showOverlay = state.isFullscreen && !els.readerView.hidden && !els.readerStage.hidden;
+  els.fsCornerPill.hidden = !showOverlay;
+  if (!showOverlay) {
+    setControlsPopoverOpen(false);
+    wakeCornerPill();
+  }
+  renderFullscreenControlsMeta();
+  renderAudioOverlayUI();
+}
+
+function dispatchAudioCommand(command, payload = {}) {
+  if (state.openHasInlineAudio) {
+    postToIframe('noteflow-audio-cmd', { command, ...payload });
+    return;
+  }
+  if (!state.fallbackClips.length) return;
+  if (command === 'select-clip') {
+    selectFallbackClip(payload.globalClipIndex ?? 0, Boolean(payload.autoplay));
+    if (payload.jumpToPage) {
+      const target = state.fallbackClips[state.fallbackClipIndex];
+      if (target) postToIframe('noteflow-jump-page', { pageIndex: target.pageIndex });
+    }
+    return;
+  }
+  const clip = state.fallbackClips[state.fallbackClipIndex];
+  if (!clip || !clip.signedUrl) return;
+  if (command === 'toggle-play') {
+    if (els.fallbackAudioEl.paused) {
+      applyFallbackRate();
+      els.fallbackAudioEl.play().catch(() => {});
+    } else {
+      els.fallbackAudioEl.pause();
+    }
+  } else if (command === 'play') {
+    applyFallbackRate();
+    els.fallbackAudioEl.play().catch(() => {});
+  } else if (command === 'pause') {
+    els.fallbackAudioEl.pause();
+  } else if (command === 'seek') {
+    const targetSec = Math.max(0, Number(payload.timeSec) || 0);
+    if (els.fallbackAudioEl.readyState >= 1) {
+      els.fallbackAudioEl.currentTime = targetSec;
+    } else {
+      state.fallbackPendingSeek = targetSec;
+    }
+    syncFallbackAudioToPill();
+  } else if (command === 'skip') {
+    const delta = Number(payload.deltaSec) || 0;
+    const dur = Number.isFinite(els.fallbackAudioEl.duration) ? els.fallbackAudioEl.duration : 0;
+    const cur = els.fallbackAudioEl.currentTime || 0;
+    const next = dur > 0 ? Math.max(0, Math.min(dur, cur + delta)) : Math.max(0, cur + delta);
+    if (els.fallbackAudioEl.readyState >= 1) {
+      els.fallbackAudioEl.currentTime = next;
+    } else {
+      state.fallbackPendingSeek = next;
+    }
+    syncFallbackAudioToPill();
+  } else if (command === 'set-rate') {
+    state.fallbackRateIndex = rateIndexForRate(payload.rate);
+    applyFallbackRate();
+    els.fallbackSpeedBtn.textContent = RATE_LABELS[state.fallbackRateIndex];
+    syncFallbackAudioToPill();
+  }
+}
+
+const fullscreenCtrl = createFullscreenController({
+  container: els.readerView,
+  doc: document,
+  win: window,
+  onChange(active) {
+    state.isFullscreen = active;
+    els.readerFullscreenBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    els.readerFullscreenBtn.setAttribute(
+      'aria-label',
+      active ? 'Exit full screen' : 'Enter full screen',
+    );
+    if (!active) {
+      setControlsPopoverOpen(false);
+      state.audioPillUi.collapseToPill();
+      wakeCornerPill();
+    }
+    postToIframe('noteflow-set-fullscreen', { fullscreen: active });
+    renderFullscreenChrome();
+  },
+});
+
+// Synchronous click handler: ZERO await before requestFullscreen / CSS fullscreen toggle
+els.readerFullscreenBtn.addEventListener('click', () => {
+  fullscreenCtrl.toggle();
+});
+
+els.fsExitBtn.addEventListener('click', () => {
+  fullscreenCtrl.exit();
+});
+
+els.fsControlsBtn.addEventListener('click', () => {
+  setControlsPopoverOpen(els.fsControlsPopover.hidden);
+});
+
+els.fsPrevPageBtn.addEventListener('click', () => {
+  wakeCornerPill();
+  postToIframe('noteflow-page-step', { delta: -1 });
+});
+els.fsNextPageBtn.addEventListener('click', () => {
+  wakeCornerPill();
+  postToIframe('noteflow-page-step', { delta: 1 });
+});
+els.fsZoomOutBtn.addEventListener('click', () => {
+  wakeCornerPill();
+  postToIframe('noteflow-zoom', { action: 'out' });
+});
+els.fsZoomResetBtn.addEventListener('click', () => {
+  wakeCornerPill();
+  postToIframe('noteflow-zoom', { action: 'reset' });
+});
+els.fsZoomInBtn.addEventListener('click', () => {
+  wakeCornerPill();
+  postToIframe('noteflow-zoom', { action: 'in' });
+});
+els.fsThemeBtn.addEventListener('click', () => {
+  wakeCornerPill();
+  applyTheme(state.theme === 'dark' ? 'light' : 'dark');
+});
+els.fsSaveBtn.addEventListener('click', () => {
+  setControlsPopoverOpen(false);
+  els.downloadOfflineBtn.click();
+});
+
+// Floating Audio Pill & Sheet interactions
+els.fsPillPlayBtn.addEventListener('click', () => {
+  wakeCornerPill();
+  dispatchAudioCommand('toggle-play');
+});
+els.fsPillExpandArea.addEventListener('click', () => {
+  wakeCornerPill();
+  setControlsPopoverOpen(false);
+  state.audioPillUi.expand();
+  renderAudioOverlayUI();
+});
+els.fsPillExpandBtn.addEventListener('click', () => {
+  wakeCornerPill();
+  setControlsPopoverOpen(false);
+  state.audioPillUi.expand();
+  renderAudioOverlayUI();
+});
+els.fsPillSpeedBtn.addEventListener('click', () => {
+  wakeCornerPill();
+  const next = state.audioPillUi.cycleSpeed();
+  dispatchAudioCommand('set-rate', { rate: next.rate });
+  renderAudioOverlayUI();
+});
+els.fsPillTuckBtn.addEventListener('click', () => {
+  wakeCornerPill();
+  state.audioPillUi.tuckToSpeaker();
+  renderAudioOverlayUI();
+});
+els.fsSpeakerRestoreBtn.addEventListener('click', () => {
+  wakeCornerPill();
+  state.audioPillUi.restoreFromSpeaker();
+  renderAudioOverlayUI();
+});
+
+els.fsSheetCollapseBtn.addEventListener('click', () => {
+  wakeCornerPill();
+  state.audioPillUi.collapseToPill();
+  renderAudioOverlayUI();
+});
+els.fsSheetJumpBtn.addEventListener('click', () => {
+  wakeCornerPill();
+  postToIframe('noteflow-jump-page', { pageIndex: state.audioState.pageIndex || 0 });
+});
+els.fsSheetPlayBtn.addEventListener('click', () => {
+  wakeCornerPill();
+  dispatchAudioCommand('toggle-play');
+});
+els.fsSheetBack10Btn.addEventListener('click', () => {
+  wakeCornerPill();
+  dispatchAudioCommand('skip', { deltaSec: -10 });
+});
+els.fsSheetFwd10Btn.addEventListener('click', () => {
+  wakeCornerPill();
+  dispatchAudioCommand('skip', { deltaSec: 10 });
+});
+els.fsSheetSpeedGroup.addEventListener('click', (ev) => {
+  const btn = ev.target && ev.target.closest ? ev.target.closest('.fs-speed-option') : null;
+  if (!btn) return;
+  wakeCornerPill();
+  const rate = Number(btn.getAttribute('data-rate'));
+  if (Number.isFinite(rate)) {
+    state.audioPillUi.syncRate(rate);
+    dispatchAudioCommand('set-rate', { rate });
+    renderAudioOverlayUI();
+  }
+});
+
+els.fsSheetScrubber.addEventListener('pointerdown', () => {
+  state.sheetScrubbing = true;
+});
+els.fsSheetScrubber.addEventListener('touchstart', () => {
+  state.sheetScrubbing = true;
+}, { passive: true });
+els.fsSheetScrubber.addEventListener('input', () => {
+  const sec = parseFloat(els.fsSheetScrubber.value || '0');
+  if (Number.isFinite(sec)) {
+    const dur = Number(state.audioState.durationSec) || 0;
+    els.fsSheetTime.textContent = `${formatClockSec(sec)} / ${formatClockSec(dur)}`;
+  }
+});
+function commitSheetScrub() {
+  if (!state.sheetScrubbing) return;
+  state.sheetScrubbing = false;
+  const sec = parseFloat(els.fsSheetScrubber.value || '0');
+  if (Number.isFinite(sec)) {
+    dispatchAudioCommand('seek', { timeSec: sec });
+  }
+}
+els.fsSheetScrubber.addEventListener('change', commitSheetScrub);
+els.fsSheetScrubber.addEventListener('pointerup', commitSheetScrub);
+els.fsSheetScrubber.addEventListener('touchend', commitSheetScrub);
+els.fsSheetScrubber.addEventListener('pointercancel', () => {
+  state.sheetScrubbing = false;
+});
+
+for (const overlayEl of [els.fsCornerPill, els.fsAudioPill, els.fsAudioSheet, els.fsSpeakerRestoreBtn]) {
+  overlayEl.addEventListener('pointerdown', wakeCornerPill, { passive: true });
+  overlayEl.addEventListener('touchstart', wakeCornerPill, { passive: true });
+  overlayEl.addEventListener('mouseenter', wakeCornerPill);
+  overlayEl.addEventListener('focusin', wakeCornerPill);
+}
+
+document.addEventListener('pointerdown', (ev) => {
+  if (
+    !els.fsControlsPopover.hidden &&
+    !els.fsControlsPopover.contains(ev.target) &&
+    !els.fsCornerPill.contains(ev.target)
+  ) {
+    setControlsPopoverOpen(false);
+  }
+});
+
+// Strict validated postMessage listener for sandboxed iframe ('null' origin + channelToken)
+window.addEventListener('message', (ev) => {
+  const msg = parseIframeMessage(ev, {
+    expectedSource: els.readerIframe.contentWindow,
+    expectedOrigin: 'null',
+    expectedToken: state.channelToken,
+  });
+  if (!msg) return;
+
+  if (msg.type === 'noteflow-bridge-ready') {
+    state.totalPages = msg.pageCount;
+    state.currentPageIndex = msg.currentPageIndex;
+    if (state.openHasInlineAudio) {
+      state.bridgeClips = msg.clips;
+      if (msg.activeAudio) {
+        state.audioState = msg.activeAudio;
+        state.audioPillUi.syncRate(msg.activeAudio.rate);
+      }
+    }
+    renderFullscreenChrome();
+  } else if (msg.type === 'noteflow-audio-state') {
+    if (state.openHasInlineAudio) {
+      state.audioState = msg.state;
+      state.audioPillUi.syncRate(msg.state.rate);
+      renderAudioOverlayUI();
+    }
+  } else if (msg.type === 'noteflow-reader-scroll') {
+    state.currentPageIndex = msg.pageIndex;
+    state.totalPages = msg.totalPages;
+    renderFullscreenControlsMeta();
+    dimCornerPillOnScroll();
+  } else if (msg.type === 'noteflow-page-state') {
+    state.currentPageIndex = msg.pageIndex;
+    state.totalPages = msg.totalPages;
+    state.currentZoom = msg.zoom;
+    renderFullscreenControlsMeta();
+  } else if (msg.type === 'noteflow-reader-activity') {
+    wakeCornerPill();
+  } else if (msg.type === 'noteflow-reader-escape') {
+    if (fullscreenCtrl.isActive()) {
+      fullscreenCtrl.exit();
+    }
+  } else if (msg.type === 'noteflow-theme-changed') {
+    state.theme = msg.theme;
+    document.documentElement.setAttribute('data-theme', state.theme);
+    els.libraryThemeBtn.setAttribute('aria-pressed', state.theme === 'dark' ? 'true' : 'false');
+    els.fsThemeBtn.setAttribute('aria-pressed', state.theme === 'dark' ? 'true' : 'false');
+    els.fsThemeLabel.textContent = state.theme === 'dark' ? 'Dark' : 'Light';
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, state.theme);
+    } catch {}
+  }
 });
 
 // --- Sandboxed Notebook Reader ---
@@ -772,7 +1373,11 @@ function renderClipsDrawer(manifest, signedUrlByPath) {
   }
 
   els.readerClipsToggleBtn.hidden = false;
-  els.readerClipsLabel.textContent = `Clips (${manifest.length})`;
+  els.readerClipsLabel.textContent = 'Clips';
+  if (els.readerClipsCount) {
+    els.readerClipsCount.textContent = String(manifest.length);
+  }
+  els.readerClipsToggleBtn.setAttribute('aria-label', `Clips (${manifest.length})`);
 
   manifest.forEach((entry, idx) => {
     const btn = document.createElement('button');
@@ -796,11 +1401,8 @@ function renderClipsDrawer(manifest, signedUrlByPath) {
       els.readerClipsToggleBtn.setAttribute('aria-expanded', 'false');
       if (!state.openHasInlineAudio) {
         selectFallbackClip(idx, true);
-      } else if (els.readerIframe.contentWindow) {
-        els.readerIframe.contentWindow.postMessage(
-          { type: 'noteflow-jump-page', pageIndex: entry.pageIndex },
-          '*',
-        );
+      } else {
+        postToIframe('noteflow-jump-page', { pageIndex: entry.pageIndex });
       }
     });
     els.readerClipsList.appendChild(btn);
@@ -808,6 +1410,9 @@ function renderClipsDrawer(manifest, signedUrlByPath) {
 }
 
 function closeNotebookReader() {
+  if (fullscreenCtrl.isActive()) {
+    fullscreenCtrl.exit();
+  }
   els.readerIframe.srcdoc = '';
   els.readerClipsDrawer.hidden = true;
   els.readerClipsToggleBtn.setAttribute('aria-expanded', 'false');
@@ -816,6 +1421,14 @@ function closeNotebookReader() {
   state.openRawHtml = '';
   state.openManifest = [];
   state.openSignedUrlByPath = new Map();
+  state.channelToken = '';
+  state.bridgeClips = [];
+  state.currentPageIndex = 0;
+  state.totalPages = 0;
+  state.currentZoom = 1;
+  state.audioPillUi.reset();
+  lastRenderedClipKey = '';
+  renderFullscreenChrome();
 }
 
 async function openNotebook(notebook) {
@@ -823,6 +1436,29 @@ async function openNotebook(notebook) {
   state.openRawHtml = '';
   state.openManifest = normalizeAudioManifest(notebook.audio_manifest);
   state.openSignedUrlByPath = new Map();
+  state.channelToken = generateChannelToken();
+  state.bridgeClips = [];
+  state.currentPageIndex = 0;
+  state.totalPages = Math.max(0, Number(notebook.page_count) || 0);
+  state.currentZoom = 1;
+  state.audioPillUi.reset();
+  lastRenderedClipKey = '';
+  state.audioState = {
+    globalClipIndex: 0,
+    clipId: '',
+    pageId: '',
+    pageIndex: 0,
+    clipIndexInPage: 0,
+    totalClips: state.openManifest.length,
+    title: 'Voice Note',
+    playing: false,
+    ended: false,
+    currentTimeSec: 0,
+    durationSec: 0,
+    rate: 1,
+    available: false,
+    errorMessage: '',
+  };
 
   els.readerTitle.textContent = (notebook.title || '').trim() || 'Untitled Notebook';
   const pageCnt = Math.max(0, Number(notebook.page_count) || 0);
@@ -838,6 +1474,7 @@ async function openNotebook(notebook) {
   els.readerClipsToggleBtn.hidden = true;
   els.downloadOfflineBtn.disabled = true;
   configureFallbackDock([]);
+  renderFullscreenChrome();
 
   els.readerLoadingText.textContent = 'Downloading private notebook...';
   els.readerLoading.hidden = false;
@@ -891,6 +1528,8 @@ async function openNotebook(notebook) {
     const hydrated = hydrateNotebookHtml(rawHtml, state.openManifest, signedUrlByPath, {
       readerScriptUrl,
       theme: state.theme,
+      channelToken: state.channelToken,
+      fullscreen: state.isFullscreen,
     });
 
     state.openHasInlineAudio = hydrated.hasInlineAudio;
@@ -910,12 +1549,14 @@ async function openNotebook(notebook) {
       }));
       configureFallbackDock(dockClips);
     }
+    renderFullscreenChrome();
   } catch (err) {
     els.readerLoading.hidden = true;
     els.readerStage.hidden = true;
     els.readerErrorText.textContent =
       err?.message || 'Unable to open this notebook. Please check your session and try again.';
     els.readerError.hidden = false;
+    renderFullscreenChrome();
   }
 }
 
@@ -1032,6 +1673,7 @@ async function initApp() {
     if (event === 'SIGNED_OUT' || !session) {
       closeNotebookReader();
       state.notebooks = [];
+      els.userEmailLabel.textContent = '';
       clearSwPrivateCaches();
       showView('auth');
     } else if (event === 'SIGNED_IN' && els.libraryView.hidden && els.readerView.hidden) {

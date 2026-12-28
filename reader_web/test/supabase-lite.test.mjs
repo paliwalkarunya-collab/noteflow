@@ -66,11 +66,14 @@ test('supabase-lite handles signInWithPassword, PostgREST select/eq/order, downl
     });
 
     const signIn = await sb.auth.signInWithPassword({
-      email: 'user@example.com',
+      email: '  user@example.com  ',
       password: 'secret',
     });
     assert.equal(signIn.error, null);
     assert.equal(signIn.data.session.access_token, 'jwt-access-1');
+    assert.equal(calls[0].init.headers.apikey, 'sb_publishable_test');
+    assert.equal(calls[0].init.headers.Authorization, undefined);
+    assert.equal(JSON.parse(calls[0].init.body).email, 'user@example.com');
 
     const queryRes = await sb
       .from('noteflow_cloud_notebooks')
@@ -99,6 +102,76 @@ test('supabase-lite handles signInWithPassword, PostgREST select/eq/order, downl
     await sb.auth.signOut();
     const afterOut = await sb.auth.getSession();
     assert.equal(afterOut.data.session, null);
+  } finally {
+    globalThis.localStorage = origLocalStorage;
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('supabase-lite never puts sb_publishable_ in Authorization header and parses auth errors cleanly', async () => {
+  const origLocalStorage = globalThis.localStorage;
+  const origFetch = globalThis.fetch;
+  globalThis.localStorage = makeMockStorage();
+
+  const authCalls = [];
+  globalThis.fetch = async (url, init) => {
+    authCalls.push({ url: String(url), init });
+    if (String(url).includes('grant_type=refresh_token')) {
+      return new Response(
+        JSON.stringify({
+          access_token: 'jwt-refreshed-2',
+          expires_in: 3600,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        code: 400,
+        error_code: 'invalid_credentials',
+        msg: 'Invalid login credentials',
+      }),
+      { status: 400, headers: { 'Content-Type': 'application/json' } },
+    );
+  };
+
+  try {
+    // Corrupted localStorage containing sb_publishable_ as access_token must be rejected
+    globalThis.localStorage.setItem(
+      'noteflow.reader.auth.v1',
+      JSON.stringify({ access_token: 'sb_publishable_should_never_be_bearer', refresh_token: 'r1' }),
+    );
+    const sb = createClient('https://proj.supabase.co', 'sb_publishable_kXa9', {
+      auth: { autoRefreshToken: false },
+    });
+    const sessionCheck = await sb.auth.getSession();
+    assert.equal(sessionCheck.data.session, null);
+
+    // Failed password sign-in parses error_code + msg and sends apikey only
+    const badLogin = await sb.auth.signInWithPassword({ email: 'a@b.com', password: 'wrong' });
+    assert.equal(badLogin.data.session, null);
+    assert.equal(badLogin.error.message, 'Invalid login credentials');
+    assert.equal(badLogin.error.code, 'invalid_credentials');
+    assert.equal(authCalls[0].init.headers.apikey, 'sb_publishable_kXa9');
+    assert.equal(authCalls[0].init.headers.Authorization, undefined);
+
+    // Refresh token request sends apikey only (no sb_publishable_ in Authorization)
+    globalThis.localStorage.setItem(
+      'noteflow.reader.auth.v1',
+      JSON.stringify({
+        access_token: 'jwt-old',
+        refresh_token: 'jwt-refresh-valid',
+        expires_at: Math.floor(Date.now() / 1000) - 10,
+        user: { id: 'u1', email: 'a@b.com' },
+      }),
+    );
+    const refreshed = await sb.auth.getSession();
+    assert.equal(refreshed.error, null);
+    assert.equal(refreshed.data.session.access_token, 'jwt-refreshed-2');
+    assert.equal(refreshed.data.session.refresh_token, 'jwt-refresh-valid');
+    assert.equal(refreshed.data.session.user.email, 'a@b.com');
+    assert.equal(authCalls[1].init.headers.apikey, 'sb_publishable_kXa9');
+    assert.equal(authCalls[1].init.headers.Authorization, undefined);
   } finally {
     globalThis.localStorage = origLocalStorage;
     globalThis.fetch = origFetch;

@@ -91,6 +91,8 @@ async function main() {
       path.join(SRC, 'main.js'),
       path.join(SRC, 'supabase-lite.js'),
       path.join(SRC, 'html-hydrator.js'),
+      path.join(SRC, 'reader-bridge.js'),
+      path.join(SRC, 'fullscreen-controller.js'),
     ],
     outdir: path.join(DIST, 'assets'),
     entryNames: '[name]',
@@ -108,7 +110,7 @@ async function main() {
   await esbuild.build({
     entryPoints: [path.join(SRC, 'reader-frame.js')],
     outfile: path.join(DIST, 'reader-frame.js'),
-    bundle: false,
+    bundle: true,
     minify: true,
     format: 'iife',
     target: ['es2020', 'safari15', 'chrome100'],

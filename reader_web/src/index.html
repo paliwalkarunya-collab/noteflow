@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="NoteFlow">
   <meta name="description" content="Private mobile-first reader for NoteFlow notebooks and voice recordings.">
   <title>NoteFlow Reader</title>
@@ -265,7 +265,8 @@
             <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
               <path d="M3.5 8.5v3M6.75 5.5v9M10 3.5v13M13.25 6.5v7M16.5 8.5v3"/>
             </svg>
-            <span id="reader-clips-label">Clips</span>
+            <span id="reader-clips-label" class="btn-label-text">Clips</span>
+            <span id="reader-clips-count" class="pill-count mono">0</span>
           </button>
 
           <button
@@ -282,9 +283,111 @@
             </svg>
             <span class="btn-label-text">Save copy</span>
           </button>
+
+          <button
+            type="button"
+            id="reader-fullscreen-btn"
+            class="secondary-btn topbar-action-btn"
+            aria-label="Enter full screen"
+            aria-pressed="false"
+            title="Full screen"
+          >
+            <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3.5 7.5V4a.5.5 0 0 1 .5-.5h3.5"/>
+              <path d="M16.5 7.5V4a.5.5 0 0 0-.5-.5h-3.5"/>
+              <path d="M3.5 12.5V16a.5.5 0 0 0 .5.5h3.5"/>
+              <path d="M16.5 12.5V16a.5.5 0 0 1-.5.5h-3.5"/>
+            </svg>
+            <span class="btn-label-text">Full screen</span>
+          </button>
         </div>
       </div>
     </header>
+
+    <!-- Full-screen Floating Top-Corner Exit / Controls Pill -->
+    <div id="fs-corner-pill" class="fs-corner-pill" role="toolbar" aria-label="Full screen controls" hidden>
+      <button
+        type="button"
+        id="fs-controls-btn"
+        class="fs-pill-btn"
+        aria-label="Reader controls"
+        aria-expanded="false"
+        aria-controls="fs-controls-popover"
+        title="Reader controls"
+      >
+        <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+          <path d="M3.5 6h13M3.5 10h13M3.5 14h13"/>
+          <circle cx="7" cy="6" r="1.6" fill="currentColor"/>
+          <circle cx="13" cy="10" r="1.6" fill="currentColor"/>
+          <circle cx="9" cy="14" r="1.6" fill="currentColor"/>
+        </svg>
+        <span id="fs-page-chip" class="fs-page-chip mono">1/1</span>
+      </button>
+      <button
+        type="button"
+        id="fs-exit-btn"
+        class="fs-pill-btn fs-exit-btn"
+        aria-label="Exit full screen"
+        title="Exit full screen"
+      >
+        <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M7.5 3.5V7a.5.5 0 0 1-.5.5H3.5"/>
+          <path d="M12.5 3.5V7a.5.5 0 0 0 .5.5h3.5"/>
+          <path d="M7.5 16.5V13a.5.5 0 0 0-.5-.5H3.5"/>
+          <path d="M12.5 16.5V13a.5.5 0 0 1 .5-.5h3.5"/>
+        </svg>
+        <span class="fs-exit-label">Exit</span>
+      </button>
+    </div>
+
+    <div id="fs-controls-popover" class="fs-controls-popover" role="dialog" aria-label="Reading options" hidden>
+      <div class="fs-popover-row">
+        <button type="button" id="fs-prev-page-btn" class="fs-popover-btn" aria-label="Previous page">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12.5 5l-5 5 5 5"/>
+          </svg>
+        </button>
+        <span id="fs-popover-page-label" class="fs-popover-meta mono">Page 1 of 1</span>
+        <button type="button" id="fs-next-page-btn" class="fs-popover-btn" aria-label="Next page">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M7.5 5l5 5-5 5"/>
+          </svg>
+        </button>
+      </div>
+      <div class="fs-popover-row">
+        <button type="button" id="fs-zoom-out-btn" class="fs-popover-btn" aria-label="Zoom out">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <path d="M5 10h10"/>
+          </svg>
+        </button>
+        <button type="button" id="fs-zoom-reset-btn" class="fs-popover-btn fs-popover-wide mono" aria-label="Reset zoom">100%</button>
+        <button type="button" id="fs-zoom-in-btn" class="fs-popover-btn" aria-label="Zoom in">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <path d="M10 5v10M5 10h10"/>
+          </svg>
+        </button>
+      </div>
+      <div class="fs-popover-row">
+        <button type="button" id="fs-theme-btn" class="fs-popover-btn fs-popover-wide" aria-pressed="false">
+          <svg class="icon-sun" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+            <circle cx="10" cy="10" r="3.4"/>
+            <path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M15.3 4.7L14 6M6 14l-1.3 1.3"/>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M15.5 11.8A6 6 0 0 1 8.2 4.5a6.2 6.2 0 1 0 7.3 7.3z"/>
+          </svg>
+          <span id="fs-theme-label">Theme</span>
+        </button>
+        <button type="button" id="fs-save-btn" class="fs-popover-btn fs-popover-wide" aria-label="Save offline HTML copy">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M10 3.5v9"/>
+            <path d="M6.5 9.5L10 13l3.5-3.5"/>
+            <path d="M4 15.5h12"/>
+          </svg>
+          <span>Save copy</span>
+        </button>
+      </div>
+    </div>
 
     <!-- Optional collapsible audio clips index (jump to page or fallback player) -->
     <aside id="reader-clips-drawer" class="clips-drawer" aria-label="Notebook voice recordings" hidden>
@@ -342,6 +445,118 @@
         <span id="fallback-time-label" class="dock-time mono">00:00 / 00:00</span>
       </div>
       <audio id="fallback-audio-el" preload="metadata" playsinline></audio>
+    </section>
+
+    <!-- Full-screen Collapsed Floating Audio Pill -->
+    <div id="fs-audio-pill" class="fs-audio-pill" role="region" aria-label="Mini audio player" hidden>
+      <button type="button" id="fs-pill-play-btn" class="fs-pill-play-btn" aria-label="Play audio">
+        <svg id="fs-pill-icon-play" viewBox="0 0 20 20" width="17" height="17" fill="currentColor" aria-hidden="true">
+          <path d="M6.5 4.75a.75.75 0 0 1 1.14-.64l8.25 5.25a.75.75 0 0 1 0 1.28l-8.25 5.25A.75.75 0 0 1 6.5 15.25V4.75z"/>
+        </svg>
+        <svg id="fs-pill-icon-pause" viewBox="0 0 20 20" width="17" height="17" fill="currentColor" aria-hidden="true" hidden>
+          <rect x="5.5" y="4.5" width="3.2" height="11" rx="0.8"/>
+          <rect x="11.3" y="4.5" width="3.2" height="11" rx="0.8"/>
+        </svg>
+      </button>
+
+      <button type="button" id="fs-pill-expand-area" class="fs-pill-info-btn" aria-label="Open audio drawer">
+        <span id="fs-pill-label" class="fs-pill-label mono">P.1 · 1/1</span>
+        <span class="fs-pill-progress-track" aria-hidden="true">
+          <span id="fs-pill-progress-fill" class="fs-pill-progress-fill"></span>
+        </span>
+      </button>
+
+      <button type="button" id="fs-pill-speed-btn" class="fs-pill-speed-btn mono" aria-label="Playback speed">1x</button>
+
+      <button type="button" id="fs-pill-expand-btn" class="fs-pill-icon-btn" aria-label="Expand audio player" aria-expanded="false" aria-controls="fs-audio-sheet">
+        <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M5 12.5l5-5 5 5"/>
+        </svg>
+      </button>
+
+      <button type="button" id="fs-pill-tuck-btn" class="fs-pill-icon-btn" aria-label="Hide audio pill" title="Minimize audio player">
+        <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M5 8.5l5 5 5-5"/>
+        </svg>
+      </button>
+    </div>
+
+    <!-- Tucked Floating Speaker Restore Button -->
+    <button type="button" id="fs-speaker-restore-btn" class="fs-speaker-btn" aria-label="Show audio player" title="Show audio player" hidden>
+      <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3.5 8.2h2.8L10.5 4.8v10.4L6.3 11.8H3.5a.8.8 0 0 1-.8-.8V9a.8.8 0 0 1 .8-.8z"/>
+        <path d="M13.3 7.3a4 4 0 0 1 0 5.4"/>
+        <path d="M15.6 5.2a6.8 6.8 0 0 1 0 9.6"/>
+      </svg>
+      <span id="fs-speaker-active-dot" class="fs-speaker-dot" aria-hidden="true" hidden></span>
+    </button>
+
+    <!-- Full-screen Expanded Audio Drawer -->
+    <section id="fs-audio-sheet" class="fs-audio-sheet" role="dialog" aria-label="Notebook audio player" hidden>
+      <div class="fs-sheet-header">
+        <div class="fs-sheet-title-wrap">
+          <h2 id="fs-sheet-title" class="fs-sheet-title">Voice Note</h2>
+          <span id="fs-sheet-meta" class="fs-sheet-meta mono">Page 1 · 1/1</span>
+        </div>
+        <div class="fs-sheet-header-actions">
+          <button type="button" id="fs-sheet-jump-btn" class="fs-sheet-action-btn" aria-label="Jump to clip page">
+            <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 4.5h10v11l-5-3-5 3v-11z"/>
+            </svg>
+            <span id="fs-sheet-jump-label">Page 1</span>
+          </button>
+          <button type="button" id="fs-sheet-collapse-btn" class="fs-sheet-icon-btn" aria-label="Collapse audio drawer">
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 7.5l5 5 5-5"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="fs-sheet-timeline">
+        <input type="range" id="fs-sheet-scrubber" class="fs-sheet-scrubber" min="0" max="1" value="0" step="0.05" aria-label="Audio timeline">
+        <span id="fs-sheet-time" class="fs-sheet-time mono">00:00 / 00:00</span>
+      </div>
+
+      <div class="fs-sheet-transport">
+        <button type="button" id="fs-sheet-back10-btn" class="fs-skip-btn" aria-label="Skip back 10 seconds">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M7.5 5.5L4.5 8.5l3 3"/>
+            <path d="M5 8.5h6.5a4.5 4.5 0 1 1 0 9H9"/>
+          </svg>
+          <span class="mono">-10s</span>
+        </button>
+
+        <button type="button" id="fs-sheet-play-btn" class="fs-sheet-play-btn" aria-label="Play audio">
+          <svg id="fs-sheet-icon-play" viewBox="0 0 20 20" width="20" height="20" fill="currentColor" aria-hidden="true">
+            <path d="M6.5 4.75a.75.75 0 0 1 1.14-.64l8.25 5.25a.75.75 0 0 1 0 1.28l-8.25 5.25A.75.75 0 0 1 6.5 15.25V4.75z"/>
+          </svg>
+          <svg id="fs-sheet-icon-pause" viewBox="0 0 20 20" width="20" height="20" fill="currentColor" aria-hidden="true" hidden>
+            <rect x="5.5" y="4.5" width="3.2" height="11" rx="0.8"/>
+            <rect x="11.3" y="4.5" width="3.2" height="11" rx="0.8"/>
+          </svg>
+        </button>
+
+        <button type="button" id="fs-sheet-fwd10-btn" class="fs-skip-btn" aria-label="Skip forward 10 seconds">
+          <span class="mono">+10s</span>
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12.5 5.5l3 3-3 3"/>
+            <path d="M15 8.5H8.5a4.5 4.5 0 1 0 0 9H11"/>
+          </svg>
+        </button>
+      </div>
+
+      <div id="fs-sheet-speed-group" class="fs-sheet-speeds" role="group" aria-label="Playback speed">
+        <button type="button" class="fs-speed-option mono" data-rate="1" aria-pressed="true">1x</button>
+        <button type="button" class="fs-speed-option mono" data-rate="1.25" aria-pressed="false">1.25x</button>
+        <button type="button" class="fs-speed-option mono" data-rate="1.5" aria-pressed="false">1.5x</button>
+        <button type="button" class="fs-speed-option mono" data-rate="2" aria-pressed="false">2x</button>
+      </div>
+
+      <div class="fs-sheet-clips-wrap">
+        <div class="fs-sheet-clips-heading">Recordings across pages</div>
+        <div id="fs-sheet-clips-list" class="fs-sheet-clips-list"></div>
+      </div>
     </section>
   </div>
 

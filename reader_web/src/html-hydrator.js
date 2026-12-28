@@ -100,6 +100,11 @@ function sanitizeDocument(doc) {
     script.remove();
   }
 
+  const spoofedBridge = doc.querySelectorAll('#noteflow-bridge-config, style[data-noteflow-reader-patch]');
+  for (const el of spoofedBridge) {
+    el.remove();
+  }
+
   const dangerousMeta = doc.querySelectorAll(
     'meta[http-equiv="refresh" i], meta[http-equiv="content-security-policy" i], base',
   );
@@ -260,11 +265,12 @@ html, body {
 }
 .page-audio-bar .audio-clip-pill,
 .page-audio-bar .audio-bookmark-chip {
-  min-height: 38px;
+  min-height: 44px;
   padding: 6px 12px;
 }
 .page-audio-bar .audio-scrubber {
-  height: 32px;
+  min-height: 44px;
+  height: 44px;
   touch-action: none;
 }
 .audio-status-note {
@@ -290,6 +296,32 @@ html, body {
     padding: 10px 12px !important;
     gap: 8px 12px !important;
   }
+}
+
+/* Immersive Full-Screen Mode inside sandboxed reader */
+html.nf-fullscreen .reader-header,
+html[data-nf-fullscreen="true"] .reader-header {
+  display: none !important;
+}
+html.nf-fullscreen .page-audio-bar,
+html[data-nf-fullscreen="true"] .page-audio-bar,
+html.nf-fullscreen audio,
+html[data-nf-fullscreen="true"] audio {
+  display: none !important;
+}
+html.nf-fullscreen .reader-main,
+html[data-nf-fullscreen="true"] .reader-main {
+  max-width: 100% !important;
+  padding: 8px 6px 104px !important;
+  gap: 12px !important;
+}
+html.nf-fullscreen[data-nf-has-audio="false"] .reader-main,
+html[data-nf-fullscreen="true"][data-nf-has-audio="false"] .reader-main {
+  padding-bottom: 28px !important;
+}
+html.nf-fullscreen .page-scroll-frame,
+html[data-nf-fullscreen="true"] .page-scroll-frame {
+  padding: 4px !important;
 }
 `;
 
@@ -574,13 +606,33 @@ export function hydrateNotebookHtml(rawHtml, rawAudioManifest, signedUrlByPath, 
     manifestEl.textContent = encodeJsonForHtmlScript(manifestByPage);
   }
 
-  // Inject mobile-friendly CSS overrides
-  if (!head.querySelector('style[data-noteflow-reader-patch]')) {
-    const patchStyle = doc.createElement('style');
-    patchStyle.setAttribute('data-noteflow-reader-patch', '1');
-    patchStyle.textContent = READER_PATCH_CSS;
-    head.appendChild(patchStyle);
+  const initialFullscreen = Boolean(options.fullscreen);
+  if (initialFullscreen) {
+    htmlEl.classList.add('nf-fullscreen');
+  } else {
+    htmlEl.classList.remove('nf-fullscreen');
   }
+  htmlEl.setAttribute('data-nf-fullscreen', initialFullscreen ? 'true' : 'false');
+  htmlEl.setAttribute('data-nf-has-audio', hasInlineAudio ? 'true' : 'false');
+
+  // Inject ephemeral per-load bridge channel token (never auth tokens, cookies, or storage keys)
+  if (typeof options.channelToken === 'string' && options.channelToken.trim()) {
+    const bridgeCfg = doc.createElement('script');
+    bridgeCfg.id = 'noteflow-bridge-config';
+    bridgeCfg.setAttribute('type', 'application/json');
+    bridgeCfg.textContent = encodeJsonForHtmlScript({
+      v: 1,
+      channelToken: options.channelToken.trim(),
+      fullscreen: initialFullscreen,
+    });
+    body.appendChild(bridgeCfg);
+  }
+
+  // Inject mobile-friendly CSS overrides
+  const patchStyle = doc.createElement('style');
+  patchStyle.setAttribute('data-noteflow-reader-patch', '1');
+  patchStyle.textContent = READER_PATCH_CSS;
+  head.appendChild(patchStyle);
 
   // Attach trusted reader script ('self' URL for live iframe, or inlined for offline export)
   if (options.inlineReaderScript) {

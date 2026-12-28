@@ -81,6 +81,23 @@ test('build artifacts and security headers contain no secret keys and enforce st
   assert.equal(indexHtml.includes('allow-same-origin'), false);
   assert.equal(indexHtml.toLowerCase().includes('sign up'), false);
   assert.equal(indexHtml.toLowerCase().includes('create account'), false);
+  assert.match(indexHtml, /viewport-fit=cover/);
+  assert.match(indexHtml, /name="apple-mobile-web-app-capable"\s+content="yes"/);
+  assert.match(indexHtml, /name="apple-mobile-web-app-status-bar-style"\s+content="black-translucent"/);
+  assert.match(indexHtml, /id="reader-fullscreen-btn"/);
+  assert.match(indexHtml, /id="fs-corner-pill"/);
+  assert.match(indexHtml, /id="fs-audio-pill"/);
+  assert.match(indexHtml, /id="fs-speaker-restore-btn"/);
+  assert.match(indexHtml, /id="fs-audio-sheet"/);
+
+  const manifest = JSON.parse(fs.readFileSync(path.join(distDir, 'manifest.webmanifest'), 'utf8'));
+  assert.equal(manifest.display, 'standalone');
+
+  const swJs = fs.readFileSync(path.join(distDir, 'sw.js'), 'utf8');
+  assert.equal(swJs.includes('noteflow-reader-shell-v1'), false);
+  assert.match(swJs, /noteflow-reader-shell-v2/);
+  assert.match(swJs, /\/assets\/reader-bridge\.js/);
+  assert.match(swJs, /\/assets\/fullscreen-controller\.js/);
 
   const appJs = fs.readFileSync(path.join(distDir, 'assets', 'app.js'), 'utf8');
   assert.equal(/sb_secret_[A-Za-z0-9_-]{8,}/.test(appJs), false);
@@ -95,7 +112,19 @@ test('build artifacts and security headers contain no secret keys and enforce st
   assert.match(headers, /X-Content-Type-Options:\s*nosniff/);
   assert.match(headers, /Referrer-Policy:\s*no-referrer/);
   assert.match(headers, /Content-Security-Policy:.*script-src 'self'/);
+  assert.match(headers, /connect-src 'self' https:\/\/ijzklsflxcwjvwjbpvcn\.supabase\.co/);
+  assert.match(headers, /media-src 'self' data: blob: https:\/\/ijzklsflxcwjvwjbpvcn\.supabase\.co/);
   assert.match(headers, /frame-ancestors 'none'/);
+});
+
+test('html-hydrator source never leaks Supabase auth tokens into bridge config and collapses clutter in fullscreen CSS', () => {
+  const hydratorSrc = fs.readFileSync(path.join(ROOT, 'src', 'html-hydrator.js'), 'utf8');
+  assert.match(hydratorSrc, /noteflow-bridge-config/);
+  assert.match(hydratorSrc, /html\.nf-fullscreen \.reader-header/);
+  assert.match(hydratorSrc, /html\.nf-fullscreen \.page-audio-bar/);
+  assert.equal(hydratorSrc.includes('access_token'), false);
+  assert.equal(hydratorSrc.includes('refresh_token'), false);
+  assert.equal(hydratorSrc.includes('localStorage'), false);
 });
 
 test('build script refuses sb_secret_ and service_role keys', () => {

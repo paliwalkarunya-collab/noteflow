@@ -34,8 +34,28 @@ function extractApiError(payload, fallbackStatus, fallbackText) {
   return err;
 }
 
+async function readJsonSafe(res) {
+  try {
+    const text = await res.text();
+    if (!text) return null;
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+function isSafeUserJwt(token) {
+  return (
+    typeof token === 'string' &&
+    token.trim().length > 0 &&
+    !token.trim().startsWith('sb_publishable_') &&
+    !token.trim().startsWith('sb_secret_')
+  );
+}
+
 export function createClient(supabaseUrl, supabaseKey, options = {}) {
   const baseUrl = String(supabaseUrl).replace(/\/+$/, '');
+  const apiKey = String(supabaseKey || '').trim();
   const storageKey = options?.auth?.storageKey || 'noteflow.reader.auth.v1';
   const persistSession = options?.auth?.persistSession !== false;
   const autoRefreshToken = options?.auth?.autoRefreshToken !== false;
@@ -51,7 +71,9 @@ export function createClient(supabaseUrl, supabaseKey, options = {}) {
       const raw = localStorage.getItem(storageKey);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object' || !parsed.access_token) return null;
+      if (!parsed || typeof parsed !== 'object' || !isSafeUserJwt(parsed.access_token)) {
+        return null;
+      }
       return parsed;
     } catch {
       return null;
@@ -69,17 +91,17 @@ export function createClient(supabaseUrl, supabaseKey, options = {}) {
     } catch {}
   }
 
-  function normalizeSessionPayload(data) {
+  function normalizeSessionPayload(data, fallbackSession = null) {
     const nowSec = Math.floor(Date.now() / 1000);
     const expiresIn = Number(data.expires_in) || 3600;
     const expiresAt = Number(data.expires_at) || nowSec + expiresIn;
     return {
       access_token: data.access_token,
-      refresh_token: data.refresh_token,
+      refresh_token: data.refresh_token || fallbackSession?.refresh_token || '',
       token_type: data.token_type || 'bearer',
       expires_in: expiresIn,
       expires_at: expiresAt,
-      user: data.user || null,
+      user: data.user || fallbackSession?.user || null,
     };
   }
 
@@ -123,19 +145,19 @@ export function createClient(supabaseUrl, supabaseKey, options = {}) {
         const res = await fetch(`${baseUrl}/auth/v1/token?grant_type=refresh_token`, {
           method: 'POST',
           headers: {
-            apikey: supabaseKey,
+            apikey: apiKey,
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({ refresh_token: seed.refresh_token }),
         });
-        const body = await res.json().catch(() => null);
-        if (!res.ok || !body?.access_token) {
-          if (res.status === 400 || res.status === 401) {
+        const body = await readJsonSafe(res);
+        if (!res.ok || !isSafeUserJwt(body?.access_token)) {
+          if (res.status === 400 || res.status === 401 || res.status === 403) {
             setSession(null, 'SIGNED_OUT');
           }
           return { data: { session: null }, error: extractApiError(body, res.status, res.statusText) };
         }
-        const refreshed = normalizeSessionPayload(body);
+        const refreshed = normalizeSessionPayload(body, seed);
         setSession(refreshed, 'TOKEN_REFRESHED');
         return { data: { session: refreshed }, error: null };
       } catch (err) {
@@ -154,13 +176,14 @@ export function createClient(supabaseUrl, supabaseKey, options = {}) {
     if (!currentSession) {
       currentSession = loadStoredSession();
     }
-    if (!currentSession?.access_token) {
+    if (!isSafeUserJwt(currentSession?.access_token)) {
+      currentSession = null;
       throw Object.assign(new Error('Not authenticated.'), { status: 401 });
     }
     const nowSec = Math.floor(Date.now() / 1000);
     if (currentSession.expires_at && currentSession.expires_at - nowSec <= 30 && currentSession.refresh_token) {
       const { data, error } = await refreshSessionInternal();
-      if (error || !data?.session?.access_token) {
+      if (error || !isSafeUserJwt(data?.session?.access_token)) {
         throw error || Object.assign(new Error('Session expired.'), { status: 401 });
       }
     }
@@ -171,13 +194,13 @@ export function createClient(supabaseUrl, supabaseKey, options = {}) {
     const token = await requireAccessToken();
     const headers = {
       ...(init.headers || {}),
-      apikey: supabaseKey,
+      apikey: apiKey,
       Authorization: `Bearer ${token}`,
     };
     const res = await fetch(url, { ...init, headers });
     if (res.status === 401 && retryOn401 && currentSession?.refresh_token) {
       const refreshed = await refreshSessionInternal();
-      if (refreshed?.data?.session?.access_token) {
+      if (isSafeUserJwt(refreshed?.data?.session?.access_token)) {
         return authedFetch(url, init, false);
       }
     }
@@ -186,17 +209,19 @@ export function createClient(supabaseUrl, supabaseKey, options = {}) {
 
   const auth = {
     async signInWithPassword({ email, password }) {
+      const cleanEmail = typeof email === 'string' ? email.trim() : '';
+      const rawPassword = typeof password === 'string' ? password : '';
       try {
         const res = await fetch(`${baseUrl}/auth/v1/token?grant_type=password`, {
           method: 'POST',
           headers: {
-            apikey: supabaseKey,
+            apikey: apiKey,
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({ email, password }),
+          body: JSON.stringify({ email: cleanEmail, password: rawPassword }),
         });
-        const body = await res.json().catch(() => null);
-        if (!res.ok || !body?.access_token) {
+        const body = await readJsonSafe(res);
+        if (!res.ok || !isSafeUserJwt(body?.access_token)) {
           return { data: { session: null, user: null }, error: extractApiError(body, res.status, res.statusText) };
         }
         const session = normalizeSessionPayload(body);
@@ -230,12 +255,12 @@ export function createClient(supabaseUrl, supabaseKey, options = {}) {
     async signOut() {
       const token = currentSession?.access_token || loadStoredSession()?.access_token;
       setSession(null, 'SIGNED_OUT');
-      if (token) {
+      if (isSafeUserJwt(token)) {
         try {
           await fetch(`${baseUrl}/auth/v1/logout`, {
             method: 'POST',
             headers: {
-              apikey: supabaseKey,
+              apikey: apiKey,
               Authorization: `Bearer ${token}`,
             },
           });
