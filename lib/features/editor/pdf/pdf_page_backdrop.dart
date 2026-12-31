@@ -313,7 +313,7 @@ class _PdfPageBackdropState extends State<PdfPageBackdrop> {
       content = PdfPageView(
         document: doc,
         pageNumber: widget.pdfPageNumber,
-        maximumDpi: 300,
+        maximumDpi: 200,
         decoration: const BoxDecoration(color: Colors.white),
       );
       if (filter != null) {
