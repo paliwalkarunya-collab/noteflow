@@ -134,22 +134,29 @@ void main() {
           reason: 'Autosave must NEVER fire while writing is active',
         );
 
-        // Release writing -> saves once cleanly after idle debounce.
+        // Release writing -> saves once cleanly after idle debounce:
+        // exactly 1 dirty page file + 1 tiny manifest (never the other 39 pages).
         nf.setWritingActive(false);
         await Future<void>.delayed(const Duration(milliseconds: 260));
         expect(
           backend.writeCount,
-          writesAfterSeed + 1,
-          reason: 'Autosave must persist after writing idle pause',
+          writesAfterSeed + 2,
+          reason: 'Autosave must write only the dirty page and manifest after writing idle pause',
         );
 
-        // Confirm saved JSON on disk contains the newly committed stroke on page 0.
-        final rawJson = await backend.readString(LocalNotebookRepository.storageKey);
-        final decoded = WorkspaceSnapshot.fromJson(
-          jsonDecode(rawJson!) as Map<String, dynamic>,
-        );
-        final saved40 =
-            decoded.notebooks.firstWhere((Notebook n) => n.id == nb40.id);
+        // Confirm saved manifest omits stroke/layer payloads and page 0 holds the new stroke.
+        final rawManifest =
+            await backend.readString(LocalNotebookRepository.manifestStorageKey);
+        expect(rawManifest, isNotNull);
+        final manifestMap = jsonDecode(rawManifest!) as Map<String, dynamic>;
+        final manifestNotebooks = manifestMap['notebooks'] as List<dynamic>;
+        for (final entry in manifestNotebooks.cast<Map<String, dynamic>>()) {
+          expect(entry.containsKey('strokes'), isFalse);
+          expect(entry.containsKey('layers'), isFalse);
+        }
+        final reloadedAfterStroke = await repo.loadWorkspace();
+        final saved40 = reloadedAfterStroke.notebooks
+            .firstWhere((Notebook n) => n.id == nb40.id);
         expect(saved40.pages.first.layers.single.strokes, hasLength(7));
         expect(saved40.pages[39].layers.single.strokes, hasLength(6));
       },
