@@ -210,6 +210,90 @@ bool strokeIntersectsCircle(Stroke stroke, Offset target, double radius) {
   return strokeIntersectsCapsule(stroke, target, target, radius);
 }
 
+/// Returns a conservative axis-aligned bounding box guaranteed to contain all
+/// rendered ink geometry of [stroke] (including max pressure/tilt width,
+/// highlighter width, baked widths, and arrow wings).
+Rect computeStrokePaddedBounds(Stroke stroke) {
+  final pts = stroke.points;
+  if (pts.isEmpty) {
+    return Rect.zero;
+  }
+  var minX = pts.first.x;
+  var maxX = pts.first.x;
+  var minY = pts.first.y;
+  var maxY = pts.first.y;
+  var maxWidth = 0.0;
+  final hasBaked = stroke.hasBakedWidths;
+  for (var i = 0; i < pts.length; i++) {
+    final p = pts[i];
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+    if (hasBaked && p.width != null && p.width! > maxWidth) {
+      maxWidth = p.width!;
+    }
+  }
+
+  final safeBaseWidth =
+      stroke.baseWidth.isFinite ? stroke.baseWidth.clamp(0.5, 100.0) : 3.0;
+  if (stroke.shapeKind == SnappedShapeKind.arrow && pts.length >= 2) {
+    for (final wing in arrowHeadSegments(
+      Offset(pts.first.x, pts.first.y),
+      Offset(pts.last.x, pts.last.y),
+      safeBaseWidth,
+    )) {
+      if (wing.b.dx < minX) minX = wing.b.dx;
+      if (wing.b.dx > maxX) maxX = wing.b.dx;
+      if (wing.b.dy < minY) minY = wing.b.dy;
+      if (wing.b.dy > maxY) maxY = wing.b.dy;
+    }
+  }
+
+  final isHighlighter = stroke.toolType == StrokeToolType.highlighter ||
+      stroke.brushProfile == BrushProfile.highlighter;
+  final double halfPad;
+  if (hasBaked) {
+    halfPad = math.max(maxWidth, 0.5) * 0.5;
+  } else if (stroke.shapeKind != null || isHighlighter) {
+    halfPad = safeBaseWidth * 0.5;
+  } else if (stroke.strokePattern != StrokePattern.solid) {
+    // Matches computeRibbonHalfWidths's hard max half-width clamp (baseWidth * 1.35).
+    halfPad = math.max(safeBaseWidth * 1.35, 1.0);
+  } else {
+    // Matches IncrementalStrokeBuilder's hard maxWidth clamp (baseWidth * 2.4).
+    halfPad = math.max(safeBaseWidth * 2.4, 2.0) * 0.5;
+  }
+  final effectivePad = pts.length == 1 ? math.max(halfPad, 0.5) : halfPad;
+  return Rect.fromLTRB(
+    minX - effectivePad,
+    minY - effectivePad,
+    maxX + effectivePad,
+    maxY + effectivePad,
+  );
+}
+
+/// Inclusive AABB overlap test between [paddedBounds] and the swept capsule
+/// bounding box around `[capStart, capEnd]` expanded by [radius].
+bool boundsTouchCapsule(
+  Rect paddedBounds,
+  Offset capStart,
+  Offset capEnd,
+  double radius,
+) {
+  if (paddedBounds.isEmpty && paddedBounds == Rect.zero) {
+    return false;
+  }
+  final left = math.min(capStart.dx, capEnd.dx) - radius;
+  final top = math.min(capStart.dy, capEnd.dy) - radius;
+  final right = math.max(capStart.dx, capEnd.dx) + radius;
+  final bottom = math.max(capStart.dy, capEnd.dy) + radius;
+  return paddedBounds.left <= right &&
+      paddedBounds.right >= left &&
+      paddedBounds.top <= bottom &&
+      paddedBounds.bottom >= top;
+}
+
 StrokePoint _lerpPoint(StrokePoint a, StrokePoint b, double t, {double? width}) {
   return StrokePoint(
     x: a.x + (b.x - a.x) * t,

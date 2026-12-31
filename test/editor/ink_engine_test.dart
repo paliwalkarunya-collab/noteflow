@@ -30,6 +30,18 @@ Future<({NoteflowController nf, EditorController editor})> _createEditor({
   return (nf: nf, editor: editor);
 }
 
+class _CountingNoteflowController extends NoteflowController {
+  _CountingNoteflowController({required super.repository});
+
+  int updateNotebookCalls = 0;
+
+  @override
+  void updateNotebook(Notebook updated) {
+    updateNotebookCalls++;
+    super.updateNotebook(updated);
+  }
+}
+
 void main() {
   group('Brush engine: smoothing, Catmull-Rom, and ribbon tessellation', () {
     test('smoothStrokePoints anchors endpoints and reduces jitter', () {
@@ -1064,6 +1076,364 @@ void main() {
       expect(editor.activeLayer!.strokes, hasLength(2));
       editor.cancelStroke();
       expect(editor.activeLayer!.strokes, hasLength(3));
+    });
+
+    test(
+        'active erase drag keeps page local, calls updateNotebook once on pointer up, undoes in one step, and rolls back cleanly on cancel',
+        () async {
+      final repo = LocalNotebookRepository(backend: InMemoryStorageBackend());
+      final nf = _CountingNoteflowController(repository: repo);
+      await nf.initialize();
+      addTearDown(nf.dispose);
+
+      // Seed 2 pages to verify only the active page's committed listenable repaints.
+      final p0 = NotePage(
+        id: 'erase-p0',
+        index: 0,
+        layers: <NoteLayer>[NoteLayer(id: 'l0', name: 'Layer 1')],
+      );
+      final p1 = NotePage(
+        id: 'erase-p1',
+        index: 1,
+        layers: <NoteLayer>[NoteLayer(id: 'l1', name: 'Layer 1')],
+      );
+      final nb = nf.notebooks.first;
+      nf.updateNotebook(nb.copyWith(pages: <NotePage>[p0, p1]));
+
+      final editor = EditorController(
+        noteflowController: nf,
+        notebookId: nb.id,
+      );
+      addTearDown(editor.dispose);
+
+      // Draw 3 horizontal strokes (including 1 far away that bounds culling skips).
+      void drawLine(double y) {
+        editor.setActiveTool(StrokeToolType.pen);
+        editor.startStroke(
+          Offset(20, y),
+          PointerDownEvent(position: Offset(20, y)),
+        );
+        editor.updateStroke(
+          Offset(180, y),
+          PointerMoveEvent(position: Offset(180, y)),
+        );
+        editor.endStroke();
+      }
+
+      drawLine(40);
+      drawLine(80);
+      drawLine(420);
+      final farStroke = editor.activeLayer!.strokes[2];
+
+      var p0Ticks = 0;
+      var p1Ticks = 0;
+      var editorNotifications = 0;
+      editor.committedPageListenable('erase-p0').addListener(() => p0Ticks++);
+      editor.committedPageListenable('erase-p1').addListener(() => p1Ticks++);
+      editor.addListener(() => editorNotifications++);
+
+      final updatesBeforeDrag = nf.updateNotebookCalls;
+      editor.setActiveTool(StrokeToolType.eraser);
+      editor.setEraserMode(EraserMode.precision);
+      editor.setEraserRadius(6.0);
+      editorNotifications = 0;
+      p0Ticks = 0;
+      p1Ticks = 0;
+
+      // Active drag crossing both y=40 and y=80 across multiple moves.
+      editor.startStroke(
+        const Offset(100, 20),
+        const PointerDownEvent(position: Offset(100, 20)),
+      );
+      editor.updateStroke(
+        const Offset(100, 50),
+        const PointerMoveEvent(position: Offset(100, 50)),
+      );
+      editor.updateStroke(
+        const Offset(100, 95),
+        const PointerMoveEvent(position: Offset(100, 95)),
+      );
+
+      // During the drag: 0 updateNotebook calls, 0 sibling page repaints,
+      // active page reflects live split pieces locally, far stroke untouched by identity.
+      expect(nf.updateNotebookCalls, updatesBeforeDrag);
+      expect(p0Ticks, greaterThanOrEqualTo(2));
+      expect(p1Ticks, 0);
+      expect(editorNotifications, 0);
+      expect(editor.activeLayer!.strokes, hasLength(5));
+      expect(identical(editor.activeLayer!.strokes.last, farStroke), isTrue);
+      // Underlying NoteflowController notebook still has the original 3 strokes.
+      expect(
+        nf.findNotebook(nb.id)!.pages[0].layers.first.strokes,
+        hasLength(3),
+      );
+
+      // Pointer up commits ONCE via updateNotebook.
+      editor.endStroke();
+      expect(nf.updateNotebookCalls, updatesBeforeDrag + 1);
+      expect(
+        nf.findNotebook(nb.id)!.pages[0].layers.first.strokes,
+        hasLength(5),
+      );
+
+      // Single undo reverts the entire drag in one step.
+      editor.undo();
+      expect(
+        nf.findNotebook(nb.id)!.pages[0].layers.first.strokes,
+        hasLength(3),
+      );
+
+      // Pointer cancel rolls back cleanly with ZERO updateNotebook calls.
+      final updatesBeforeCancel = nf.updateNotebookCalls;
+      p0Ticks = 0;
+      editor.startStroke(
+        const Offset(100, 20),
+        const PointerDownEvent(position: Offset(100, 20)),
+      );
+      editor.updateStroke(
+        const Offset(100, 95),
+        const PointerMoveEvent(position: Offset(100, 95)),
+      );
+      expect(editor.activeLayer!.strokes, hasLength(5));
+      editor.cancelStroke();
+      expect(nf.updateNotebookCalls, updatesBeforeCancel);
+      expect(editor.activeLayer!.strokes, hasLength(3));
+      expect(
+        nf.findNotebook(nb.id)!.pages[0].layers.first.strokes,
+        hasLength(3),
+      );
+      expect(p0Ticks, 2);
+
+      // Verify computeStrokePaddedBounds & boundsTouchCapsule directly.
+      final farBounds = computeStrokePaddedBounds(farStroke);
+      expect(
+        boundsTouchCapsule(
+          farBounds,
+          const Offset(100, 20),
+          const Offset(100, 95),
+          6.0,
+        ),
+        isFalse,
+      );
+      expect(
+        boundsTouchCapsule(
+          farBounds,
+          const Offset(100, 415),
+          const Offset(100, 425),
+          6.0,
+        ),
+        isTrue,
+      );
+    });
+
+    test(
+        'renameLayer/addLayer/reorderLayer mid-erase-drag roll back cleanly, page drift keeps active layer on drag page, tape-tap drag stays batched, and patterned/dot bounds match renderer',
+        () async {
+      final repo = LocalNotebookRepository(backend: InMemoryStorageBackend());
+      final nf = _CountingNoteflowController(repository: repo);
+      await nf.initialize();
+      addTearDown(nf.dispose);
+
+      final p0 = NotePage(
+        id: 'reg-p0',
+        index: 0,
+        layers: <NoteLayer>[NoteLayer(id: 'reg-l0', name: 'Layer 1')],
+      );
+      final p1 = NotePage(
+        id: 'reg-p1',
+        index: 1,
+        layers: <NoteLayer>[NoteLayer(id: 'reg-l1', name: 'Layer 1')],
+      );
+      final nb = nf.notebooks.first;
+      nf.updateNotebook(nb.copyWith(pages: <NotePage>[p0, p1]));
+
+      final editor = EditorController(
+        noteflowController: nf,
+        notebookId: nb.id,
+      );
+      addTearDown(editor.dispose);
+
+      // Draw a stroke on p0/reg-l0 and add a second layer so reorderLayer is exercisable.
+      editor.startStroke(
+        const Offset(20, 50),
+        const PointerDownEvent(position: Offset(20, 50)),
+      );
+      editor.updateStroke(
+        const Offset(180, 50),
+        const PointerMoveEvent(position: Offset(180, 50)),
+      );
+      editor.endStroke();
+      editor.addLayer(name: 'Layer 2');
+      editor.selectActiveLayer('reg-l0');
+      expect(editor.findLayerOnCurrentPage('reg-l0')!.strokes, hasLength(1));
+
+      // 1. renameLayer, addLayer, reorderLayer mid-erase-drag roll back uncommitted erase.
+      editor.setActiveTool(StrokeToolType.eraser);
+      editor.startStroke(
+        const Offset(100, 50),
+        const PointerDownEvent(position: Offset(100, 50)),
+      );
+      expect(editor.findLayerOnCurrentPage('reg-l0')!.strokes, isEmpty);
+      editor.renameLayer('reg-l0', 'Renamed');
+      expect(
+        nf.findNotebook(nb.id)!.pages[0].layers.first.strokes,
+        hasLength(1),
+      );
+
+      editor.startStroke(
+        const Offset(100, 50),
+        const PointerDownEvent(position: Offset(100, 50)),
+      );
+      editor.reorderLayer(0, 2);
+      expect(
+        nf
+            .findNotebook(nb.id)!
+            .pages[0]
+            .layers
+            .firstWhere((NoteLayer l) => l.id == 'reg-l0')
+            .strokes,
+        hasLength(1),
+      );
+
+      editor.startStroke(
+        const Offset(100, 50),
+        const PointerDownEvent(position: Offset(100, 50)),
+      );
+      editor.addLayer(name: 'Layer 3');
+      expect(
+        nf
+            .findNotebook(nb.id)!
+            .pages[0]
+            .layers
+            .firstWhere((NoteLayer l) => l.id == 'reg-l0')
+            .strokes,
+        hasLength(1),
+      );
+
+      // 2. Active erase drag + scroll page drift still resolves _activeLayerId on drag page.
+      editor.selectActiveLayer('reg-l0');
+      editor.startStroke(
+        const Offset(100, 20),
+        const PointerDownEvent(position: Offset(100, 20)),
+      );
+      editor.setCurrentPageIndexFromScroll(1);
+      editor.updateStroke(
+        const Offset(100, 80),
+        const PointerMoveEvent(position: Offset(100, 80)),
+      );
+      editor.endStroke();
+      expect(
+        nf
+            .findNotebook(nb.id)!
+            .pages[0]
+            .layers
+            .firstWhere((NoteLayer l) => l.id == 'reg-l0')
+            .strokes,
+        isEmpty,
+      );
+
+      // 3. Tapping a StudyTape with eraser then dragging must NOT bypass drag batching.
+      editor.setCurrentPageIndexFromScroll(0);
+      editor.selectActiveLayer('reg-l0');
+      editor.setActiveTool(StrokeToolType.pen);
+      editor.startStroke(
+        const Offset(20, 120),
+        const PointerDownEvent(position: Offset(20, 120)),
+      );
+      editor.updateStroke(
+        const Offset(180, 120),
+        const PointerMoveEvent(position: Offset(180, 120)),
+      );
+      editor.endStroke();
+      editor.addTape(
+        const StudyTape(
+          id: 'tape-reg',
+          x: 20,
+          y: 20,
+          width: 60,
+          height: 30,
+          colorValue: 0xFFFFEB3B,
+        ),
+      );
+      editor.setActiveTool(StrokeToolType.eraser);
+      final updatesBeforeTape = nf.updateNotebookCalls;
+      editor.startStroke(
+        const Offset(40, 35),
+        const PointerDownEvent(position: Offset(40, 35)),
+      );
+      expect(nf.updateNotebookCalls, updatesBeforeTape + 1); // Tape deleted.
+      editor.updateStroke(
+        const Offset(100, 120),
+        const PointerMoveEvent(position: Offset(100, 120)),
+      );
+      expect(nf.updateNotebookCalls, updatesBeforeTape + 1); // No unbatched stroke erase!
+      expect(
+        nf
+            .findNotebook(nb.id)!
+            .pages[0]
+            .layers
+            .firstWhere((NoteLayer l) => l.id == 'reg-l0')
+            .strokes,
+        hasLength(1),
+      );
+
+      // 4. Patterned dashed fountain stroke bounds cover 1.35 * baseWidth, and 1-pt baked dot pads >= 0.5.
+      final dashedFountain = Stroke(
+        id: 'dash-fountain',
+        toolType: StrokeToolType.pen,
+        brushProfile: BrushProfile.fountain,
+        strokePattern: StrokePattern.dashed,
+        colorValue: 0xFF1C1C1E,
+        baseWidth: 10.0,
+        tiltShading: 1.0,
+        points: const <StrokePoint>[
+          StrokePoint(x: 0, y: 100, pressure: 1.0, tilt: 1.2, timestampMs: 0),
+          StrokePoint(x: 80, y: 100, pressure: 1.0, tilt: 1.2, timestampMs: 80),
+          StrokePoint(x: 160, y: 100, pressure: 1.0, tilt: 1.2, timestampMs: 160),
+        ],
+      );
+      final dashBounds = computeStrokePaddedBounds(dashedFountain);
+      expect(dashBounds.top, closeTo(100.0 - 13.5, 1e-6));
+      final dashSegs = extractStrokeSegments(dashedFountain);
+      expect(dashSegs, isNotEmpty);
+      final expectedHalfWidths = computeRibbonHalfWidths(
+        IncrementalStrokeBuilder.fromPoints(
+          dashedFountain.points,
+          baseWidth: dashedFountain.baseWidth,
+          brushProfile: dashedFountain.brushProfile,
+          isHighlighter: false,
+          smoothing: dashedFountain.smoothing,
+          pressureCurve: dashedFountain.pressureCurve,
+          velocityTaper: dashedFountain.velocityTaper,
+          tiltShading: dashedFountain.tiltShading,
+          strokePattern: dashedFountain.strokePattern,
+        ).patternedPoints,
+        baseWidth: dashedFountain.baseWidth,
+        brushProfile: dashedFountain.brushProfile,
+        pressureCurve: dashedFountain.pressureCurve,
+        velocityTaper: dashedFountain.velocityTaper,
+        tiltShading: dashedFountain.tiltShading,
+      );
+      expect(
+        dashSegs.first.width,
+        closeTo(expectedHalfWidths[0] + expectedHalfWidths[1], 1e-6),
+      );
+
+      final tinyDot = Stroke(
+        id: 'tiny-baked-dot',
+        toolType: StrokeToolType.pen,
+        colorValue: 0xFF1C1C1E,
+        baseWidth: 0.5,
+        points: const <StrokePoint>[
+          StrokePoint(x: 50, y: 50, timestampMs: 0, width: 0.5),
+        ],
+      );
+      final dotBounds = computeStrokePaddedBounds(tinyDot);
+      expect(dotBounds.left, closeTo(49.5, 1e-6));
+      expect(
+        boundsTouchCapsule(dotBounds, const Offset(54.4, 50), const Offset(54.4, 50), 4.0),
+        isTrue,
+      );
     });
   });
 

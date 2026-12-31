@@ -99,8 +99,10 @@ class EditorController extends ChangeNotifier {
   bool _eraseDragChanged = false;
   String? _eraseDragPageId;
   List<NoteLayer>? _eraseDragInitialLayers;
+  NotePage? _eraseDragWorkingPage;
   Offset? _activeEraserCursor;
   Offset? _lastEraserPointerPosition;
+  final Expando<Rect> _strokeBoundsCache = Expando<Rect>('strokePaddedBounds');
 
   // Lasso state & live drag preview.
   bool _lassoAllLayers = false;
@@ -300,7 +302,24 @@ class EditorController extends ChangeNotifier {
 
   Notebook? get notebook => _noteflowController.findNotebook(notebookId);
 
-  List<NotePage> get pages => notebook?.pages ?? const <NotePage>[];
+  List<NotePage> get pages {
+    final base = notebook?.pages ?? const <NotePage>[];
+    final working = _eraseDragWorkingPage;
+    final dragId = _eraseDragPageId;
+    if (!_isEraserDragging ||
+        working == null ||
+        dragId == null ||
+        base.isEmpty) {
+      return base;
+    }
+    final idx = base.indexWhere((NotePage p) => p.id == dragId);
+    if (idx == -1) {
+      return base;
+    }
+    final overlay = List<NotePage>.of(base, growable: false);
+    overlay[idx] = working;
+    return overlay;
+  }
 
   int get currentPageIndex {
     final total = pages.length;
@@ -622,20 +641,20 @@ class EditorController extends ChangeNotifier {
   }
 
   void _clearEraseDragState({bool rollback = false}) {
-    if (rollback && _eraseDragChanged && _eraseDragInitialLayers != null) {
-      final page = currentPage;
-      if (page != null && page.id == _eraseDragPageId) {
-        _persistPageUpdate(page.copyWith(layers: _eraseDragInitialLayers));
-        notifyListeners();
-      }
-    }
+    final dragPageId = _eraseDragPageId;
+    final shouldRepaintRollback = rollback && _eraseDragChanged && dragPageId != null;
     _isEraserDragging = false;
     _eraseDragChanged = false;
     _eraseDragPageId = null;
     _eraseDragInitialLayers = null;
+    _eraseDragWorkingPage = null;
     _erasedStrokeIdsInDrag.clear();
     _activeEraserCursor = null;
     _lastEraserPointerPosition = null;
+    if (shouldRepaintRollback) {
+      _bumpCommittedPage(dragPageId);
+      notifyListeners();
+    }
   }
 
   void _clearLassoDragState() {
@@ -1765,6 +1784,7 @@ class EditorController extends ChangeNotifier {
       _eraseDragChanged = false;
       _eraseDragPageId = page.id;
       _eraseDragInitialLayers = List<NoteLayer>.from(page.layers);
+      _eraseDragWorkingPage = page;
       _erasedStrokeIdsInDrag.clear();
       _activeEraserCursor = localPosition;
       _lastEraserPointerPosition = localPosition;
@@ -1844,6 +1864,9 @@ class EditorController extends ChangeNotifier {
     }
 
     if (_activeTool == StrokeToolType.eraser) {
+      if (!_isEraserDragging) {
+        return;
+      }
       final previous = _lastEraserPointerPosition ?? localPosition;
       _activeEraserCursor = localPosition;
       _lastEraserPointerPosition = localPosition;
@@ -1942,25 +1965,26 @@ class EditorController extends ChangeNotifier {
           (localPosition - _lastEraserPointerPosition!).distance > 1e-4) {
         eraseAt(localPosition, previousPosition: _lastEraserPointerPosition);
       }
-      final page = currentPage;
+      final workingPage = _eraseDragWorkingPage;
       final initialLayers = _eraseDragInitialLayers;
       final didChange = _eraseDragChanged;
       final dragPageId = _eraseDragPageId;
       _clearEraseDragState();
-      _bumpActiveStroke();
+      _bumpActiveStroke(pageId: dragPageId);
 
       if (didChange &&
           initialLayers != null &&
-          page != null &&
-          page.id == dragPageId) {
-        final history = _historyForPage(page);
-        final baselinePage = page.copyWith(layers: initialLayers);
+          workingPage != null &&
+          workingPage.id == dragPageId) {
+        final history = _historyForPage(workingPage);
+        final baselinePage = workingPage.copyWith(layers: initialLayers);
         final cmd = LayerChangeCommand(
           previousLayers: initialLayers,
-          nextLayers: page.layers,
+          nextLayers: workingPage.layers,
           label: 'Erase',
         );
         history.apply(baselinePage, cmd);
+        _persistPageUpdate(workingPage);
         notifyListeners();
       }
       return;
@@ -2079,11 +2103,17 @@ class EditorController extends ChangeNotifier {
   }
 
   List<NoteLayer> _erasableLayers(NotePage page) {
-    final currentActive = activeLayer;
-    if (currentActive != null &&
-        currentActive.visible &&
-        !currentActive.locked) {
-      return <NoteLayer>[currentActive];
+    NoteLayer? targetActive;
+    for (final layer in page.layers) {
+      if (layer.id == _activeLayerId) {
+        targetActive = layer;
+        break;
+      }
+    }
+    if (targetActive != null &&
+        targetActive.visible &&
+        !targetActive.locked) {
+      return <NoteLayer>[targetActive];
     }
     // Fall back to other visible unlocked layers when the active layer is locked/hidden.
     return page.layers
@@ -2091,11 +2121,21 @@ class EditorController extends ChangeNotifier {
         .toList();
   }
 
+  Rect _cachedStrokeBounds(Stroke stroke) {
+    var bounds = _strokeBoundsCache[stroke];
+    if (bounds == null) {
+      bounds = computeStrokePaddedBounds(stroke);
+      _strokeBoundsCache[stroke] = bounds;
+    }
+    return bounds;
+  }
+
   bool eraseAt(Offset localPosition, {Offset? previousPosition}) {
     if (_isPanMode) {
       return false;
     }
-    final page = currentPage;
+    final batching = _isEraserDragging;
+    final page = batching ? (_eraseDragWorkingPage ?? currentPage) : currentPage;
     if (page == null) {
       return false;
     }
@@ -2109,7 +2149,6 @@ class EditorController extends ChangeNotifier {
     var workingPage = page;
     var erasedAny = false;
     final history = _historyForPage(page);
-    final batching = _isEraserDragging;
     final candidateIds = candidateLayers.map((NoteLayer l) => l.id).toSet();
 
     final updatedLayers = <NoteLayer>[];
@@ -2137,6 +2176,15 @@ class EditorController extends ChangeNotifier {
             stroke.baseWidth * 0.5 + _eraserRadius,
             12.0,
           );
+          if (!boundsTouchCapsule(
+            _cachedStrokeBounds(stroke),
+            capStart,
+            localPosition,
+            tolerance,
+          )) {
+            keptStrokes.add(stroke);
+            continue;
+          }
           if (strokeIntersectsCapsule(stroke, capStart, localPosition, tolerance)) {
             if (batching) {
               _erasedStrokeIdsInDrag.add(stroke.id);
@@ -2156,6 +2204,15 @@ class EditorController extends ChangeNotifier {
         for (final stroke in layer.strokes) {
           if (_eraserHighlighterOnly &&
               stroke.toolType != StrokeToolType.highlighter) {
+            nextStrokes.add(stroke);
+            continue;
+          }
+          if (!boundsTouchCapsule(
+            _cachedStrokeBounds(stroke),
+            capStart,
+            localPosition,
+            _eraserRadius,
+          )) {
             nextStrokes.add(stroke);
             continue;
           }
@@ -2186,9 +2243,8 @@ class EditorController extends ChangeNotifier {
 
     if (batching) {
       _eraseDragChanged = true;
-      workingPage = workingPage.copyWith(layers: updatedLayers);
-      _persistPageUpdate(workingPage);
-      notifyListeners();
+      _eraseDragWorkingPage = workingPage.copyWith(layers: updatedLayers);
+      _bumpCommittedPage(workingPage.id);
       return true;
     }
 
@@ -3347,6 +3403,9 @@ class EditorController extends ChangeNotifier {
   }
 
   void addLayer({String? name}) {
+    if (_isEraserDragging) {
+      cancelStroke();
+    }
     final page = currentPage;
     if (page == null) {
       return;
@@ -3373,6 +3432,9 @@ class EditorController extends ChangeNotifier {
   }
 
   void renameLayer(String layerId, String newName) {
+    if (_isEraserDragging) {
+      cancelStroke();
+    }
     final trimmed = newName.trim();
     if (trimmed.isEmpty) {
       return;
@@ -3514,6 +3576,9 @@ class EditorController extends ChangeNotifier {
   }
 
   void reorderLayer(int oldIndex, int newIndex) {
+    if (_isEraserDragging) {
+      cancelStroke();
+    }
     final page = currentPage;
     if (page == null || oldIndex < 0 || oldIndex >= page.layers.length) {
       return;
