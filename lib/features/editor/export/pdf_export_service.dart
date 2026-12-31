@@ -11,6 +11,7 @@ import '../../../core/theme/paper_color_resolver.dart';
 import '../../../models/models.dart';
 import '../../../storage/image_storage.dart';
 import '../../../storage/pdf_storage.dart';
+import '../ink/brush_engine.dart' show computeBakedWidthRuns;
 import '../pdf/pdf_page_backdrop.dart';
 import 'pdf_export_platform.dart' as platform;
 
@@ -407,10 +408,26 @@ void _paintStrokes(PdfGraphics canvas, PdfPoint size, NotePage page) {
       final pts = stroke.points;
       if (pts.length == 1) {
         final p = pts.first;
-        final radius = (stroke.baseWidth * 0.5).clamp(0.5, 18.0);
+        final rawWidth =
+            stroke.hasBakedWidths ? (p.width ?? stroke.baseWidth) : stroke.baseWidth;
+        final radius = (rawWidth * 0.5).clamp(0.5, 18.0);
         canvas
           ..drawEllipse(p.x, size.y - p.y, radius, radius)
           ..fillPath();
+        continue;
+      }
+
+      if (stroke.hasBakedWidths && stroke.shapeKind == null) {
+        for (final run in computeBakedWidthRuns(stroke)) {
+          canvas
+            ..setLineWidth(run.width.clamp(0.6, 36.0))
+            ..moveTo(run.points.first.x, size.y - run.points.first.y);
+          for (var i = 1; i < run.points.length; i++) {
+            final pt = run.points[i];
+            canvas.lineTo(pt.x, size.y - pt.y);
+          }
+          canvas.strokePath();
+        }
         continue;
       }
 

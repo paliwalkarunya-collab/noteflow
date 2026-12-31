@@ -9,6 +9,8 @@ import 'package:noteflow/features/editor/ink/lasso_engine.dart';
 import 'package:noteflow/features/editor/ink/layer_picture_cache.dart';
 import 'package:noteflow/features/editor/ink/shape_recognizer.dart';
 import 'package:noteflow/features/editor/editor_controller.dart';
+import 'package:noteflow/features/editor/export/pdf_export_service.dart';
+import 'package:noteflow/features/export/html_export_service.dart';
 import 'package:noteflow/models/models.dart';
 import 'package:noteflow/state/noteflow_controller.dart';
 import 'package:noteflow/storage/in_memory_storage_backend.dart';
@@ -548,6 +550,8 @@ void main() {
           StrokePoint(x: 200, y: 50, pressure: 0.5, timestampMs: 100),
         ],
       );
+      final drawnHalfWidth = extractStrokeSegments(line).first.width * 0.5;
+      final expectedGap = 20.0 + drawnHalfWidth;
 
       final middleSplit = splitStrokeByCircle(
         line,
@@ -557,8 +561,9 @@ void main() {
       );
       expect(middleSplit, isNotNull);
       expect(middleSplit!, hasLength(2));
-      expect(middleSplit[0].points.last.x, closeTo(80.0, 0.5));
-      expect(middleSplit[1].points.first.x, closeTo(120.0, 0.5));
+      expect(middleSplit[0].points.last.x, closeTo(100.0 - expectedGap, 0.2));
+      expect(middleSplit[1].points.first.x, closeTo(100.0 + expectedGap, 0.2));
+      expect(middleSplit.every((Stroke s) => s.hasBakedWidths), isTrue);
 
       // Missed circle returns null (untouched).
       expect(
@@ -582,8 +587,16 @@ void main() {
       );
       expect(shapeSplit, hasLength(2));
       expect(shapeSplit!.every((Stroke s) => s.shapeKind == null), isTrue);
+      expect(
+        shapeSplit[0].points.last.x,
+        closeTo(100.0 - (15.0 + snappedLine.baseWidth * 0.5), 0.01),
+      );
+      expect(
+        shapeSplit[1].points.first.x,
+        closeTo(100.0 + (15.0 + snappedLine.baseWidth * 0.5), 0.01),
+      );
 
-      // Grazing segment heading strictly outward from circle boundary is preserved.
+      // Grazing segment heading strictly outward from the effective cut boundary is preserved.
       final grazing = Stroke(
         id: 'graze-1',
         toolType: StrokeToolType.pen,
@@ -594,8 +607,14 @@ void main() {
           StrokePoint(x: 0, y: 50, timestampMs: 40),
         ],
       );
+      final grazeHalf = extractStrokeSegments(grazing).first.width * 0.5;
       expect(
-        splitStrokeByCircle(grazing, const Offset(100, 50), 20.0, nextId),
+        splitStrokeByCircle(
+          grazing,
+          const Offset(100, 50),
+          20.0 - grazeHalf,
+          nextId,
+        ),
         isNull,
       );
 
@@ -604,6 +623,252 @@ void main() {
         splitStrokeByCircle(line, const Offset(100, 50), 0.0, nextId),
         isNull,
       );
+    });
+
+    test(
+        'precision capsule eraser clears 14pt highlighter, curved ballpoint, fast 30px swipe, and shapes with zero ink inside capsule',
+        () async {
+      var idSeq = 0;
+      String nextId() => 'prec-${++idSeq}';
+
+      void assertNoInkInsideCapsule(
+        List<Stroke> pieces,
+        Offset capStart,
+        Offset capEnd,
+        double eraserRadius,
+      ) {
+        for (final piece in pieces) {
+          expect(piece.hasBakedWidths, isTrue);
+          expect(piece.smoothing, 0.0);
+          expect(piece.velocityTaper, 0.0);
+          expect(piece.shapeKind, isNull);
+          final segs = extractStrokeSegments(piece);
+          for (final seg in segs) {
+            final a = Offset(seg.a.x, seg.a.y);
+            final b = Offset(seg.b.x, seg.b.y);
+            final effectiveRadius = eraserRadius + seg.width * 0.5;
+            final dist = segmentToSegmentDistance(a, b, capStart, capEnd);
+            expect(
+              dist,
+              greaterThanOrEqualTo(effectiveRadius - 1e-3),
+              reason:
+                  'Segment $a->$b (w=${seg.width}) intrudes inside capsule $capStart->$capEnd (dist=$dist < $effectiveRadius)',
+            );
+          }
+        }
+      }
+
+      // 1. 14 pt highlighter stroke.
+      final highlighter = Stroke(
+        id: 'hl-14',
+        toolType: StrokeToolType.highlighter,
+        colorValue: 0xFFFFEB3B,
+        baseWidth: 14.0,
+        opacity: 0.35,
+        brushProfile: BrushProfile.highlighter,
+        smoothing: 0.55,
+        points: const <StrokePoint>[
+          StrokePoint(x: 0, y: 100, timestampMs: 0),
+          StrokePoint(x: 80, y: 100, timestampMs: 16),
+          StrokePoint(x: 160, y: 100, timestampMs: 32),
+          StrokePoint(x: 240, y: 100, timestampMs: 48),
+        ],
+      );
+      const hlRadius = 6.0;
+      final hlSplit = splitStrokeByCapsule(
+        highlighter,
+        const Offset(120, 85),
+        const Offset(120, 115),
+        hlRadius,
+        nextId,
+      );
+      expect(hlSplit, isNotNull);
+      expect(hlSplit!, hasLength(2));
+      // Effective cut distance = 6 + 14/2 = 13 px from x=120.
+      expect(hlSplit[0].points.last.x, closeTo(107.0, 0.1));
+      expect(hlSplit[1].points.first.x, closeTo(133.0, 0.1));
+      for (final p in hlSplit.expand((Stroke s) => s.points)) {
+        expect(p.width, closeTo(14.0, 1e-6));
+      }
+      assertNoInkInsideCapsule(
+        hlSplit,
+        const Offset(120, 85),
+        const Offset(120, 115),
+        hlRadius,
+      );
+
+      // 2. Curved ballpoint stroke cut against IncrementalStrokeBuilder geometry.
+      final curved = Stroke(
+        id: 'curve-bp',
+        toolType: StrokeToolType.pen,
+        colorValue: 0xFF1C1C1E,
+        baseWidth: 4.0,
+        brushProfile: BrushProfile.ballpoint,
+        smoothing: 0.6,
+        pressureCurve: 1.2,
+        velocityTaper: 0.25,
+        points: <StrokePoint>[
+          for (var i = 0; i <= 16; i++)
+            StrokePoint(
+              x: i * 15.0,
+              y: 100.0 + math.sin(i * 0.45) * 45.0,
+              pressure: 0.3 + 0.6 * (i / 16.0),
+              timestampMs: i * 12,
+            ),
+        ],
+      );
+      const curveStart = Offset(95, 70);
+      const curveEnd = Offset(125, 130);
+      const curveRadius = 5.0;
+      final curveSplit = splitStrokeByCapsule(
+        curved,
+        curveStart,
+        curveEnd,
+        curveRadius,
+        nextId,
+      );
+      expect(curveSplit, isNotNull);
+      expect(curveSplit!.length, greaterThanOrEqualTo(2));
+      assertNoInkInsideCapsule(curveSplit, curveStart, curveEnd, curveRadius);
+      // Verify exact baked geometry survives untouched (no re-smoothing/taper).
+      final originalSegs = extractStrokeSegments(curved);
+      final piece0Segs = extractStrokeSegments(curveSplit.first);
+      expect(piece0Segs.first.a.x, closeTo(originalSegs.first.a.x, 1e-6));
+      expect(piece0Segs.first.a.y, closeTo(originalSegs.first.a.y, 1e-6));
+      expect(piece0Segs.first.width, closeTo(originalSegs.first.width, 1e-6));
+
+      // 3. Fast swipe with 30 px between pointer events via EditorController.
+      final ctx = await _createEditor();
+      addTearDown(ctx.nf.dispose);
+      addTearDown(ctx.editor.dispose);
+      final editor = ctx.editor;
+      editor.setActiveTool(StrokeToolType.pen);
+      editor.setStrokeWidth(6.0);
+      editor.startStroke(
+        const Offset(0, 50),
+        const PointerDownEvent(position: Offset(0, 50)),
+      );
+      editor.updateStroke(
+        const Offset(200, 50),
+        const PointerMoveEvent(position: Offset(200, 50)),
+      );
+      editor.endStroke();
+
+      editor.setActiveTool(StrokeToolType.eraser);
+      editor.setEraserMode(EraserMode.precision);
+      editor.setEraserRadius(5.0);
+      // Pointer down at (100, 35) and jump 30 px directly to (100, 65).
+      editor.startStroke(
+        const Offset(100, 35),
+        const PointerDownEvent(position: Offset(100, 35)),
+      );
+      editor.updateStroke(
+        const Offset(100, 65),
+        const PointerMoveEvent(position: Offset(100, 65)),
+      );
+      editor.endStroke();
+      final fastResult = editor.activeLayer!.strokes;
+      expect(fastResult, hasLength(2));
+      assertNoInkInsideCapsule(
+        fastResult,
+        const Offset(100, 35),
+        const Offset(100, 65),
+        5.0,
+      );
+
+      // 4. Closed rectangle: erasing top edge yields 1 continuous open stroke.
+      final rect = Stroke(
+        id: 'rect-1',
+        toolType: StrokeToolType.pen,
+        colorValue: 0xFF1C1C1E,
+        baseWidth: 4.0,
+        shapeKind: SnappedShapeKind.rectangle,
+        points: const <StrokePoint>[
+          StrokePoint(x: 20, y: 20, timestampMs: 0),
+          StrokePoint(x: 120, y: 20, timestampMs: 10),
+          StrokePoint(x: 120, y: 120, timestampMs: 20),
+          StrokePoint(x: 20, y: 120, timestampMs: 30),
+        ],
+      );
+      final rectSplit = splitStrokeByCapsule(
+        rect,
+        const Offset(70, 10),
+        const Offset(70, 30),
+        6.0,
+        nextId,
+      );
+      expect(rectSplit, isNotNull);
+      expect(rectSplit!, hasLength(1));
+      assertNoInkInsideCapsule(
+        rectSplit,
+        const Offset(70, 10),
+        const Offset(70, 30),
+        6.0,
+      );
+
+      // 5. Ellipse split cleanly.
+      final ellipse = Stroke(
+        id: 'ell-1',
+        toolType: StrokeToolType.pen,
+        colorValue: 0xFF1C1C1E,
+        baseWidth: 3.0,
+        shapeKind: SnappedShapeKind.ellipse,
+        points: const <StrokePoint>[
+          StrokePoint(x: 20, y: 20, timestampMs: 0),
+          StrokePoint(x: 120, y: 100, timestampMs: 10),
+        ],
+      );
+      final ellSplit = splitStrokeByCapsule(
+        ellipse,
+        const Offset(70, 5),
+        const Offset(70, 35),
+        5.0,
+        nextId,
+      );
+      expect(ellSplit, isNotNull);
+      expect(ellSplit!, hasLength(1));
+      assertNoInkInsideCapsule(
+        ellSplit,
+        const Offset(70, 5),
+        const Offset(70, 35),
+        5.0,
+      );
+
+      // 6. .noteflow.json backward compatibility + HTML & PDF export consistency.
+      final bakedJson = jsonDecode(jsonEncode(hlSplit.first.toJson())) as Map<String, dynamic>;
+      final reloadedBaked = Stroke.fromJson(bakedJson);
+      expect(reloadedBaked, equals(hlSplit.first));
+      expect(reloadedBaked.hasBakedWidths, isTrue);
+
+      final legacyJson = highlighter.toJson();
+      expect((legacyJson['points'] as List<dynamic>).first.containsKey('width'), isFalse);
+
+      final exportNb = Notebook(
+        id: 'nb-export-split',
+        title: 'Split Export',
+        coverColorValue: 0xFF2F5D8C,
+        createdAt: DateTime.utc(2026, 12, 31),
+        updatedAt: DateTime.utc(2026, 12, 31),
+        pages: <NotePage>[
+          NotePage(
+            id: 'p-split',
+            index: 0,
+            layers: <NoteLayer>[
+              NoteLayer(
+                id: 'l-split',
+                name: 'Ink',
+                strokes: <Stroke>[...hlSplit, ...curveSplit],
+              ),
+            ],
+          ),
+        ],
+      );
+      final html = await buildNotebookHtmlString(exportNb);
+      expect(html, contains('stroke-width="14"'));
+      expect(html, contains('stroke-linecap="round"'));
+      final pdfBytes = await buildNotebookPdfBytes(exportNb);
+      expect(pdfBytes.length, greaterThan(100));
+      expect(String.fromCharCodes(pdfBytes.take(5)), '%PDF-');
     });
 
     test('splitStrokeByCircle preserves arrowhead wing segments when trimming arrow shaft', () {

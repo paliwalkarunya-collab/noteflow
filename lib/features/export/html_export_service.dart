@@ -1495,6 +1495,67 @@ void _writeStrokeSvg(
     return;
   }
 
+  // Precision-erased baked pieces render verbatim at exact stored positions & widths.
+  if (stroke.hasBakedWidths && stroke.shapeKind == null) {
+    if (stroke.strokePattern != StrokePattern.solid && stroke.points.length >= 2) {
+      _writePatternedStrokeSvg(
+        buf,
+        stroke.points,
+        colorHex: colorHex,
+        opacity: safeOpacity,
+        baseWidth: safeBaseWidth,
+        brushProfile: isHighlighter ? BrushProfile.highlighter : stroke.brushProfile,
+        smoothing: 0.0,
+        pressureCurve: stroke.pressureCurve,
+        velocityTaper: 0.0,
+        tiltShading: stroke.tiltShading,
+        isDotted: stroke.strokePattern == StrokePattern.dotted,
+        blendStyle: blendStyle,
+        smooth: false,
+        useBakedWidths: true,
+      );
+      return;
+    }
+    if (stroke.points.length >= 2) {
+      final runs = computeBakedWidthRuns(stroke);
+      final wrapGroup =
+          runs.length > 1 && (safeOpacity < 0.999 || isHighlighter);
+      if (wrapGroup) {
+        final opAttr =
+            safeOpacity < 0.999 ? ' opacity="${_fmt(safeOpacity)}"' : '';
+        buf.writeln('<g$opAttr$blendStyle>');
+      }
+      final opAttr = !wrapGroup && safeOpacity < 0.999
+          ? ' stroke-opacity="${_fmt(safeOpacity)}"'
+          : '';
+      final styleAttr = wrapGroup ? '' : blendStyle;
+      for (final run in runs) {
+        final pathBuf = StringBuffer(
+          'M${_fmt(run.points.first.x)} ${_fmt(run.points.first.y)}',
+        );
+        for (var i = 1; i < run.points.length; i++) {
+          final pt = run.points[i];
+          pathBuf.write('L${_fmt(pt.x)} ${_fmt(pt.y)}');
+        }
+        buf.writeln(
+          '<path d="$pathBuf" fill="none" stroke="$colorHex" stroke-width="${_fmt(run.width)}" stroke-linecap="round" stroke-linejoin="round"$opAttr$styleAttr/>',
+        );
+      }
+      if (wrapGroup) {
+        buf.writeln('</g>');
+      }
+      return;
+    }
+    final p0 = stroke.points.first;
+    final radius = math.max((p0.width ?? safeBaseWidth) * 0.5, 0.5);
+    final opAttr =
+        safeOpacity < 0.999 ? ' fill-opacity="${_fmt(safeOpacity)}"' : '';
+    buf.writeln(
+      '<circle cx="${_fmt(p0.x)}" cy="${_fmt(p0.y)}" r="${_fmt(radius)}" fill="$colorHex"$opAttr$blendStyle/>',
+    );
+    return;
+  }
+
   // Patterned strokes (dashed / dotted)
   if (stroke.strokePattern != StrokePattern.solid && stroke.points.length >= 2) {
     _writePatternedStrokeSvg(
@@ -1675,6 +1736,7 @@ void _writePatternedStrokeSvg(
   required bool isDotted,
   required String blendStyle,
   required bool smooth,
+  bool useBakedWidths = false,
 }) {
   final points = smooth
       ? prepareInkPoints(
@@ -1687,14 +1749,18 @@ void _writePatternedStrokeSvg(
     return;
   }
 
-  final halfWidths = computeRibbonHalfWidths(
-    points,
-    baseWidth: baseWidth,
-    brushProfile: brushProfile,
-    pressureCurve: pressureCurve,
-    velocityTaper: velocityTaper,
-    tiltShading: tiltShading,
-  );
+  final halfWidths = useBakedWidths
+      ? <double>[
+          for (final p in points) math.max((p.width ?? baseWidth) * 0.5, 0.25),
+        ]
+      : computeRibbonHalfWidths(
+          points,
+          baseWidth: baseWidth,
+          brushProfile: brushProfile,
+          pressureCurve: pressureCurve,
+          velocityTaper: velocityTaper,
+          tiltShading: tiltShading,
+        );
 
   final opAttr = opacity < 0.999 ? ' opacity="${_fmt(opacity)}"' : '';
   buf.writeln('<g$opAttr$blendStyle>');

@@ -111,6 +111,30 @@ class StrokeWidthRun {
   final Path path;
 }
 
+@immutable
+class StrokeSegment {
+  const StrokeSegment({
+    required this.a,
+    required this.b,
+    required this.width,
+  });
+
+  final StrokePoint a;
+  final StrokePoint b;
+  final double width;
+}
+
+@immutable
+class BakedWidthRun {
+  const BakedWidthRun({
+    required this.width,
+    required this.points,
+  });
+
+  final double width;
+  final List<StrokePoint> points;
+}
+
 /// Incremental O(1) handwriting curve & width builder shared identically by
 /// live active-stroke rendering and committed stroke baking.
 ///
@@ -131,6 +155,7 @@ class IncrementalStrokeBuilder {
     double velocityTaper = 0.0,
     double tiltShading = 0.0,
     this.strokePattern = StrokePattern.solid,
+    this.recordGeometry = false,
   })  : baseWidth = baseWidth.isFinite ? baseWidth.clamp(0.5, 100.0) : 3.0,
         isHighlighter = isHighlighter || brushProfile == BrushProfile.highlighter,
         smoothing = smoothing.isFinite ? smoothing.clamp(0.0, 1.0) : 0.0,
@@ -150,6 +175,7 @@ class IncrementalStrokeBuilder {
     double velocityTaper = 0.0,
     double tiltShading = 0.0,
     StrokePattern strokePattern = StrokePattern.solid,
+    bool recordGeometry = false,
   }) {
     final builder = IncrementalStrokeBuilder(
       baseWidth: baseWidth,
@@ -160,6 +186,7 @@ class IncrementalStrokeBuilder {
       velocityTaper: velocityTaper,
       tiltShading: tiltShading,
       strokePattern: strokePattern,
+      recordGeometry: recordGeometry,
     );
     for (var i = 0; i < points.length; i++) {
       builder.addPoint(points[i]);
@@ -183,8 +210,13 @@ class IncrementalStrokeBuilder {
   final double velocityTaper;
   final double tiltShading;
   final StrokePattern strokePattern;
+  final bool recordGeometry;
 
   final List<StrokeWidthRun> _runs = <StrokeWidthRun>[];
+  final List<StrokeSegment> _recordedSegments = <StrokeSegment>[];
+  StrokePoint? _lastRecordedMidPoint;
+  StrokePoint? _lastRecordedFilteredPoint;
+  double _currentRunWidth = 1.0;
   List<StrokePoint>? _patternedPoints;
 
   int _pointCount = 0;
@@ -350,6 +382,18 @@ class IncrementalStrokeBuilder {
       _hasMidSegment = false;
       _pointCount = 1;
       _expandBounds(rawPoint.x, rawPoint.y);
+      if (recordGeometry) {
+        final firstRecorded = StrokePoint(
+          x: rawPoint.x,
+          y: rawPoint.y,
+          pressure: pressure,
+          tilt: tilt,
+          timestampMs: ts,
+        );
+        _lastRecordedFilteredPoint = firstRecorded;
+        _lastRecordedMidPoint = firstRecorded;
+        _currentRunWidth = math.max(_filteredWidth, 0.5);
+      }
       if (strokePattern != StrokePattern.solid) {
         _patternedPoints = <StrokePoint>[
           StrokePoint(
@@ -462,6 +506,29 @@ class IncrementalStrokeBuilder {
         ..moveTo(_lastSmoothed.dx, _lastSmoothed.dy)
         ..lineTo(mid.dx, mid.dy);
       _runs.add(StrokeWidthRun(width: segWidth, path: path));
+      if (recordGeometry) {
+        final prevPt = _lastRecordedFilteredPoint!;
+        final drawnWidth = math.max(segWidth, 0.5);
+        final midPt = StrokePoint(
+          x: mid.dx,
+          y: mid.dy,
+          pressure: (prevPt.pressure + _filteredPressure) * 0.5,
+          tilt: (prevPt.tilt + _filteredTilt) * 0.5,
+          timestampMs: ((prevPt.timestampMs + ts) * 0.5).round(),
+        );
+        _recordedSegments.add(
+          StrokeSegment(a: prevPt, b: midPt, width: drawnWidth),
+        );
+        _currentRunWidth = drawnWidth;
+        _lastRecordedMidPoint = midPt;
+        _lastRecordedFilteredPoint = StrokePoint(
+          x: fx,
+          y: fy,
+          pressure: _filteredPressure,
+          tilt: _filteredTilt,
+          timestampMs: ts,
+        );
+      }
       _hasMidSegment = true;
     } else if (_runs.isNotEmpty &&
         (isUniformWidth || (segWidth - _runs.last.width).abs() <= widthMergeTolerance)) {
@@ -471,6 +538,29 @@ class IncrementalStrokeBuilder {
         mid.dx,
         mid.dy,
       );
+      if (recordGeometry) {
+        final midPt = StrokePoint(
+          x: mid.dx,
+          y: mid.dy,
+          pressure: (_lastRecordedFilteredPoint!.pressure + _filteredPressure) * 0.5,
+          tilt: (_lastRecordedFilteredPoint!.tilt + _filteredTilt) * 0.5,
+          timestampMs: ((_lastRecordedFilteredPoint!.timestampMs + ts) * 0.5).round(),
+        );
+        _appendQuadraticSegments(
+          _lastRecordedMidPoint!,
+          _lastRecordedFilteredPoint!,
+          midPt,
+          _currentRunWidth,
+        );
+        _lastRecordedMidPoint = midPt;
+        _lastRecordedFilteredPoint = StrokePoint(
+          x: fx,
+          y: fy,
+          pressure: _filteredPressure,
+          tilt: _filteredTilt,
+          timestampMs: ts,
+        );
+      }
     } else {
       final path = Path()
         ..moveTo(_lastMid.dx, _lastMid.dy)
@@ -481,6 +571,31 @@ class IncrementalStrokeBuilder {
           mid.dy,
         );
       _runs.add(StrokeWidthRun(width: segWidth, path: path));
+      if (recordGeometry) {
+        final drawnWidth = math.max(segWidth, 0.5);
+        _currentRunWidth = drawnWidth;
+        final midPt = StrokePoint(
+          x: mid.dx,
+          y: mid.dy,
+          pressure: (_lastRecordedFilteredPoint!.pressure + _filteredPressure) * 0.5,
+          tilt: (_lastRecordedFilteredPoint!.tilt + _filteredTilt) * 0.5,
+          timestampMs: ((_lastRecordedFilteredPoint!.timestampMs + ts) * 0.5).round(),
+        );
+        _appendQuadraticSegments(
+          _lastRecordedMidPoint!,
+          _lastRecordedFilteredPoint!,
+          midPt,
+          drawnWidth,
+        );
+        _lastRecordedMidPoint = midPt;
+        _lastRecordedFilteredPoint = StrokePoint(
+          x: fx,
+          y: fy,
+          pressure: _filteredPressure,
+          tilt: _filteredTilt,
+          timestampMs: ts,
+        );
+      }
     }
 
     _lastSmoothed = curr;
@@ -501,6 +616,435 @@ class IncrementalStrokeBuilder {
       );
     }
     return true;
+  }
+
+  void _appendQuadraticSegments(
+    StrokePoint p0,
+    StrokePoint p1,
+    StrokePoint p2,
+    double width,
+  ) {
+    final l01 = math.sqrt(
+      (p1.x - p0.x) * (p1.x - p0.x) + (p1.y - p0.y) * (p1.y - p0.y),
+    );
+    final l12 = math.sqrt(
+      (p2.x - p1.x) * (p2.x - p1.x) + (p2.y - p1.y) * (p2.y - p1.y),
+    );
+    final chordMidX = (p0.x + p2.x) * 0.5;
+    final chordMidY = (p0.y + p2.y) * 0.5;
+    final flatness = math.sqrt(
+      (p1.x - chordMidX) * (p1.x - chordMidX) +
+          (p1.y - chordMidY) * (p1.y - chordMidY),
+    );
+    final steps = flatness < 0.05 && (l01 + l12) <= 2.5
+        ? 1
+        : math
+            .max(((l01 + l12) / 4.0).ceil(), math.sqrt(flatness / 0.1).ceil())
+            .clamp(2, 32);
+
+    var prev = p0;
+    for (var s = 1; s <= steps; s++) {
+      final t = s / steps;
+      final u = 1.0 - t;
+      final next = s == steps
+          ? p2
+          : StrokePoint(
+              x: u * u * p0.x + 2.0 * u * t * p1.x + t * t * p2.x,
+              y: u * u * p0.y + 2.0 * u * t * p1.y + t * t * p2.y,
+              pressure: u * u * p0.pressure +
+                  2.0 * u * t * p1.pressure +
+                  t * t * p2.pressure,
+              tilt: u * u * p0.tilt + 2.0 * u * t * p1.tilt + t * t * p2.tilt,
+              timestampMs: (u * u * p0.timestampMs +
+                      2.0 * u * t * p1.timestampMs +
+                      t * t * p2.timestampMs)
+                  .round(),
+            );
+      _recordedSegments.add(StrokeSegment(a: prev, b: next, width: width));
+      prev = next;
+    }
+  }
+
+  /// Returns the flattened line segments matching [paintBuiltStroke] (including
+  /// the trailing midpoint-to-endpoint line). Requires `recordGeometry: true`.
+  List<StrokeSegment> buildGeometrySegments() {
+    assert(recordGeometry, 'Construct with recordGeometry: true to extract segments.');
+    if (_pointCount < 2 || !_hasMidSegment) {
+      return const <StrokeSegment>[];
+    }
+    final result = List<StrokeSegment>.from(_recordedSegments);
+    final tailDx = _lastSmoothed.dx - _lastMid.dx;
+    final tailDy = _lastSmoothed.dy - _lastMid.dy;
+    if (tailDx * tailDx + tailDy * tailDy > 1e-4 &&
+        _lastRecordedMidPoint != null &&
+        _lastRecordedFilteredPoint != null) {
+      result.add(
+        StrokeSegment(
+          a: _lastRecordedMidPoint!,
+          b: _lastRecordedFilteredPoint!,
+          width: math.max(_filteredWidth, 0.5),
+        ),
+      );
+    }
+    return result;
+  }
+}
+
+/// Groups consecutive segments of a precision-baked [Stroke] that share the
+/// same outgoing width (within 0.01 px) so renderers and exporters stay fast
+/// and identical without re-smoothing or re-tapering.
+List<BakedWidthRun> computeBakedWidthRuns(Stroke stroke) {
+  final pts = stroke.points;
+  if (pts.length < 2) {
+    return const <BakedWidthRun>[];
+  }
+  final fallback =
+      stroke.baseWidth.isFinite ? stroke.baseWidth.clamp(0.5, 100.0) : 3.0;
+  final runs = <BakedWidthRun>[];
+  var runWidth = (pts[0].width ?? fallback).clamp(0.5, 100.0).toDouble();
+  var runPoints = <StrokePoint>[pts[0], pts[1]];
+
+  for (var i = 1; i < pts.length - 1; i++) {
+    final segWidth = (pts[i].width ?? fallback).clamp(0.5, 100.0).toDouble();
+    if ((segWidth - runWidth).abs() <= 0.01) {
+      runPoints.add(pts[i + 1]);
+    } else {
+      runs.add(BakedWidthRun(width: runWidth, points: runPoints));
+      runWidth = segWidth;
+      runPoints = <StrokePoint>[pts[i], pts[i + 1]];
+    }
+  }
+  runs.add(BakedWidthRun(width: runWidth, points: runPoints));
+  return runs;
+}
+
+/// Returns the rendered dot radius for a single-point (or collapsed) stroke,
+/// matching [paintBuiltStroke] and [paintBakedStroke].
+double computeStrokeDotRadius(Stroke stroke) {
+  final safeBaseWidth =
+      stroke.baseWidth.isFinite ? stroke.baseWidth.clamp(0.5, 100.0) : 3.0;
+  final isHighlighter = stroke.toolType == StrokeToolType.highlighter ||
+      stroke.brushProfile == BrushProfile.highlighter;
+  if (stroke.hasBakedWidths) {
+    return math.max((stroke.points.first.width ?? safeBaseWidth) * 0.5, 0.5);
+  }
+  if (stroke.points.isEmpty) {
+    return math.max(safeBaseWidth * 0.5, 0.5);
+  }
+  final builder = IncrementalStrokeBuilder.fromPoints(
+    stroke.points,
+    baseWidth: safeBaseWidth,
+    brushProfile: isHighlighter ? BrushProfile.highlighter : stroke.brushProfile,
+    isHighlighter: isHighlighter,
+    smoothing: stroke.smoothing,
+    pressureCurve: stroke.pressureCurve,
+    velocityTaper: stroke.velocityTaper,
+    tiltShading: stroke.tiltShading,
+    strokePattern: stroke.strokePattern,
+  );
+  return math.max(
+    builder.isHighlighter
+        ? builder.baseWidth * 0.5
+        : math.max(builder.currentWidth * 0.5, builder.baseWidth * 0.35),
+    0.5,
+  );
+}
+
+/// Flattens [stroke] into the exact line segments and drawn widths produced by
+/// the renderer (`IncrementalStrokeBuilder`, baked widths, or snapped shape).
+List<StrokeSegment> extractStrokeSegments(
+  Stroke stroke, {
+  IncrementalStrokeBuilder? builder,
+}) {
+  final pts = stroke.points;
+  if (pts.isEmpty) {
+    return const <StrokeSegment>[];
+  }
+  final safeBaseWidth =
+      stroke.baseWidth.isFinite ? stroke.baseWidth.clamp(0.5, 100.0) : 3.0;
+  final isHighlighter = stroke.toolType == StrokeToolType.highlighter ||
+      stroke.brushProfile == BrushProfile.highlighter;
+
+  if (stroke.shapeKind != null && pts.length >= 2) {
+    switch (stroke.shapeKind!) {
+      case SnappedShapeKind.line:
+        return <StrokeSegment>[
+          StrokeSegment(a: pts.first, b: pts.last, width: safeBaseWidth),
+        ];
+      case SnappedShapeKind.arrow:
+        final tipPoint = pts.last;
+        final wings = arrowHeadSegments(
+          Offset(pts.first.x, pts.first.y),
+          Offset(tipPoint.x, tipPoint.y),
+          safeBaseWidth,
+        );
+        return <StrokeSegment>[
+          StrokeSegment(a: pts.first, b: tipPoint, width: safeBaseWidth),
+          for (final wing in wings)
+            StrokeSegment(
+              a: StrokePoint(
+                x: wing.a.dx,
+                y: wing.a.dy,
+                pressure: tipPoint.pressure,
+                tilt: tipPoint.tilt,
+                timestampMs: tipPoint.timestampMs,
+              ),
+              b: StrokePoint(
+                x: wing.b.dx,
+                y: wing.b.dy,
+                pressure: tipPoint.pressure,
+                tilt: tipPoint.tilt,
+                timestampMs: tipPoint.timestampMs + 1,
+              ),
+              width: safeBaseWidth,
+            ),
+        ];
+      case SnappedShapeKind.rectangle:
+      case SnappedShapeKind.triangle:
+        return <StrokeSegment>[
+          for (var i = 0; i < pts.length; i++)
+            StrokeSegment(
+              a: pts[i],
+              b: pts[(i + 1) % pts.length],
+              width: safeBaseWidth,
+            ),
+        ];
+      case SnappedShapeKind.ellipse:
+        var minX = pts.first.x;
+        var maxX = pts.first.x;
+        var minY = pts.first.y;
+        var maxY = pts.first.y;
+        for (final p in pts) {
+          if (p.x < minX) minX = p.x;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.y > maxY) maxY = p.y;
+        }
+        final cx = (minX + maxX) * 0.5;
+        final cy = (minY + maxY) * 0.5;
+        final rx = (maxX - minX) * 0.5;
+        final ry = (maxY - minY) * 0.5;
+        const segments = 72;
+        final basePt = pts.first;
+        StrokePoint ellipsePt(int idx) {
+          final angle = (2.0 * math.pi * idx) / segments;
+          return StrokePoint(
+            x: cx + math.cos(angle) * rx,
+            y: cy + math.sin(angle) * ry,
+            pressure: basePt.pressure,
+            tilt: basePt.tilt,
+            timestampMs: basePt.timestampMs + idx,
+          );
+        }
+        final ring = <StrokePoint>[for (var i = 0; i < segments; i++) ellipsePt(i)];
+        return <StrokeSegment>[
+          for (var i = 0; i < segments; i++)
+            StrokeSegment(
+              a: ring[i],
+              b: ring[(i + 1) % segments],
+              width: safeBaseWidth,
+            ),
+        ];
+    }
+  }
+
+  if (stroke.hasBakedWidths) {
+    if (pts.length < 2) {
+      return const <StrokeSegment>[];
+    }
+    return <StrokeSegment>[
+      for (var i = 0; i < pts.length - 1; i++)
+        StrokeSegment(
+          a: pts[i],
+          b: pts[i + 1],
+          width: (pts[i].width ?? safeBaseWidth).clamp(0.5, 100.0).toDouble(),
+        ),
+    ];
+  }
+
+  if (stroke.strokePattern != StrokePattern.solid) {
+    final effectiveBuilder = builder ??
+        IncrementalStrokeBuilder.fromPoints(
+          pts,
+          baseWidth: safeBaseWidth,
+          brushProfile:
+              isHighlighter ? BrushProfile.highlighter : stroke.brushProfile,
+          isHighlighter: isHighlighter,
+          smoothing: stroke.smoothing,
+          pressureCurve: stroke.pressureCurve,
+          velocityTaper: stroke.velocityTaper,
+          tiltShading: stroke.tiltShading,
+          strokePattern: stroke.strokePattern,
+        );
+    final patterned = effectiveBuilder.patternedPoints;
+    if (patterned.length < 2) {
+      return const <StrokeSegment>[];
+    }
+    final halfWidths = computeRibbonHalfWidths(
+      patterned,
+      baseWidth: safeBaseWidth,
+      brushProfile:
+          isHighlighter ? BrushProfile.highlighter : stroke.brushProfile,
+      pressureCurve: stroke.pressureCurve,
+      velocityTaper: stroke.velocityTaper,
+      tiltShading: stroke.tiltShading,
+    );
+    return <StrokeSegment>[
+      for (var i = 0; i < patterned.length - 1; i++)
+        StrokeSegment(
+          a: patterned[i],
+          b: patterned[i + 1],
+          width: math.max(halfWidths[i] + halfWidths[i + 1], 0.5),
+        ),
+    ];
+  }
+
+  final effectiveBuilder = (builder != null && builder.recordGeometry)
+      ? builder
+      : IncrementalStrokeBuilder.fromPoints(
+          pts,
+          baseWidth: safeBaseWidth,
+          brushProfile:
+              isHighlighter ? BrushProfile.highlighter : stroke.brushProfile,
+          isHighlighter: isHighlighter,
+          smoothing: stroke.smoothing,
+          pressureCurve: stroke.pressureCurve,
+          velocityTaper: stroke.velocityTaper,
+          tiltShading: stroke.tiltShading,
+          strokePattern: stroke.strokePattern,
+          recordGeometry: true,
+        );
+  return effectiveBuilder.buildGeometrySegments();
+}
+
+/// Renders a precision-baked [Stroke] verbatim at its stored point positions
+/// and outgoing segment widths with zero re-smoothing and zero new taper.
+void paintBakedStroke(
+  Canvas canvas,
+  Stroke stroke, {
+  double layerOpacity = 1.0,
+  Rect? bounds,
+  bool isDarkPaper = false,
+}) {
+  final pts = stroke.points;
+  if (pts.isEmpty) {
+    return;
+  }
+
+  final safeOpacity =
+      stroke.opacity.isFinite ? stroke.opacity.clamp(0.0, 1.0).toDouble() : 1.0;
+  final safeLayerOpacity =
+      layerOpacity.isFinite ? layerOpacity.clamp(0.0, 1.0).toDouble() : 1.0;
+  final safeBaseWidth =
+      stroke.baseWidth.isFinite ? stroke.baseWidth.clamp(0.5, 100.0) : 3.0;
+  final isHighlighter = stroke.toolType == StrokeToolType.highlighter ||
+      stroke.brushProfile == BrushProfile.highlighter;
+  final blendMode = isHighlighter
+      ? (isDarkPaper ? BlendMode.screen : BlendMode.multiply)
+      : BlendMode.srcOver;
+
+  final needsLayerAlpha = safeLayerOpacity < 0.999 && bounds != null;
+  if (needsLayerAlpha) {
+    canvas.saveLayer(
+      bounds,
+      Paint()..color = const Color(0xFFFFFFFF).withValues(alpha: safeLayerOpacity),
+    );
+  }
+
+  if (stroke.strokePattern != StrokePattern.solid && pts.length >= 2) {
+    _drawPatternedPolyline(
+      canvas,
+      pts,
+      color: Color(stroke.colorValue).withValues(alpha: safeOpacity),
+      baseWidth: safeBaseWidth,
+      brushProfile:
+          isHighlighter ? BrushProfile.highlighter : stroke.brushProfile,
+      smoothing: 0.0,
+      pressureCurve: stroke.pressureCurve,
+      velocityTaper: 0.0,
+      tiltShading: stroke.tiltShading,
+      blendMode: blendMode,
+      isDotted: stroke.strokePattern == StrokePattern.dotted,
+      smooth: false,
+      useBakedWidths: true,
+    );
+    if (needsLayerAlpha) {
+      canvas.restore();
+    }
+    return;
+  }
+
+  if (pts.length == 1) {
+    final radius = math.max((pts.first.width ?? safeBaseWidth) * 0.5, 0.5);
+    canvas.drawCircle(
+      Offset(pts.first.x, pts.first.y),
+      radius,
+      Paint()
+        ..color = Color(stroke.colorValue).withValues(alpha: safeOpacity)
+        ..style = PaintingStyle.fill
+        ..blendMode = blendMode
+        ..isAntiAlias = true,
+    );
+    if (needsLayerAlpha) {
+      canvas.restore();
+    }
+    return;
+  }
+
+  final runs = computeBakedWidthRuns(stroke);
+  var minX = pts.first.x;
+  var maxX = pts.first.x;
+  var minY = pts.first.y;
+  var maxY = pts.first.y;
+  for (final p in pts) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  var maxWidth = safeBaseWidth;
+  for (final run in runs) {
+    if (run.width > maxWidth) maxWidth = run.width;
+  }
+
+  final isTranslucent = safeOpacity < 0.999;
+  final usesStrokeSaveLayer = isTranslucent ||
+      (isHighlighter && blendMode != BlendMode.srcOver);
+  if (usesStrokeSaveLayer) {
+    final pad = math.max(maxWidth * 1.5, 4.0);
+    canvas.saveLayer(
+      Rect.fromLTRB(minX, minY, maxX, maxY).inflate(pad),
+      Paint()
+        ..color = const Color(0xFFFFFFFF).withValues(alpha: safeOpacity)
+        ..blendMode = blendMode,
+    );
+  }
+
+  final strokePaint = Paint()
+    ..color = usesStrokeSaveLayer
+        ? Color(stroke.colorValue).withValues(alpha: 1.0)
+        : Color(stroke.colorValue).withValues(alpha: safeOpacity)
+    ..style = PaintingStyle.stroke
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round
+    ..blendMode = usesStrokeSaveLayer ? BlendMode.srcOver : blendMode
+    ..isAntiAlias = true;
+
+  for (final run in runs) {
+    final path = Path()
+      ..moveTo(run.points.first.x, run.points.first.y);
+    for (var i = 1; i < run.points.length; i++) {
+      path.lineTo(run.points[i].x, run.points[i].y);
+    }
+    strokePaint.strokeWidth = math.max(run.width, 0.5);
+    canvas.drawPath(path, strokePaint);
+  }
+
+  if (usesStrokeSaveLayer) {
+    canvas.restore();
+  }
+  if (needsLayerAlpha) {
+    canvas.restore();
   }
 }
 
@@ -1270,6 +1814,16 @@ void drawStroke(
   Rect? bounds,
   bool isDarkPaper = false,
 }) {
+  if (stroke.hasBakedWidths && stroke.shapeKind == null) {
+    paintBakedStroke(
+      canvas,
+      stroke,
+      layerOpacity: layerOpacity,
+      bounds: bounds,
+      isDarkPaper: isDarkPaper,
+    );
+    return;
+  }
   drawStrokePoints(
     canvas,
     stroke.points,
@@ -1383,6 +1937,7 @@ void _drawPatternedPolyline(
   required BlendMode blendMode,
   required bool isDotted,
   bool smooth = true,
+  bool useBakedWidths = false,
 }) {
   final points = smooth
       ? prepareInkPoints(
@@ -1394,14 +1949,18 @@ void _drawPatternedPolyline(
   if (points.length < 2) {
     return;
   }
-  final halfWidths = computeRibbonHalfWidths(
-    points,
-    baseWidth: baseWidth,
-    brushProfile: brushProfile,
-    pressureCurve: pressureCurve,
-    velocityTaper: velocityTaper,
-    tiltShading: tiltShading,
-  );
+  final halfWidths = useBakedWidths
+      ? <double>[
+          for (final p in points) math.max((p.width ?? baseWidth) * 0.5, 0.25),
+        ]
+      : computeRibbonHalfWidths(
+          points,
+          baseWidth: baseWidth,
+          brushProfile: brushProfile,
+          pressureCurve: pressureCurve,
+          velocityTaper: velocityTaper,
+          tiltShading: tiltShading,
+        );
 
   final paint = Paint()
     ..color = color

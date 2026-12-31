@@ -100,6 +100,7 @@ class EditorController extends ChangeNotifier {
   String? _eraseDragPageId;
   List<NoteLayer>? _eraseDragInitialLayers;
   Offset? _activeEraserCursor;
+  Offset? _lastEraserPointerPosition;
 
   // Lasso state & live drag preview.
   bool _lassoAllLayers = false;
@@ -634,6 +635,7 @@ class EditorController extends ChangeNotifier {
     _eraseDragInitialLayers = null;
     _erasedStrokeIdsInDrag.clear();
     _activeEraserCursor = null;
+    _lastEraserPointerPosition = null;
   }
 
   void _clearLassoDragState() {
@@ -1765,7 +1767,8 @@ class EditorController extends ChangeNotifier {
       _eraseDragInitialLayers = List<NoteLayer>.from(page.layers);
       _erasedStrokeIdsInDrag.clear();
       _activeEraserCursor = localPosition;
-      eraseAt(localPosition);
+      _lastEraserPointerPosition = localPosition;
+      eraseAt(localPosition, previousPosition: localPosition);
       _bumpActiveStroke();
       return;
     }
@@ -1841,8 +1844,10 @@ class EditorController extends ChangeNotifier {
     }
 
     if (_activeTool == StrokeToolType.eraser) {
+      final previous = _lastEraserPointerPosition ?? localPosition;
       _activeEraserCursor = localPosition;
-      eraseAt(localPosition);
+      _lastEraserPointerPosition = localPosition;
+      eraseAt(localPosition, previousPosition: previous);
       _bumpActiveStroke();
       return;
     }
@@ -1931,6 +1936,12 @@ class EditorController extends ChangeNotifier {
     }
 
     if (_activeTool == StrokeToolType.eraser) {
+      if (localPosition != null &&
+          _isEraserDragging &&
+          _lastEraserPointerPosition != null &&
+          (localPosition - _lastEraserPointerPosition!).distance > 1e-4) {
+        eraseAt(localPosition, previousPosition: _lastEraserPointerPosition);
+      }
       final page = currentPage;
       final initialLayers = _eraseDragInitialLayers;
       final didChange = _eraseDragChanged;
@@ -2080,7 +2091,7 @@ class EditorController extends ChangeNotifier {
         .toList();
   }
 
-  bool eraseAt(Offset localPosition) {
+  bool eraseAt(Offset localPosition, {Offset? previousPosition}) {
     if (_isPanMode) {
       return false;
     }
@@ -2094,6 +2105,7 @@ class EditorController extends ChangeNotifier {
       return false;
     }
 
+    final capStart = previousPosition ?? localPosition;
     var workingPage = page;
     var erasedAny = false;
     final history = _historyForPage(page);
@@ -2125,7 +2137,7 @@ class EditorController extends ChangeNotifier {
             stroke.baseWidth * 0.5 + _eraserRadius,
             12.0,
           );
-          if (strokeIntersectsCircle(stroke, localPosition, tolerance)) {
+          if (strokeIntersectsCapsule(stroke, capStart, localPosition, tolerance)) {
             if (batching) {
               _erasedStrokeIdsInDrag.add(stroke.id);
             }
@@ -2147,8 +2159,9 @@ class EditorController extends ChangeNotifier {
             nextStrokes.add(stroke);
             continue;
           }
-          final split = splitStrokeByCircle(
+          final split = splitStrokeByCapsule(
             stroke,
+            capStart,
             localPosition,
             _eraserRadius,
             _uuid.v4,

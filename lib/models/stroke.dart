@@ -69,6 +69,7 @@ class StrokePoint {
     this.pressure = 0.5,
     this.tilt = 0.0,
     required this.timestampMs,
+    this.width,
   });
 
   factory StrokePoint.fromJson(Map<String, dynamic> json) {
@@ -78,6 +79,7 @@ class StrokePoint {
       pressure: (json['pressure'] as num?)?.toDouble() ?? 0.5,
       tilt: (json['tilt'] as num?)?.toDouble() ?? 0.0,
       timestampMs: (json['timestampMs'] as num).toInt(),
+      width: (json['width'] as num?)?.toDouble(),
     );
   }
 
@@ -86,6 +88,9 @@ class StrokePoint {
   final double pressure;
   final double tilt;
   final int timestampMs;
+  /// Exact drawn stroke width for the outgoing segment on precision-erased
+  /// baked pieces. `null` on raw strokes for backward-compatible JSON.
+  final double? width;
 
   StrokePoint copyWith({
     double? x,
@@ -93,6 +98,8 @@ class StrokePoint {
     double? pressure,
     double? tilt,
     int? timestampMs,
+    double? width,
+    bool clearWidth = false,
   }) {
     return StrokePoint(
       x: x ?? this.x,
@@ -100,6 +107,7 @@ class StrokePoint {
       pressure: pressure ?? this.pressure,
       tilt: tilt ?? this.tilt,
       timestampMs: timestampMs ?? this.timestampMs,
+      width: clearWidth ? null : (width ?? this.width),
     );
   }
 
@@ -110,6 +118,7 @@ class StrokePoint {
       'pressure': pressure,
       'tilt': tilt,
       'timestampMs': timestampMs,
+      if (width != null) 'width': width,
     };
   }
 
@@ -123,11 +132,12 @@ class StrokePoint {
         other.y == y &&
         other.pressure == pressure &&
         other.tilt == tilt &&
-        other.timestampMs == timestampMs;
+        other.timestampMs == timestampMs &&
+        other.width == width;
   }
 
   @override
-  int get hashCode => Object.hash(x, y, pressure, tilt, timestampMs);
+  int get hashCode => Object.hash(x, y, pressure, tilt, timestampMs, width);
 }
 
 @immutable
@@ -148,7 +158,12 @@ class Stroke {
     this.shapeKind,
     this.elementGroupId,
   })  : brushProfile = brushProfile ?? _defaultProfileForTool(toolType),
-        points = List<StrokePoint>.unmodifiable(points);
+        points = List<StrokePoint>.unmodifiable(points),
+        hasBakedWidths = points.isNotEmpty &&
+            points.every(
+              (StrokePoint p) =>
+                  p.width != null && p.width!.isFinite && p.width! > 0,
+            );
 
   factory Stroke.fromJson(Map<String, dynamic> json) {
     final toolType = _parseStrokeToolType(json['toolType'] as String?);
@@ -190,6 +205,9 @@ class Stroke {
   final StrokePattern strokePattern;
   final SnappedShapeKind? shapeKind;
   final String? elementGroupId;
+  /// True when every point carries an explicit baked outgoing segment width
+  /// (produced by precision erasing so pieces are never re-smoothed or re-tapered).
+  final bool hasBakedWidths;
 
   Stroke copyWith({
     String? id,
