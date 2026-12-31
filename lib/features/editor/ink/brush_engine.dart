@@ -1807,6 +1807,31 @@ List<({Offset a, Offset b})> arrowHeadSegments(
   ];
 }
 
+/// Builds a reusable [IncrementalStrokeBuilder] for freehand unbaked strokes,
+/// or returns `null` when the stroke should bypass builder caching (empty,
+/// snapped shape, or precision-baked widths).
+IncrementalStrokeBuilder? buildStrokeBuilderForCaching(Stroke stroke) {
+  if (stroke.points.isEmpty ||
+      stroke.shapeKind != null ||
+      stroke.hasBakedWidths) {
+    return null;
+  }
+  final isHighlighter = stroke.toolType == StrokeToolType.highlighter ||
+      stroke.brushProfile == BrushProfile.highlighter;
+  return IncrementalStrokeBuilder.fromPoints(
+    stroke.points,
+    baseWidth: stroke.baseWidth,
+    brushProfile:
+        isHighlighter ? BrushProfile.highlighter : stroke.brushProfile,
+    isHighlighter: isHighlighter,
+    smoothing: stroke.smoothing,
+    pressureCurve: stroke.pressureCurve,
+    velocityTaper: stroke.velocityTaper,
+    tiltShading: stroke.tiltShading,
+    strokePattern: stroke.strokePattern,
+  );
+}
+
 void drawStroke(
   Canvas canvas,
   Stroke stroke, {

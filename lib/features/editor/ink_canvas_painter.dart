@@ -71,7 +71,11 @@ class InkCanvasPainter extends CustomPainter {
         if (hiddenStrokeIds.contains(stroke.id)) {
           continue;
         }
-        drawStroke(canvas, stroke, isDarkPaper: isDarkPaper);
+        if (cache != null) {
+          cache.drawStrokeCached(canvas, stroke, isDarkPaper: isDarkPaper);
+        } else {
+          drawStroke(canvas, stroke, isDarkPaper: isDarkPaper);
+        }
       }
 
       if (needsSaveLayer) {

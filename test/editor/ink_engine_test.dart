@@ -361,6 +361,120 @@ void main() {
       // Retain prunes removed layer IDs cleanly.
       cache.retainLayerIds(const <String>{});
       expect(cache.entryCount, 0);
+      expect(cache.strokeGeometryEntryCount, 0);
+    });
+
+    test(
+        'reuses cached stroke geometry across redraws for unchanged strokes, misses for modified/new strokes, bypasses shapes/baked strokes, and evicts LRU',
+        () {
+      final cache = LayerPictureCache(maxStrokeGeometryEntries: 2);
+      addTearDown(cache.dispose);
+      const size = Size(400, 400);
+
+      final s1 = Stroke(
+        id: 'g1',
+        toolType: StrokeToolType.pen,
+        colorValue: 0xFF1C1C1E,
+        baseWidth: 3.0,
+        smoothing: 0.4,
+        points: const <StrokePoint>[
+          StrokePoint(x: 10, y: 10, timestampMs: 0),
+          StrokePoint(x: 50, y: 40, timestampMs: 12),
+          StrokePoint(x: 90, y: 20, timestampMs: 24),
+        ],
+      );
+      final s2 = Stroke(
+        id: 'g2',
+        toolType: StrokeToolType.pen,
+        colorValue: 0xFF2F5D8C,
+        baseWidth: 4.0,
+        smoothing: 0.3,
+        points: const <StrokePoint>[
+          StrokePoint(x: 20, y: 100, timestampMs: 0),
+          StrokePoint(x: 100, y: 100, timestampMs: 16),
+        ],
+      );
+      final baked = Stroke(
+        id: 'gb',
+        toolType: StrokeToolType.highlighter,
+        colorValue: 0xFFFFEB3B,
+        baseWidth: 14.0,
+        opacity: 0.35,
+        points: const <StrokePoint>[
+          StrokePoint(x: 0, y: 180, timestampMs: 0, width: 14.0),
+          StrokePoint(x: 80, y: 180, timestampMs: 16, width: 14.0),
+        ],
+      );
+      final shape = Stroke(
+        id: 'gs',
+        toolType: StrokeToolType.pen,
+        colorValue: 0xFF1C1C1E,
+        baseWidth: 3.0,
+        shapeKind: SnappedShapeKind.line,
+        points: const <StrokePoint>[
+          StrokePoint(x: 10, y: 220, timestampMs: 0),
+          StrokePoint(x: 90, y: 220, timestampMs: 16),
+        ],
+      );
+
+      // Initial render: s1 and s2 miss once and are cached; baked & shape bypass.
+      cache.pictureForLayer(
+        NoteLayer(id: 'l-geo', name: 'Ink', strokes: <Stroke>[s1, s2, baked, shape]),
+        size,
+        isDarkPaper: false,
+      );
+      expect(cache.strokeGeometryMisses, 2);
+      expect(cache.strokeGeometryHits, 0);
+      expect(cache.strokeGeometryEntryCount, 2);
+
+      // Layer redraw triggered by isDarkPaper toggle reuses BOTH s1 and s2.
+      cache.pictureForLayer(
+        NoteLayer(id: 'l-geo', name: 'Ink', strokes: <Stroke>[s1, s2, baked, shape]),
+        size,
+        isDarkPaper: true,
+      );
+      expect(cache.strokeGeometryMisses, 2);
+      expect(cache.strokeGeometryHits, 2);
+
+      // Modifying s2 (new Stroke instance) keeps s1 cached (hit), misses s2.
+      final s2Modified = s2.copyWith(baseWidth: 6.0);
+      cache.pictureForLayer(
+        NoteLayer(id: 'l-geo', name: 'Ink', strokes: <Stroke>[s1, s2Modified]),
+        size,
+        isDarkPaper: true,
+      );
+      expect(cache.strokeGeometryHits, 3);
+      expect(cache.strokeGeometryMisses, 3);
+      // LRU cap of 2 evicts s2 (oldest) and keeps s1 (MRU) + s2Modified.
+      expect(cache.strokeGeometryEvictedCount, 1);
+      expect(cache.strokeGeometryEntryCount, 2);
+
+      // Adding a brand-new stroke s3 keeps s1 hit (wait: s1 was touched before s2Modified),
+      // misses s3, and evicts oldest entry so cache stays strictly bounded at 2.
+      final s3 = Stroke(
+        id: 'g3',
+        toolType: StrokeToolType.pen,
+        colorValue: 0xFF1C1C1E,
+        baseWidth: 3.0,
+        points: const <StrokePoint>[
+          StrokePoint(x: 10, y: 260, timestampMs: 0),
+          StrokePoint(x: 80, y: 260, timestampMs: 16),
+        ],
+      );
+      cache.pictureForLayer(
+        NoteLayer(id: 'l-geo', name: 'Ink', strokes: <Stroke>[s1, s2Modified, s3]),
+        size,
+        isDarkPaper: true,
+      );
+      expect(cache.strokeGeometryHits, 5);
+      expect(cache.strokeGeometryMisses, 4);
+      expect(cache.strokeGeometryEvictedCount, 2);
+      expect(cache.strokeGeometryEntryCount, 2);
+
+      // clear() releases both pictures and stroke geometry entries.
+      cache.clear();
+      expect(cache.entryCount, 0);
+      expect(cache.strokeGeometryEntryCount, 0);
     });
   });
 

@@ -45,22 +45,35 @@ class _CachedLayerPicture {
 }
 
 /// Bounded LRU cache of baked [ui.Picture] recordings per committed [NoteLayer]
-/// so dense multi-page notebooks stay at 120fps with capped GPU memory.
+/// plus a bounded identity-keyed [IncrementalStrokeBuilder] geometry cache so
+/// editing a single stroke never recomputes smoothing/geometry for untouched
+/// strokes.
 class LayerPictureCache {
-  LayerPictureCache({this.maxEntries = 8}) : assert(maxEntries >= 1);
+  LayerPictureCache({
+    this.maxEntries = 8,
+    this.maxStrokeGeometryEntries = 2048,
+  })  : assert(maxEntries >= 1),
+        assert(maxStrokeGeometryEntries >= 1);
 
   final int maxEntries;
+  final int maxStrokeGeometryEntries;
   final Map<String, _CachedLayerPicture> _entries =
       <String, _CachedLayerPicture>{};
+  final Map<Stroke, IncrementalStrokeBuilder> _strokeGeometryCache =
+      Map<Stroke, IncrementalStrokeBuilder>.identity();
 
   int cacheHits = 0;
   int cacheMisses = 0;
   int evictedCount = 0;
+  int strokeGeometryHits = 0;
+  int strokeGeometryMisses = 0;
+  int strokeGeometryEvictedCount = 0;
 
   @visibleForTesting
   int disposedPicturesCount = 0;
 
   int get entryCount => _entries.length;
+  int get strokeGeometryEntryCount => _strokeGeometryCache.length;
 
   static String _cacheKey(String layerId, String scopeId) {
     if (scopeId.isEmpty) {
@@ -92,6 +105,80 @@ class LayerPictureCache {
         evictedCount++;
       }
     }
+  }
+
+  void _evictStrokeGeometryOverflow() {
+    while (_strokeGeometryCache.length > maxStrokeGeometryEntries) {
+      final oldestKey = _strokeGeometryCache.keys.first;
+      _strokeGeometryCache.remove(oldestKey);
+      strokeGeometryEvictedCount++;
+    }
+  }
+
+  void _pruneUnreferencedStrokeGeometry() {
+    if (_strokeGeometryCache.isEmpty) {
+      return;
+    }
+    final liveStrokes = Set<Stroke>.identity();
+    for (final entry in _entries.values) {
+      liveStrokes.addAll(entry.layer.strokes);
+    }
+    _strokeGeometryCache.removeWhere(
+      (Stroke stroke, _) => !liveStrokes.contains(stroke),
+    );
+  }
+
+  /// Draws [stroke] reusing cached [IncrementalStrokeBuilder] geometry keyed
+  /// by immutable [Stroke] object identity. Snapped shapes and precision-baked
+  /// strokes bypass the builder cache and render directly.
+  void drawStrokeCached(
+    ui.Canvas canvas,
+    Stroke stroke, {
+    required bool isDarkPaper,
+    double layerOpacity = 1.0,
+    ui.Rect? bounds,
+  }) {
+    final existing = _strokeGeometryCache[stroke];
+    if (existing != null) {
+      strokeGeometryHits++;
+      _strokeGeometryCache.remove(stroke);
+      _strokeGeometryCache[stroke] = existing;
+      paintBuiltStroke(
+        canvas,
+        existing,
+        colorValue: stroke.colorValue,
+        opacity: stroke.opacity,
+        layerOpacity: layerOpacity,
+        bounds: bounds,
+        isDarkPaper: isDarkPaper,
+      );
+      return;
+    }
+
+    final built = buildStrokeBuilderForCaching(stroke);
+    if (built == null) {
+      drawStroke(
+        canvas,
+        stroke,
+        layerOpacity: layerOpacity,
+        bounds: bounds,
+        isDarkPaper: isDarkPaper,
+      );
+      return;
+    }
+
+    strokeGeometryMisses++;
+    _strokeGeometryCache[stroke] = built;
+    _evictStrokeGeometryOverflow();
+    paintBuiltStroke(
+      canvas,
+      built,
+      colorValue: stroke.colorValue,
+      opacity: stroke.opacity,
+      layerOpacity: layerOpacity,
+      bounds: bounds,
+      isDarkPaper: isDarkPaper,
+    );
   }
 
   ui.Picture pictureForLayer(
@@ -142,7 +229,7 @@ class LayerPictureCache {
     }
 
     for (final stroke in layer.strokes) {
-      drawStroke(canvas, stroke, isDarkPaper: isDarkPaper);
+      drawStrokeCached(canvas, stroke, isDarkPaper: isDarkPaper);
     }
 
     if (needsSaveLayer) {
@@ -172,6 +259,9 @@ class LayerPictureCache {
         _disposePicture(removed.picture);
       }
     }
+    if (staleKeys.isNotEmpty) {
+      _pruneUnreferencedStrokeGeometry();
+    }
   }
 
   void retainScopeIds(Set<String> validScopeIds) {
@@ -187,6 +277,9 @@ class LayerPictureCache {
         _disposePicture(removed.picture);
       }
     }
+    if (staleKeys.isNotEmpty) {
+      _pruneUnreferencedStrokeGeometry();
+    }
   }
 
   void clear() {
@@ -194,6 +287,7 @@ class LayerPictureCache {
       _disposePicture(entry.picture);
     }
     _entries.clear();
+    _strokeGeometryCache.clear();
   }
 
   void dispose() {
@@ -209,6 +303,9 @@ class _ScopedLayerPictureCache implements LayerPictureCache {
 
   @override
   int get maxEntries => _parent.maxEntries;
+
+  @override
+  int get maxStrokeGeometryEntries => _parent.maxStrokeGeometryEntries;
 
   @override
   int get cacheHits => _parent.cacheHits;
@@ -229,6 +326,25 @@ class _ScopedLayerPictureCache implements LayerPictureCache {
   set evictedCount(int value) => _parent.evictedCount = value;
 
   @override
+  int get strokeGeometryHits => _parent.strokeGeometryHits;
+
+  @override
+  set strokeGeometryHits(int value) => _parent.strokeGeometryHits = value;
+
+  @override
+  int get strokeGeometryMisses => _parent.strokeGeometryMisses;
+
+  @override
+  set strokeGeometryMisses(int value) => _parent.strokeGeometryMisses = value;
+
+  @override
+  int get strokeGeometryEvictedCount => _parent.strokeGeometryEvictedCount;
+
+  @override
+  set strokeGeometryEvictedCount(int value) =>
+      _parent.strokeGeometryEvictedCount = value;
+
+  @override
   int get disposedPicturesCount => _parent.disposedPicturesCount;
 
   @override
@@ -239,7 +355,27 @@ class _ScopedLayerPictureCache implements LayerPictureCache {
   int get entryCount => _parent.entryCount;
 
   @override
+  int get strokeGeometryEntryCount => _parent.strokeGeometryEntryCount;
+
+  @override
   LayerPictureCache scoped(String scopeId) => _parent.scoped(scopeId);
+
+  @override
+  void drawStrokeCached(
+    ui.Canvas canvas,
+    Stroke stroke, {
+    required bool isDarkPaper,
+    double layerOpacity = 1.0,
+    ui.Rect? bounds,
+  }) {
+    _parent.drawStrokeCached(
+      canvas,
+      stroke,
+      isDarkPaper: isDarkPaper,
+      layerOpacity: layerOpacity,
+      bounds: bounds,
+    );
+  }
 
   @override
   ui.Picture pictureForLayer(
@@ -276,6 +412,14 @@ class _ScopedLayerPictureCache implements LayerPictureCache {
   void _evictOverflow() => _parent._evictOverflow();
 
   @override
+  void _evictStrokeGeometryOverflow() =>
+      _parent._evictStrokeGeometryOverflow();
+
+  @override
+  void _pruneUnreferencedStrokeGeometry() =>
+      _parent._pruneUnreferencedStrokeGeometry();
+
+  @override
   ui.Picture _pictureForLayerScoped(
     NoteLayer layer,
     ui.Size size, {
@@ -292,6 +436,10 @@ class _ScopedLayerPictureCache implements LayerPictureCache {
 
   @override
   Map<String, _CachedLayerPicture> get _entries => _parent._entries;
+
+  @override
+  Map<Stroke, IncrementalStrokeBuilder> get _strokeGeometryCache =>
+      _parent._strokeGeometryCache;
 
   @override
   bool operator ==(Object other) {
