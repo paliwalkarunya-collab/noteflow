@@ -62,7 +62,9 @@ class NoteFlowApp extends StatelessWidget {
           theme: theme,
           home: controller.isLoading
               ? const _LoadingWorkspaceScaffold()
-              : LibraryScreen(
+              : controller.workspaceLoadError != null
+                  ? _CorruptWorkspaceRecoveryScaffold(controller: controller)
+                  : LibraryScreen(
                   controller: controller,
                   onOpenNotebook: (BuildContext navContext, String notebookId) {
                     Navigator.of(navContext).push(
@@ -126,6 +128,137 @@ class _LoadingWorkspaceScaffold extends StatelessWidget {
                     ),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CorruptWorkspaceRecoveryScaffold extends StatelessWidget {
+  const _CorruptWorkspaceRecoveryScaffold({required this.controller});
+
+  final NoteflowController controller;
+
+  Future<void> _retryLoad(BuildContext context) async {
+    try {
+      await controller.initialize();
+    } catch (error) {
+      if (!context.mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text('Could not retry loading workspace: $error'),
+          ),
+        );
+    }
+  }
+
+  Future<void> _confirmReset(BuildContext context) async {
+    final backupKey = controller.workspaceLoadError?.backupKey;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        return AlertDialog(
+          title: const Text('Reset workspace?'),
+          content: Text(
+            backupKey != null
+                ? 'This creates a fresh welcome workspace. Your unreadable file backup "$backupKey" will be kept.'
+                : 'This replaces the unreadable workspace data with a fresh welcome workspace.',
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Reset'),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed == true && context.mounted) {
+      try {
+        await controller.resetWorkspaceAfterLoadError();
+      } catch (error) {
+        if (!context.mounted) {
+          return;
+        }
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              behavior: SnackBarBehavior.floating,
+              content: Text('Could not reset workspace: $error'),
+            ),
+          );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tokens;
+    final error = controller.workspaceLoadError;
+
+    return Scaffold(
+      backgroundColor: tokens.canvasBackground,
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 460),
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(
+                    Icons.warning_amber_rounded,
+                    size: 40,
+                    color: tokens.accent,
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    'Could not load saved workspace',
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                          color: tokens.primaryText,
+                        ),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    error?.message ??
+                        'Saved workspace data could not be read and was not overwritten.',
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          color: tokens.secondaryText,
+                        ),
+                  ),
+                  const SizedBox(height: 24),
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 12,
+                    alignment: WrapAlignment.center,
+                    children: <Widget>[
+                      OutlinedButton(
+                        onPressed: () => _retryLoad(context),
+                        child: const Text('Retry Loading'),
+                      ),
+                      FilledButton(
+                        onPressed: () => _confirmReset(context),
+                        child: const Text('Reset to New Workspace'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
       ),

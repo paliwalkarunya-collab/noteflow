@@ -107,8 +107,27 @@ class WorkspaceSnapshot {
       );
 }
 
+class WorkspaceCorruptException implements Exception {
+  const WorkspaceCorruptException({
+    required this.message,
+    required this.storageKey,
+    this.backupKey,
+    required this.cause,
+  });
+
+  final String message;
+  final String storageKey;
+  final String? backupKey;
+  final Object cause;
+
+  @override
+  String toString() => 'WorkspaceCorruptException: $message';
+}
+
 abstract interface class NotebookRepository {
   Future<WorkspaceSnapshot> loadWorkspace();
+
+  Future<WorkspaceSnapshot> resetWorkspace();
 
   Future<void> saveWorkspace(WorkspaceSnapshot snapshot);
 
@@ -208,6 +227,8 @@ class LocalNotebookRepository implements NotebookRepository {
         usesCustomBackend = backend != null;
 
   static const String storageKey = 'noteflow_workspace_v1';
+  static const String corruptedBackupKeyPrefix =
+      'noteflow_workspace_corrupt_backup_';
 
   final StorageBackend _backend;
   StorageBackend get backend => _backend;
@@ -222,6 +243,11 @@ class LocalNotebookRepository implements NotebookRepository {
   Future<void>? _inFlightSave;
   bool _writingActive = false;
   bool _disposed = false;
+  bool _loadFailed = false;
+  String? _lastCorruptedBackupKey;
+
+  bool get isWriteGuarded => _loadFailed;
+  String? get lastCorruptedBackupKey => _lastCorruptedBackupKey;
 
   /// Caches encoded JSON per notebook ID keyed by [Notebook] reference identity
   /// so edits never re-serialize unrelated notebooks.
@@ -270,26 +296,86 @@ class LocalNotebookRepository implements NotebookRepository {
     return welcome;
   }
 
+  String _buildCorruptedBackupKey(DateTime now) {
+    final stamp = now.toUtc().toIso8601String().replaceAll(RegExp(r'[:.]'), '-');
+    return '$corruptedBackupKeyPrefix$stamp';
+  }
+
+  @override
+  Future<WorkspaceSnapshot> resetWorkspace() async {
+    _debounceTimer?.cancel();
+    _debounceTimer = null;
+    _pendingSnapshot = null;
+    final welcome = _buildWelcomeWorkspace();
+    await _saveWorkspaceInternal(welcome, bypassGuard: true);
+    _loadFailed = false;
+    _lastCorruptedBackupKey = null;
+    _notebookJsonCache.clear();
+    return welcome;
+  }
+
   @override
   Future<WorkspaceSnapshot> loadWorkspace() async {
     final raw = await _backend.readString(storageKey);
     if (raw == null || raw.trim().isEmpty) {
+      _loadFailed = false;
       return _seedAndPersistWelcomeWorkspace();
     }
 
+    Object? decodeError;
     try {
       final decoded = jsonDecode(raw);
-      if (decoded is Map<String, dynamic>) {
-        return WorkspaceSnapshot.fromJson(decoded);
+      if (decoded is! Map<String, dynamic>) {
+        throw const FormatException('Expected a JSON object at workspace root.');
       }
-    } on FormatException {
-      // Recover below by re-seeding the welcome workspace.
-    } on TypeError {
-      // Recover below by re-seeding the welcome workspace.
-    } on ArgumentError {
-      // Recover below by re-seeding the welcome workspace.
+      final snapshot = WorkspaceSnapshot.fromJson(decoded);
+      _loadFailed = false;
+      return snapshot;
+    } on FormatException catch (error) {
+      decodeError = error;
+    } on TypeError catch (error) {
+      decodeError = error;
+    } on ArgumentError catch (error) {
+      decodeError = error;
     }
-    return _seedAndPersistWelcomeWorkspace();
+
+    _loadFailed = true;
+    _debounceTimer?.cancel();
+    _debounceTimer = null;
+    _pendingSnapshot = null;
+
+    String? savedBackupKey;
+    final existingBackupKey = _lastCorruptedBackupKey;
+    if (existingBackupKey != null) {
+      try {
+        if (await _backend.readString(existingBackupKey) == raw) {
+          savedBackupKey = existingBackupKey;
+        }
+      } catch (_) {
+        // Fall through to writing a fresh backup key.
+      }
+    }
+    if (savedBackupKey == null) {
+      final candidateBackupKey = _buildCorruptedBackupKey(DateTime.now());
+      try {
+        await _backend.writeString(candidateBackupKey, raw);
+        savedBackupKey = candidateBackupKey;
+        _lastCorruptedBackupKey = candidateBackupKey;
+      } catch (_) {
+        // Original payload remains untouched at storageKey even if backup fails.
+      }
+    }
+
+    final backupNote = savedBackupKey != null
+        ? ' A backup was saved as "$savedBackupKey".'
+        : ' Creating a separate backup copy failed, but the original data was left untouched.';
+    throw WorkspaceCorruptException(
+      message:
+          'Saved workspace data could not be read and was NOT overwritten.$backupNote',
+      storageKey: storageKey,
+      backupKey: savedBackupKey,
+      cause: decodeError,
+    );
   }
 
   int _countDirtyStrokes(List<Notebook> dirtyNotebooks) {
@@ -339,6 +425,21 @@ class LocalNotebookRepository implements NotebookRepository {
 
   @override
   Future<void> saveWorkspace(WorkspaceSnapshot snapshot) {
+    return _saveWorkspaceInternal(snapshot, bypassGuard: false);
+  }
+
+  Future<void> _saveWorkspaceInternal(
+    WorkspaceSnapshot snapshot, {
+    required bool bypassGuard,
+  }) {
+    if (_loadFailed && !bypassGuard) {
+      return Future<void>.error(
+        StateError(
+          'Refusing to overwrite "$storageKey" after workspace load failure. '
+          'Call resetWorkspace() to explicitly recover.',
+        ),
+      );
+    }
     final notebookIds = <String>[];
     final dirtyNotebooks = <Notebook>[];
     final cachedNotebookJson = <String, String>{};
@@ -375,12 +476,23 @@ class LocalNotebookRepository implements NotebookRepository {
       }
     }
 
+    void assertWriteAllowed() {
+      if (_loadFailed && !bypassGuard) {
+        throw StateError(
+          'Refusing to overwrite "$storageKey" after workspace load failure. '
+          'Call resetWorkspace() to explicitly recover.',
+        );
+      }
+    }
+
     late final Future<void> tracked;
     if (shouldOffload) {
       tracked = _saveQueue.catchError((Object _) {}).then((_) async {
+        assertWriteAllowed();
         final result = await compute(_encodeWorkspaceTask, request);
-        commitCache(result);
+        assertWriteAllowed();
         await _backend.writeString(storageKey, result.encoded);
+        commitCache(result);
       }).whenComplete(() {
         if (identical(_inFlightSave, tracked)) {
           _inFlightSave = null;
@@ -388,9 +500,10 @@ class LocalNotebookRepository implements NotebookRepository {
       });
     } else {
       final result = _encodeWorkspaceTask(request);
-      commitCache(result);
       tracked = _saveQueue.catchError((Object _) {}).then((_) async {
+        assertWriteAllowed();
         await _backend.writeString(storageKey, result.encoded);
+        commitCache(result);
       }).whenComplete(() {
         if (identical(_inFlightSave, tracked)) {
           _inFlightSave = null;
@@ -404,7 +517,7 @@ class LocalNotebookRepository implements NotebookRepository {
 
   @override
   void scheduleSave(WorkspaceSnapshot snapshot) {
-    if (_disposed) {
+    if (_disposed || _loadFailed) {
       return;
     }
     _pendingSnapshot = snapshot;
@@ -420,6 +533,9 @@ class LocalNotebookRepository implements NotebookRepository {
   Future<void> flush() async {
     _debounceTimer?.cancel();
     _debounceTimer = null;
+    if (_loadFailed) {
+      return;
+    }
 
     while (true) {
       final inFlight = _inFlightSave;

@@ -106,6 +106,7 @@ class NoteflowController extends ChangeNotifier {
   final List<String> _openNotebookIds = <String>[];
   AppSettings _settings = AppSettings();
   bool _isLoading = false;
+  WorkspaceCorruptException? _workspaceLoadError;
   bool _disposed = false;
   bool _isWritingActive = false;
   LibraryFilterType _filterType = LibraryFilterType.all;
@@ -197,41 +198,54 @@ class NoteflowController extends ChangeNotifier {
   Brightness get activeBrightness =>
       brightnessForThemeTokens(activeThemeTokens);
   bool get isLoading => _isLoading;
+  WorkspaceCorruptException? get workspaceLoadError => _workspaceLoadError;
+  bool get hasWorkspaceLoadError => _workspaceLoadError != null;
   bool get isDisposed => _disposed;
   LibraryFilterType get filterType => _filterType;
   String? get selectedFolderId => _selectedFolderId;
   String? get selectedTag => _selectedTag;
   String get searchQuery => _searchQuery;
 
+  void _applySnapshot(WorkspaceSnapshot snapshot) {
+    _notebooks = List<Notebook>.from(snapshot.notebooks);
+    _folders = List<NoteFolder>.from(snapshot.folders);
+    _savedElements = snapshot.savedElements != null
+        ? List<SavedElement>.from(snapshot.savedElements!)
+        : List<SavedElement>.from(SavedElement.starterElements);
+    final purged = _purgeExpiredTrashInternal();
+    final validIds = _notebooks
+        .where((Notebook n) => !n.isTrashed)
+        .map((Notebook n) => n.id)
+        .toSet();
+    final validTabs = <String>[
+      for (final id in snapshot.settings.openNotebookIds)
+        if (validIds.contains(id) && !_openNotebookIds.contains(id)) id,
+    ];
+    _openNotebookIds
+      ..clear()
+      ..addAll(validTabs);
+    final tabsChanged = !listEquals(validTabs, snapshot.settings.openNotebookIds);
+    _settings = !tabsChanged
+        ? snapshot.settings
+        : snapshot.settings.copyWith(openNotebookIds: validTabs);
+    if (purged > 0 || tabsChanged) {
+      repository.scheduleSave(_currentSnapshot());
+    }
+  }
+
   Future<void> initialize() async {
+    if (_isLoading) {
+      return;
+    }
     _isLoading = true;
+    if (_workspaceLoadError != null && !_disposed) {
+      notifyListeners();
+    }
     try {
       await _cloudReaderSyncService.initialize();
       final snapshot = await repository.loadWorkspace();
-      _notebooks = List<Notebook>.from(snapshot.notebooks);
-      _folders = List<NoteFolder>.from(snapshot.folders);
-      _savedElements = snapshot.savedElements != null
-          ? List<SavedElement>.from(snapshot.savedElements!)
-          : List<SavedElement>.from(SavedElement.starterElements);
-      final purged = _purgeExpiredTrashInternal();
-      final validIds = _notebooks
-          .where((Notebook n) => !n.isTrashed)
-          .map((Notebook n) => n.id)
-          .toSet();
-      final validTabs = <String>[
-        for (final id in snapshot.settings.openNotebookIds)
-          if (validIds.contains(id) && !_openNotebookIds.contains(id)) id,
-      ];
-      _openNotebookIds
-        ..clear()
-        ..addAll(validTabs);
-      final tabsChanged = !listEquals(validTabs, snapshot.settings.openNotebookIds);
-      _settings = !tabsChanged
-          ? snapshot.settings
-          : snapshot.settings.copyWith(openNotebookIds: validTabs);
-      if (purged > 0 || tabsChanged) {
-        repository.scheduleSave(_currentSnapshot());
-      }
+      _workspaceLoadError = null;
+      _applySnapshot(snapshot);
       if (_cloudReaderSyncService.isAuthenticated &&
           _cloudReaderSyncService.pendingQueue.isNotEmpty) {
         unawaited(
@@ -241,6 +255,26 @@ class NoteflowController extends ChangeNotifier {
           ),
         );
       }
+    } on WorkspaceCorruptException catch (error) {
+      _workspaceLoadError = error;
+    } finally {
+      _isLoading = false;
+      if (!_disposed) {
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> resetWorkspaceAfterLoadError() async {
+    if (_disposed || _isLoading) {
+      return;
+    }
+    _isLoading = true;
+    notifyListeners();
+    try {
+      final snapshot = await repository.resetWorkspace();
+      _workspaceLoadError = null;
+      _applySnapshot(snapshot);
     } finally {
       _isLoading = false;
       if (!_disposed) {

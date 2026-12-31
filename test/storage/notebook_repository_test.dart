@@ -35,6 +35,34 @@ class _ControlledWriteBackend implements StorageBackend {
   String? rawValue(String key) => _store[key];
 }
 
+class _FailingWriteBackend implements StorageBackend {
+  _FailingWriteBackend(this._store);
+
+  final Map<String, String> _store;
+  bool failNextStorageKeyWrite = false;
+  int writeCount = 0;
+
+  @override
+  Future<String?> readString(String key) async => _store[key];
+
+  @override
+  Future<void> writeString(String key, String value) async {
+    writeCount++;
+    if (failNextStorageKeyWrite && key == LocalNotebookRepository.storageKey) {
+      failNextStorageKeyWrite = false;
+      throw StateError('Disk full');
+    }
+    _store[key] = value;
+  }
+
+  @override
+  Future<void> deleteKey(String key) async {
+    _store.remove(key);
+  }
+
+  Map<String, String> get snapshot => Map<String, String>.unmodifiable(_store);
+}
+
 WorkspaceSnapshot _buildSampleWorkspace() {
   final created = DateTime.utc(2026, 12, 19, 9, 0);
   final updated = DateTime.utc(2026, 12, 19, 10, 30);
@@ -181,7 +209,8 @@ void main() {
       );
     });
 
-    test('corrupt JSON in storage recovers cleanly to welcome workspace',
+    test(
+        'corrupt JSON in storage preserves raw payload, creates backup, guards saves, and allows explicit reset',
         () async {
       for (final corruptPayload in <String>[
         '{not valid json!!!',
@@ -191,15 +220,169 @@ void main() {
         final backend = InMemoryStorageBackend(<String, String>{
           LocalNotebookRepository.storageKey: corruptPayload,
         });
-        final repo = LocalNotebookRepository(backend: backend);
+        final repo = LocalNotebookRepository(
+          backend: backend,
+          debounceDuration: const Duration(milliseconds: 10),
+        );
         addTearDown(repo.dispose);
 
-        final recovered = await repo.loadWorkspace();
-        expect(recovered.notebooks, hasLength(1));
-        expect(recovered.notebooks.single.id, 'welcome-notebook');
-        expect(recovered.notebooks.single.pages.single.layers.single.locked,
-            isFalse);
+        WorkspaceCorruptException? caught;
+        try {
+          await repo.loadWorkspace();
+        } on WorkspaceCorruptException catch (error) {
+          caught = error;
+        }
+
+        expect(caught, isNotNull);
+        expect(caught!.backupKey, isNotNull);
+        expect(
+          caught.backupKey!,
+          startsWith(LocalNotebookRepository.corruptedBackupKeyPrefix),
+        );
+        expect(repo.isWriteGuarded, isTrue);
+
+        // Original raw payload must remain completely untouched.
+        expect(
+          backend.snapshot[LocalNotebookRepository.storageKey],
+          corruptPayload,
+        );
+        // Timestamped backup holds the exact raw payload.
+        expect(backend.snapshot[caught.backupKey!], corruptPayload);
+
+        // Direct save, scheduled save, and flush must never clobber the file.
+        final sample = _buildSampleWorkspace();
+        await expectLater(repo.saveWorkspace(sample), throwsA(isA<StateError>()));
+        repo.scheduleSave(sample);
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        await repo.flush();
+        expect(
+          backend.snapshot[LocalNotebookRepository.storageKey],
+          corruptPayload,
+        );
+
+        // Explicit reset seeds a fresh welcome workspace while keeping backup.
+        final reset = await repo.resetWorkspace();
+        expect(reset.notebooks, hasLength(1));
+        expect(reset.notebooks.single.id, 'welcome-notebook');
+        expect(repo.isWriteGuarded, isFalse);
+        expect(backend.snapshot[caught.backupKey!], corruptPayload);
+
+        final reloaded = await repo.loadWorkspace();
+        expect(reloaded.notebooks.single.id, 'welcome-notebook');
       }
+    });
+
+    test(
+        'NoteflowController surfaces WorkspaceCorruptException without overwriting IoStorageBackend',
+        () async {
+      const corruptPayload = '{broken workspace';
+      final ioBackend = IoStorageBackend(directoryProvider: () async => tempDir);
+      await ioBackend.writeString(
+        LocalNotebookRepository.storageKey,
+        corruptPayload,
+      );
+
+      final repo = LocalNotebookRepository(
+        backend: ioBackend,
+        debounceDuration: const Duration(milliseconds: 10),
+      );
+      final controller = NoteflowController(repository: repo);
+      addTearDown(controller.dispose);
+
+      await controller.initialize();
+      expect(controller.isLoading, isFalse);
+      expect(controller.hasWorkspaceLoadError, isTrue);
+      final backupKey = controller.workspaceLoadError!.backupKey;
+      expect(backupKey, isNotNull);
+
+      // Attempting mutations/saves must never overwrite the corrupt file.
+      controller.createNotebook(title: 'Should Not Clobber');
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await controller.flush();
+      expect(
+        await ioBackend.readString(LocalNotebookRepository.storageKey),
+        corruptPayload,
+      );
+      expect(await ioBackend.readString(backupKey!), corruptPayload);
+
+      // Explicit reset recovers and keeps backup intact.
+      await controller.resetWorkspaceAfterLoadError();
+      expect(controller.hasWorkspaceLoadError, isFalse);
+      expect(controller.notebooks.single.id, 'welcome-notebook');
+      expect(await ioBackend.readString(backupKey), corruptPayload);
+    });
+
+    test(
+        'failed resetWorkspace keeps write guard armed, pre-queued saves abort after load failure, and repeated retries reuse identical backup',
+        () async {
+      // 1. Failed reset keeps guard armed.
+      const corruptPayload = '{corrupt';
+      final failingBackend = _FailingWriteBackend(<String, String>{
+        LocalNotebookRepository.storageKey: corruptPayload,
+      });
+      final repo = LocalNotebookRepository(backend: failingBackend);
+      addTearDown(repo.dispose);
+
+      await expectLater(
+        repo.loadWorkspace(),
+        throwsA(isA<WorkspaceCorruptException>()),
+      );
+      final firstBackup = repo.lastCorruptedBackupKey;
+      expect(firstBackup, isNotNull);
+      final writesAfterFirstFail = failingBackend.writeCount;
+
+      // Repeated retry on identical corrupt payload reuses existing backup key.
+      await expectLater(
+        repo.loadWorkspace(),
+        throwsA(isA<WorkspaceCorruptException>()),
+      );
+      expect(repo.lastCorruptedBackupKey, firstBackup);
+      expect(failingBackend.writeCount, writesAfterFirstFail);
+
+      failingBackend.failNextStorageKeyWrite = true;
+      await expectLater(repo.resetWorkspace(), throwsA(isA<StateError>()));
+      expect(repo.isWriteGuarded, isTrue);
+      expect(
+        failingBackend.snapshot[LocalNotebookRepository.storageKey],
+        corruptPayload,
+      );
+      await expectLater(
+        repo.saveWorkspace(_buildSampleWorkspace()),
+        throwsA(isA<StateError>()),
+      );
+      expect(
+        failingBackend.snapshot[LocalNotebookRepository.storageKey],
+        corruptPayload,
+      );
+
+      // 2. Pre-queued save aborts if loadWorkspace fails before queued write runs.
+      final controlled = _ControlledWriteBackend();
+      final queuedRepo = LocalNotebookRepository(backend: controlled);
+      addTearDown(queuedRepo.dispose);
+
+      final firstSave = queuedRepo.saveWorkspace(_buildSampleWorkspace());
+      await Future<void>.delayed(Duration.zero);
+      final secondSave = queuedRepo.saveWorkspace(_buildSampleWorkspace());
+
+      // Simulate corrupt payload on disk when loadWorkspace runs while firstSave is pending.
+      controlled._store[LocalNotebookRepository.storageKey] = corruptPayload;
+      final loadFuture = queuedRepo.loadWorkspace();
+      await Future<void>.delayed(Duration.zero);
+      // Complete the corrupt backup write initiated by loadWorkspace().
+      controlled.pendingWrites[1].complete();
+      await expectLater(
+        loadFuture,
+        throwsA(isA<WorkspaceCorruptException>()),
+      );
+      controlled.pendingWrites[0].completeError(StateError('simulated io error'));
+      await expectLater(firstSave, throwsA(isA<StateError>()));
+      await expectLater(secondSave, throwsA(isA<StateError>()));
+      // Only firstSave + corrupt backup write entered writeString; secondSave was blocked.
+      expect(controlled.writeCount, 2);
+      expect(
+        controlled.rawValue(LocalNotebookRepository.storageKey),
+        corruptPayload,
+      );
     });
 
     test(
