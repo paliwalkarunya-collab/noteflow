@@ -6,6 +6,7 @@ import 'core/theme/motion_tokens.dart';
 import 'features/editor/editor_screen.dart';
 import 'features/library/library_screen.dart';
 import 'state/noteflow_controller.dart';
+import 'storage/notebook_repository.dart' show WorkspaceCorruptException;
 
 Route<void> _buildEditorRoute(WidgetBuilder builder) {
   return PageRouteBuilder<void>(
@@ -37,7 +38,7 @@ Route<void> _buildEditorRoute(WidgetBuilder builder) {
   );
 }
 
-class NoteFlowApp extends StatelessWidget {
+class NoteFlowApp extends StatefulWidget {
   const NoteFlowApp({
     super.key,
     required this.controller,
@@ -46,31 +47,91 @@ class NoteFlowApp extends StatelessWidget {
   final NoteflowController controller;
 
   @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: controller,
-      builder: (BuildContext context, _) {
-        final settings = controller.settings;
-        final theme = AppTheme.buildTheme(
-          settings.themeMode,
-          oledTrueBlack: settings.oledTrueBlack,
-        );
+  State<NoteFlowApp> createState() => _NoteFlowAppState();
+}
 
-        return MaterialApp(
-          title: 'NoteFlow',
-          debugShowCheckedModeBanner: false,
-          theme: theme,
-          home: controller.isLoading
-              ? const _LoadingWorkspaceScaffold()
-              : controller.workspaceLoadError != null
-                  ? _CorruptWorkspaceRecoveryScaffold(controller: controller)
-                  : LibraryScreen(
-                  controller: controller,
+class _NoteFlowAppState extends State<NoteFlowApp> {
+  late AppThemeMode _themeMode;
+  late bool _oledTrueBlack;
+  late bool _isLoading;
+  WorkspaceCorruptException? _workspaceLoadError;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncSlice();
+    widget.controller.addListener(_onControllerChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant NoteFlowApp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      oldWidget.controller.removeListener(_onControllerChanged);
+      _syncSlice();
+      widget.controller.addListener(_onControllerChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
+    super.dispose();
+  }
+
+  void _syncSlice() {
+    final settings = widget.controller.settings;
+    _themeMode = settings.themeMode;
+    _oledTrueBlack = settings.oledTrueBlack;
+    _isLoading = widget.controller.isLoading;
+    _workspaceLoadError = widget.controller.workspaceLoadError;
+  }
+
+  void _onControllerChanged() {
+    if (!mounted) {
+      return;
+    }
+    final settings = widget.controller.settings;
+    final nextThemeMode = settings.themeMode;
+    final nextOledTrueBlack = settings.oledTrueBlack;
+    final nextIsLoading = widget.controller.isLoading;
+    final nextError = widget.controller.workspaceLoadError;
+    if (nextThemeMode == _themeMode &&
+        nextOledTrueBlack == _oledTrueBlack &&
+        nextIsLoading == _isLoading &&
+        nextError == _workspaceLoadError) {
+      return;
+    }
+    setState(() {
+      _themeMode = nextThemeMode;
+      _oledTrueBlack = nextOledTrueBlack;
+      _isLoading = nextIsLoading;
+      _workspaceLoadError = nextError;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = AppTheme.buildTheme(
+      _themeMode,
+      oledTrueBlack: _oledTrueBlack,
+    );
+
+    return MaterialApp(
+      title: 'NoteFlow',
+      debugShowCheckedModeBanner: false,
+      theme: theme,
+      home: _isLoading
+          ? const _LoadingWorkspaceScaffold()
+          : _workspaceLoadError != null
+              ? _CorruptWorkspaceRecoveryScaffold(controller: widget.controller)
+              : LibraryScreen(
+                  controller: widget.controller,
                   onOpenNotebook: (BuildContext navContext, String notebookId) {
                     Navigator.of(navContext).push(
                       _buildEditorRoute(
                         (_) => EditorScreen(
-                          controller: controller,
+                          controller: widget.controller,
                           notebookId: notebookId,
                         ),
                       ),
@@ -84,7 +145,7 @@ class NoteFlowApp extends StatelessWidget {
                     Navigator.of(navContext).push(
                       _buildEditorRoute(
                         (_) => EditorScreen(
-                          controller: controller,
+                          controller: widget.controller,
                           notebookId: notebookId,
                           initialPageIndex: pageIndex,
                         ),
@@ -92,8 +153,6 @@ class NoteFlowApp extends StatelessWidget {
                     );
                   },
                 ),
-        );
-      },
     );
   }
 }

@@ -55,6 +55,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     super.initState();
     _lastCloudFeedbackSeq =
         widget.controller.cloudReaderFeedbackNotifier.value?.sequence ?? 0;
+    widget.controller.addListener(_onControllerChanged);
     widget.controller.cloudReaderFeedbackNotifier.addListener(
       _onCloudReaderFeedback,
     );
@@ -64,6 +65,30 @@ class _LibraryScreenState extends State<LibraryScreen> {
     _ownsSearchIndexer = widget.searchIndexer == null;
     _searchIndexer = widget.searchIndexer ??
         PageSearchIndexer(noteflowController: widget.controller);
+  }
+
+  @override
+  void didUpdateWidget(covariant LibraryScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      oldWidget.controller.removeListener(_onControllerChanged);
+      oldWidget.controller.cloudReaderFeedbackNotifier.removeListener(
+        _onCloudReaderFeedback,
+      );
+      _lastCloudFeedbackSeq =
+          widget.controller.cloudReaderFeedbackNotifier.value?.sequence ?? 0;
+      widget.controller.addListener(_onControllerChanged);
+      widget.controller.cloudReaderFeedbackNotifier.addListener(
+        _onCloudReaderFeedback,
+      );
+    }
+  }
+
+  void _onControllerChanged() {
+    if (!mounted || ModalRoute.of(context)?.isCurrent == false) {
+      return;
+    }
+    setState(() {});
   }
 
   @override
@@ -100,6 +125,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   @override
   void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
     widget.controller.cloudReaderFeedbackNotifier.removeListener(
       _onCloudReaderFeedback,
     );
@@ -542,138 +568,133 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: widget.controller,
-      builder: (BuildContext context, Widget? child) {
-        final tokens = context.tokens;
-        final width = MediaQuery.sizeOf(context).width;
-        final isWide = width >= _wideBreakpoint;
-        final contentWidth =
-            isWide && _isSidebarOpen ? width - _sidebarWidth : width;
-        final showTopBarImportLabel = contentWidth >= 680;
-        final showTopBarGlobalSearch = contentWidth >= 460;
-        final notebooks = widget.controller.filteredNotebooks;
-        final activeSelectedIds = _validSelectedIds();
-        final selectedNotebooks = widget.controller.notebooks
-            .where((Notebook nb) => activeSelectedIds.contains(nb.id))
-            .toList();
-        final allSelectedPinned = selectedNotebooks.isNotEmpty &&
-            selectedNotebooks.every((Notebook nb) => nb.pinned);
+    final tokens = context.tokens;
+    final width = MediaQuery.sizeOf(context).width;
+    final isWide = width >= _wideBreakpoint;
+    final contentWidth =
+        isWide && _isSidebarOpen ? width - _sidebarWidth : width;
+    final showTopBarImportLabel = contentWidth >= 680;
+    final showTopBarGlobalSearch = contentWidth >= 460;
+    final notebooks = widget.controller.filteredNotebooks;
+    final activeSelectedIds = _validSelectedIds();
+    final selectedNotebooks = widget.controller.notebooks
+        .where((Notebook nb) => activeSelectedIds.contains(nb.id))
+        .toList();
+    final allSelectedPinned = selectedNotebooks.isNotEmpty &&
+        selectedNotebooks.every((Notebook nb) => nb.pinned);
 
-        return Scaffold(
-          key: _scaffoldKey,
-          backgroundColor: tokens.canvasBackground,
-          drawer: isWide
-              ? null
-              : Drawer(
-                  width: 280,
-                  backgroundColor: tokens.sidebarSurface,
-                  child: LibrarySidebar(
-                    controller: widget.controller,
-                    onFilterSelected: () {
-                      Navigator.of(context).pop();
-                    },
-                  ),
+    return Scaffold(
+      key: _scaffoldKey,
+      backgroundColor: tokens.canvasBackground,
+      drawer: isWide
+          ? null
+          : Drawer(
+              width: 280,
+              backgroundColor: tokens.sidebarSurface,
+              child: LibrarySidebar(
+                controller: widget.controller,
+                onFilterSelected: () {
+                  Navigator.of(context).pop();
+                },
+              ),
+            ),
+      body: Row(
+        children: <Widget>[
+          if (isWide && _isSidebarOpen) ...<Widget>[
+            SizedBox(
+              width: _sidebarWidth,
+              child: LibrarySidebar(controller: widget.controller),
+            ),
+            VerticalDivider(
+              width: tokens.hairlineWidth,
+              thickness: tokens.hairlineWidth,
+              color: tokens.hairlineDivider,
+            ),
+          ],
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                _buildTopBar(
+                  context,
+                  isWide: isWide,
+                  showImportButton: showTopBarImportLabel,
+                  showGlobalSearchButton: showTopBarGlobalSearch,
                 ),
-          body: Row(
-            children: <Widget>[
-              if (isWide && _isSidebarOpen) ...<Widget>[
-                SizedBox(
-                  width: _sidebarWidth,
-                  child: LibrarySidebar(controller: widget.controller),
-                ),
-                VerticalDivider(
-                  width: tokens.hairlineWidth,
+                Divider(
+                  height: tokens.hairlineWidth,
                   thickness: tokens.hairlineWidth,
                   color: tokens.hairlineDivider,
                 ),
-              ],
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    _buildTopBar(
-                      context,
-                      isWide: isWide,
-                      showImportButton: showTopBarImportLabel,
-                      showGlobalSearchButton: showTopBarGlobalSearch,
-                    ),
-                    Divider(
-                      height: tokens.hairlineWidth,
-                      thickness: tokens.hairlineWidth,
-                      color: tokens.hairlineDivider,
-                    ),
-                    Expanded(
-                      child: _buildLibraryBody(
-                        context,
-                        notebooks,
-                        showHeaderImportButton: !showTopBarImportLabel,
-                        showHeaderGlobalSearch: !showTopBarGlobalSearch,
-                        activeSelectedIds: activeSelectedIds,
-                      ),
-                    ),
-                    if (_isSelectionMode)
-                      BulkActionBar(
-                        selectedCount: activeSelectedIds.length,
-                        allPinned: allSelectedPinned,
-                        isTrashMode:
-                            widget.controller.filterType == LibraryFilterType.trash,
-                        onMoveToFolder: () => showBulkMoveToFolderDialog(
-                          context,
-                          controller: widget.controller,
-                          selectedIds: activeSelectedIds,
-                        ),
-                        onManageTags: () => showBulkTagsDialog(
-                          context,
-                          controller: widget.controller,
-                          selectedNotebooks: selectedNotebooks,
-                        ),
-                        onTogglePin: () {
-                          widget.controller.bulkSetPinned(
-                            activeSelectedIds,
-                            !allSelectedPinned,
-                          );
-                        },
-                        onRestore: () {
-                          for (final id in activeSelectedIds) {
-                            widget.controller.restoreFromTrash(id);
-                          }
-                          setState(() {
-                            _selectedIds.removeAll(activeSelectedIds);
-                            if (_selectedIds.isEmpty) {
-                              _isSelectionMode = false;
-                            }
-                          });
-                        },
-                        onDelete: () async {
-                          final isTrash = widget.controller.filterType ==
-                              LibraryFilterType.trash;
-                          if (!isTrash) {
-                            _bulkMoveToTrashWithUndo(context, activeSelectedIds);
-                            return;
-                          }
-                          final deleted = await showBulkDeleteDialog(
-                            context,
-                            controller: widget.controller,
-                            selectedIds: activeSelectedIds,
-                          );
-                          if (deleted && mounted) {
-                            setState(() {
-                              _selectedIds.removeAll(activeSelectedIds);
-                              if (_selectedIds.isEmpty) {
-                                _isSelectionMode = false;
-                              }
-                            });
-                          }
-                        },
-                      ),
-                  ],
+                Expanded(
+                  child: _buildLibraryBody(
+                    context,
+                    notebooks,
+                    showHeaderImportButton: !showTopBarImportLabel,
+                    showHeaderGlobalSearch: !showTopBarGlobalSearch,
+                    activeSelectedIds: activeSelectedIds,
+                  ),
                 ),
-              ),
-            ],
+                if (_isSelectionMode)
+                  BulkActionBar(
+                    selectedCount: activeSelectedIds.length,
+                    allPinned: allSelectedPinned,
+                    isTrashMode:
+                        widget.controller.filterType == LibraryFilterType.trash,
+                    onMoveToFolder: () => showBulkMoveToFolderDialog(
+                      context,
+                      controller: widget.controller,
+                      selectedIds: activeSelectedIds,
+                    ),
+                    onManageTags: () => showBulkTagsDialog(
+                      context,
+                      controller: widget.controller,
+                      selectedNotebooks: selectedNotebooks,
+                    ),
+                    onTogglePin: () {
+                      widget.controller.bulkSetPinned(
+                        activeSelectedIds,
+                        !allSelectedPinned,
+                      );
+                    },
+                    onRestore: () {
+                      for (final id in activeSelectedIds) {
+                        widget.controller.restoreFromTrash(id);
+                      }
+                      setState(() {
+                        _selectedIds.removeAll(activeSelectedIds);
+                        if (_selectedIds.isEmpty) {
+                          _isSelectionMode = false;
+                        }
+                      });
+                    },
+                    onDelete: () async {
+                      final isTrash = widget.controller.filterType ==
+                          LibraryFilterType.trash;
+                      if (!isTrash) {
+                        _bulkMoveToTrashWithUndo(context, activeSelectedIds);
+                        return;
+                      }
+                      final deleted = await showBulkDeleteDialog(
+                        context,
+                        controller: widget.controller,
+                        selectedIds: activeSelectedIds,
+                      );
+                      if (deleted && mounted) {
+                        setState(() {
+                          _selectedIds.removeAll(activeSelectedIds);
+                          if (_selectedIds.isEmpty) {
+                            _isSelectionMode = false;
+                          }
+                        });
+                      }
+                    },
+                  ),
+              ],
+            ),
           ),
-        );
-      },
+        ],
+      ),
     );
   }
 
